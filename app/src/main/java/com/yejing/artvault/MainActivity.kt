@@ -1714,6 +1714,24 @@ private fun Root() {
                         }
                     }
                 },
+                onMergeGroup = { primary, groupArts ->
+                    val r = s.root
+                    if (r == null) {
+                        toast(ctx, "演示库不能合并")
+                    } else {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                mergeArts(r, groupArts.map { it.id }, primary.id, s.tax)
+                            }
+                            tick++
+                            toast(
+                                ctx,
+                                if (res.ok) "已合并为「${primary.title.ifBlank { "未命名" }}」（共 ${res.versions} 个版本）"
+                                else "合并失败：${res.error ?: "未知原因"}",
+                            )
+                        }
+                    }
+                },
                 onClose = { showSimilar = false },
             )
         }

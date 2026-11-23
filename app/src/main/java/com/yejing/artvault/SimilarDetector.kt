@@ -451,6 +451,7 @@ fun SimilarScreen(
     viewState: SimilarViewState,
     onOpenArt: (String) -> Unit,
     onKeepArt: (keep: Art, others: List<Art>) -> Unit,
+    onMergeGroup: (primary: Art, groupArts: List<Art>) -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler { onClose() }
@@ -463,6 +464,7 @@ fun SimilarScreen(
     var entries by remember { mutableStateOf(SimilarDetector.snapshotEntries(arts)) }
     var ignored by remember { mutableStateOf(SimilarDetector.loadIgnored(ctx)) }
     var confirmKeep by remember { mutableStateOf<Pair<Art, List<Art>>?>(null) }
+    var confirmMerge by remember { mutableStateOf<Pair<Art, List<Art>>?>(null) }
 
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = viewState.scrollIndex,
@@ -563,7 +565,7 @@ fun SimilarScreen(
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             } else {
-                Text("点卡片选保留", style = T.micro, color = Muted)
+                Text("点卡片选主稿", style = T.micro, color = Muted)
             }
         }
 
@@ -775,10 +777,10 @@ fun SimilarScreen(
                         }
 
                         Spacer(Modifier.height(10.dp))
-                        // 组底操作栏：忽略此组 / 保留所选（删其余）
+                        // 组底操作栏：忽略 / 合并到此份（合成多版本）/ 仅保留此份（其余进回收站）
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(Space.s),
+                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -791,21 +793,46 @@ fun SimilarScreen(
                                         viewState.picks = viewState.picks - g.key
                                         ignored = SimilarDetector.addIgnored(ctx, g.key)
                                     }
-                                    .padding(horizontal = 14.dp),
+                                    .padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("忽略此组", style = T.label, color = OnMid)
+                                Text("忽略", style = T.label, color = OnMid)
                             }
-                            val othersCount = g.arts.size - 1
                             Box(
                                 Modifier
                                     .weight(1f)
                                     .height(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (pickedArt != null) Accent else CHigh)
+                                    .background(if (pickedArt != null) AccentC else CHigh)
                                     .border(
                                         1.dp,
-                                        if (pickedArt != null) Accent else Outline,
+                                        if (pickedArt != null) AccentC2 else Outline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable(enabled = pickedArt != null) {
+                                        val primary = pickedArt ?: return@clickable
+                                        if (g.arts.size >= 2) confirmMerge = primary to g.arts
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (pickedArt != null) "合并到此份" else "选主稿后可合并",
+                                    style = T.label,
+                                    color = if (pickedArt != null) Accent else Muted,
+                                    fontWeight = if (pickedArt != null) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (pickedArt != null) WarnC else CHigh)
+                                    .border(
+                                        1.dp,
+                                        if (pickedArt != null) Warn.copy(alpha = 0.35f) else Outline,
                                         RoundedCornerShape(10.dp),
                                     )
                                     .clickable(enabled = pickedArt != null) {
@@ -816,10 +843,9 @@ fun SimilarScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    if (pickedArt != null) "保留此份（删其余 $othersCount 件）"
-                                    else "先点选要保留的一份",
+                                    if (pickedArt != null) "仅保留此份" else "选主稿后可删余",
                                     style = T.label,
-                                    color = if (pickedArt != null) OnAccent else Muted,
+                                    color = if (pickedArt != null) Warn else Muted,
                                     fontWeight = if (pickedArt != null) FontWeight.Medium else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -854,6 +880,35 @@ fun SimilarScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmKeep = null }) {
+                    Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
+    }
+
+    confirmMerge?.let { (primary, groupArts) ->
+        val keepName = primary.title.ifBlank { "未命名" }
+        val othersCount = (groupArts.size - 1).coerceAtLeast(1)
+        AlertDialog(
+            onDismissRequest = { confirmMerge = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("合并为「$keepName」？", style = T.titleSm, color = Paper) },
+            text = {
+                Text(
+                    "其余 $othersCount 件稿件的版本将全部并入此稿（保留其元数据与主图），被并掉的槽位会移入回收站，可随时找回。",
+                    style = T.micro,
+                    color = Muted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmMerge = null
+                    onMergeGroup(primary, groupArts)
+                }) { Text("确认合并", style = T.body, color = Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMerge = null }) {
                     Text("取消", style = T.body, color = Muted)
                 }
             },
