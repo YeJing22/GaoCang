@@ -320,6 +320,7 @@ private fun Root() {
     /** 相似 / 重复图检测二级页 */
     var showSimilar by remember { mutableStateOf(false) }
     var similarThreshold by remember { mutableIntStateOf(12) }
+    val similarViewState = remember { SimilarViewState() }
     var trashSlots by remember { mutableIntStateOf(0) }
     var trashVersions by remember { mutableIntStateOf(0) }
     // 列数固定 3（R3 的决定：删掉 2/3 切换）。prefs.gridColumns 留着只为兼容旧配置文件。
@@ -1695,7 +1696,24 @@ private fun Root() {
                 folders = s.folders,
                 threshold = similarThreshold,
                 onThreshold = { similarThreshold = it },
+                viewState = similarViewState,
                 onOpenArt = { artId -> detailId = artId },
+                onKeepArt = { keep, others ->
+                    val r = s.root
+                    if (r == null) {
+                        toast(ctx, "演示库不能删除")
+                    } else {
+                        scope.launch {
+                            val res = deleteArts(r, others.map { it.id })
+                            tick++
+                            toast(
+                                ctx,
+                                if (res.ok) "已保留「${keep.title.ifBlank { "未命名" }}」，其余 ${res.moved} 件已移入回收站"
+                                else "删除失败：${res.error ?: "未知原因"}",
+                            )
+                        }
+                    }
+                },
                 onClose = { showSimilar = false },
             )
         }

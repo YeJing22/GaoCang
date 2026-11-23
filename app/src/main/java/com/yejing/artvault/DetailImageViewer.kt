@@ -366,23 +366,21 @@ internal fun ImageViewer(
                         .border(1.dp, Outline, RoundedCornerShape(14.dp)),
                 ) {
                     itemsIndexed(versions, key = { idx, v -> v.id.ifBlank { "${v.blob}_$idx" } }) { k, v ->
-                        val active = k == cur
+                        // 在 item 内部直接读取 vPager.currentPage，避免 LazyRow 复用 item 时跳过重组导致外框丢失
+                        val curPage = vPager.currentPage.coerceIn(0, versions.lastIndex)
+                        val active = k == curPage
                         val thumb = remember(v.blob, v.ext) {
                             lib.thumb(v).takeIf { it.isFile } ?: lib.blob(v)
                         }
+                        val tileShape = RoundedCornerShape(8.dp)
                         Box(
                             Modifier
                                 .size(44.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(tileShape)
                                 .background(CardBg)
-                                .border(
-                                    width = if (active) 2.dp else 1.dp,
-                                    color = if (active) Accent else Outline,
-                                    shape = RoundedCornerShape(8.dp),
-                                )
                                 .alpha(if (active) 1f else 0.68f)
                                 .clickable {
-                                    if (k != cur) {
+                                    if (k != curPage) {
                                         scope.launch(AlwaysAnimate) {
                                             vPager.animateScrollToPage(
                                                 k,
@@ -397,6 +395,16 @@ internal fun ImageViewer(
                                 contentDescription = v.label,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
+                            )
+                            // 描边叠在图片之上，避免被 AsyncImage 内容遮挡或抗锯齿吞边
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .border(
+                                        width = if (active) 2.5.dp else 1.dp,
+                                        color = if (active) Accent else Outline,
+                                        shape = tileShape,
+                                    )
                             )
                         }
                     }

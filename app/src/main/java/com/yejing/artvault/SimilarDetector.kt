@@ -24,11 +24,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,12 +54,15 @@ import coil.request.ImageRequest
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
+import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -68,11 +76,18 @@ import kotlin.math.roundToInt
  * 4. 用紧致锚点聚类替代并查集传递链，彻底杜绝 A~B~C~D 滚雪球成几十件无关大组。
  *
  * 指纹持久化在设备本地 `cacheDir/dhash_cache_v2.json`（不修改 `meta/` 契约），
- * 首次全量扫描后，后续打开或编辑/删除返回均为增量秒刷。
+ * 同时维护进程内内存缓存：进详情页再返回时直接同步渲染，零进度条闪烁、不丢滚动位置。
  */
 object SimilarDetector {
 
     private const val CACHE_FILE = "dhash_cache_v2.json"
+    private const val IGNORED_FILE = "similar_ignored_v1.json"
+
+    /** 进程内内存指纹缓存，避免从详情页返回时重读磁盘并闪现进度条 */
+    private val memCache = ConcurrentHashMap<String, DualHash>()
+    @Volatile
+    var hasScanned: Boolean = false
+        private set
 
     data class DualHash(val h: Long, val v: Long) {
         val totalBitsSet: Int get() = java.lang.Long.bitCount(h) + java.lang.Long.bitCount(v)
@@ -103,6 +118,8 @@ object SimilarDetector {
         /** 组内平均两两汉明距离（0..128） */
         val avgDistance: Int,
     ) {
+        /** 组唯一键（用于持久化「忽略此组」与保持组内选中态） */
+        val key: String = arts.map { it.id }.sorted().joinToString("|")
         val similarityPct: Int get() = (((128 - avgDistance).coerceIn(0, 128) / 128.0) * 100.0).roundToInt()
     }
 
@@ -172,7 +189,6 @@ object SimilarDetector {
         val n = items.size
         if (n < 2) return emptyList()
 
-        // 1. 收集所有满足阈值与宽高比约束的相似边
         val adj = Array(n) { ArrayList<Pair<Int, Int>>() }
         for (i in 0 until n) {
             val ei = items[i]
@@ -187,7 +203,6 @@ object SimilarDetector {
             }
         }
 
-        // 2. 按最紧密邻居优先生成紧致团（clique-like），不传递扩张
         val order = (0 until n)
             .filter { adj[it].isNotEmpty() }
             .sortedWith(
@@ -234,12 +249,69 @@ object SimilarDetector {
             .take(cap)
     }
 
-    /** 清除本地指纹缓存（供「重扫」按钮使用） */
+    /** 已有内存缓存时，立即同步映射出当前 `arts` 的指纹列表（返回 null 表示尚未做过扫描） */
+    fun snapshotEntries(arts: List<Art>): List<Entry>? {
+        if (!hasScanned) return null
+        val out = ArrayList<Entry>(arts.size)
+        for (art in arts) {
+            val v = art.primary ?: continue
+            if (v.blob.isBlank()) continue
+            val dh = memCache[v.blob] ?: continue
+            val aspect = if (v.w > 0 && v.h > 0) v.w.toFloat() / v.h.toFloat() else 0f
+            out += Entry(art = art, hash = dh, aspect = aspect)
+        }
+        return out
+    }
+
+    /** 清除内存与磁盘指纹缓存（供「重扫」按钮使用） */
     fun clearCache(ctx: Context) {
+        memCache.clear()
+        hasScanned = false
         runCatching { File(ctx.cacheDir, CACHE_FILE).delete() }
     }
 
-    /** 为全库稿件主图计算（或从本地缓存秒读）128-bit 双向 dHash */
+    /** 读取本地忽略组列表 */
+    fun loadIgnored(ctx: Context): Set<String> {
+        val f = File(ctx.cacheDir, IGNORED_FILE)
+        if (!f.isFile) return emptySet()
+        return runCatching {
+            val arr = JSONArray(f.readText())
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i, "").takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    /** 新增一个忽略组并写盘 */
+    fun addIgnored(ctx: Context, groupKey: String): Set<String> {
+        val next = loadIgnored(ctx) + groupKey
+        saveIgnored(ctx, next)
+        return next
+    }
+
+    /** 恢复所有已忽略组 */
+    fun clearIgnored(ctx: Context): Set<String> {
+        runCatching { File(ctx.cacheDir, IGNORED_FILE).delete() }
+        return emptySet()
+    }
+
+    private fun saveIgnored(ctx: Context, keys: Set<String>) {
+        runCatching {
+            val f = File(ctx.cacheDir, IGNORED_FILE)
+            val arr = JSONArray()
+            keys.forEach { arr.put(it) }
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(f)) {
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    /** 为全库稿件主图计算（或从本地/内存缓存秒读）128-bit 双向 dHash */
     suspend fun computeAll(
         ctx: Context,
         arts: List<Art>,
@@ -247,21 +319,23 @@ object SimilarDetector {
         onProgress: (done: Int, total: Int) -> Unit,
     ): List<Entry> = withContext(Dispatchers.IO) {
         val cacheFile = File(ctx.cacheDir, CACHE_FILE)
-        val cache = loadCache(cacheFile)
+        if (memCache.isEmpty()) {
+            memCache.putAll(loadCache(cacheFile))
+        }
         var dirty = false
         val total = arts.size
         val out = ArrayList<Entry>(total)
         for ((i, art) in arts.withIndex()) {
             val v = art.primary
             if (v != null && v.blob.isNotBlank()) {
-                val cached = cache[v.blob]
+                val cached = memCache[v.blob]
                 val hash = if (cached != null) {
                     cached
                 } else {
                     val file = lib.thumb(v).takeIf { it.isFile } ?: lib.blob(v)
                     val computed = file?.let { computeFileDualHash(it) }
                     if (computed != null) {
-                        cache[v.blob] = computed
+                        memCache[v.blob] = computed
                         dirty = true
                     }
                     computed
@@ -275,7 +349,8 @@ object SimilarDetector {
                 withContext(Dispatchers.Main) { onProgress(i + 1, total) }
             }
         }
-        if (dirty) saveCache(cacheFile, cache)
+        if (dirty) saveCache(cacheFile, memCache)
+        hasScanned = true
         out
     }
 
@@ -345,6 +420,13 @@ object SimilarDetector {
     }
 }
 
+/** 提升到 Root 保存的相似图页会话状态，跨详情页往返不丢滚动进度与选中项 */
+class SimilarViewState {
+    var scrollIndex: Int = 0
+    var scrollOffset: Int = 0
+    var picks by mutableStateOf<Map<String, String>>(emptyMap())
+}
+
 private fun formatFileBytes(bytes: Long): String {
     if (bytes <= 0L) return "未知大小"
     val kb = bytes / 1024.0
@@ -355,8 +437,9 @@ private fun formatFileBytes(bytes: Long): String {
 /**
  * 相似 / 重复图检测全屏二级页（参考 Pixcall 扫描重复文件插件）。
  *
- * - 首次全量扫描后指纹落盘缓存，后续随时打开或从详情页删/合并后返回都会基于最新 `arts` 实时刷新；
- * - 每张候选卡片展示标题、时间、尺寸、原图大小与归属文件夹，点卡片直达详情页整理。
+ * - 首次全量扫描后指纹进入内存 + 磁盘双层缓存：从详情页返回零进度条闪烁、精确保持滚动位置；
+ * - 点卡片选中「要保留的那一份」，点缩略图「查看」角标进详情页；
+ * - 组底提供「忽略此组」（可恢复）与「保留此份（删其余 X 件）」（其余进回收站，实时刷新）。
  */
 @Composable
 fun SimilarScreen(
@@ -365,7 +448,9 @@ fun SimilarScreen(
     folders: FolderBook,
     threshold: Int,
     onThreshold: (Int) -> Unit,
+    viewState: SimilarViewState,
     onOpenArt: (String) -> Unit,
+    onKeepArt: (keep: Art, others: List<Art>) -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler { onClose() }
@@ -374,9 +459,27 @@ fun SimilarScreen(
     var scanNonce by remember { mutableIntStateOf(0) }
     var done by remember { mutableIntStateOf(0) }
     var total by remember { mutableIntStateOf(arts.size) }
-    var entries by remember { mutableStateOf<List<SimilarDetector.Entry>?>(null) }
+    // 已有内存缓存时首帧即同步拿到 entries，不再闪一帧进度条
+    var entries by remember { mutableStateOf(SimilarDetector.snapshotEntries(arts)) }
+    var ignored by remember { mutableStateOf(SimilarDetector.loadIgnored(ctx)) }
+    var confirmKeep by remember { mutableStateOf<Pair<Art, List<Art>>?>(null) }
+
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = viewState.scrollIndex,
+        initialFirstVisibleItemScrollOffset = viewState.scrollOffset,
+    )
+    DisposableEffect(listState) {
+        onDispose {
+            viewState.scrollIndex = listState.firstVisibleItemIndex
+            viewState.scrollOffset = listState.firstVisibleItemScrollOffset
+        }
+    }
 
     LaunchedEffect(arts, scanNonce) {
+        val snap = if (scanNonce == 0) SimilarDetector.snapshotEntries(arts) else null
+        if (snap != null) {
+            entries = snap
+        }
         done = 0
         total = arts.size
         entries = SimilarDetector.computeAll(ctx, arts, lib) { d, t ->
@@ -385,8 +488,14 @@ fun SimilarScreen(
         }
     }
 
-    val groups = remember(entries, threshold) {
+    val allGroups = remember(entries, threshold) {
         entries?.let { SimilarDetector.groupByHash(it, maxDistance = threshold) }
+    }
+    val groups = remember(allGroups, ignored) {
+        allGroups?.filterNot { it.key in ignored }
+    }
+    val ignoredCount = remember(allGroups, groups) {
+        if (allGroups == null || groups == null) 0 else (allGroups.size - groups.size).coerceAtLeast(0)
     }
     val totalDupArts = remember(groups) { groups?.sumOf { it.arts.size } ?: 0 }
 
@@ -421,11 +530,14 @@ fun SimilarScreen(
             ChipPill("重扫") {
                 SimilarDetector.clearCache(ctx)
                 entries = null
+                viewState.scrollIndex = 0
+                viewState.scrollOffset = 0
+                viewState.picks = emptyMap()
                 scanNonce++
             }
         }
 
-        // 灵敏度切换 + 实时说明
+        // 灵敏度切换 + 恢复已忽略
         Row(
             Modifier
                 .fillMaxWidth()
@@ -437,7 +549,22 @@ fun SimilarScreen(
             ChipPill("标准", selected = threshold == 12) { onThreshold(12) }
             ChipPill("宽松", selected = threshold == 16) { onThreshold(16) }
             Spacer(Modifier.weight(1f))
-            Text("点卡片进详情整理", style = T.micro, color = Muted)
+            if (ignoredCount > 0 || ignored.isNotEmpty()) {
+                val n = if (ignoredCount > 0) ignoredCount else ignored.size
+                Text(
+                    "恢复已忽略 ($n)",
+                    style = T.micro,
+                    color = Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(AccentC)
+                        .border(1.dp, AccentC2, RoundedCornerShape(50))
+                        .clickable { ignored = SimilarDetector.clearIgnored(ctx) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            } else {
+                Text("点卡片选保留", style = T.micro, color = Muted)
+            }
         }
 
         if (groups == null) {
@@ -467,16 +594,20 @@ fun SimilarScreen(
             }
         } else if (groups.isEmpty()) {
             EmptyState(
-                title = "没有发现疑似重复图",
-                sub = "当前灵敏度下未检出相似或压缩重图，可切换「宽松」重试",
+                title = "没有待处理的疑似重复图",
+                sub = if (ignored.isNotEmpty()) "部分相似组已被忽略，可点右上角「恢复已忽略」重新查看"
+                else "当前灵敏度下未检出相似或压缩重图，可切换「宽松」重试",
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(Space.m),
             ) {
-                itemsIndexed(groups, key = { idx, g -> "${idx}_${g.arts.first().id}" }) { idx, g ->
+                itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
+                    val pickedId = viewState.picks[g.key]?.takeIf { pid -> g.arts.any { it.id == pid } }
+                    val pickedArt = pickedId?.let { pid -> g.arts.firstOrNull { it.id == pid } }
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -516,6 +647,7 @@ fun SimilarScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             g.arts.forEach { a ->
+                                val isPicked = a.id == pickedId
                                 val pv = a.primary
                                 val thumb = remember(pv?.blob, pv?.ext) {
                                     pv?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
@@ -531,9 +663,19 @@ fun SimilarScreen(
                                     Modifier
                                         .width(156.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(CHigh)
-                                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                                        .clickable { onOpenArt(a.id) }
+                                        .background(if (isPicked) AccentC else CHigh)
+                                        .border(
+                                            width = if (isPicked) 2.dp else 1.dp,
+                                            color = if (isPicked) Accent else Outline,
+                                            shape = RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable {
+                                            viewState.picks = if (isPicked) {
+                                                viewState.picks - g.key
+                                            } else {
+                                                viewState.picks + (g.key to a.id)
+                                            }
+                                        }
                                         .padding(7.dp),
                                 ) {
                                     Box(
@@ -549,13 +691,41 @@ fun SimilarScreen(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
                                         )
+                                        // 左上角选中标记
+                                        if (isPicked) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(5.dp)
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Accent),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                GIcon(GI.Check, OnAccent, size = 12.dp, strokeWidth = 2.4f)
+                                            }
+                                        }
+                                        // 右上角「查看」入口：直达详情页，不改当前选中态
+                                        Text(
+                                            "查看",
+                                            style = T.micro,
+                                            color = Paper,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(CardBg.copy(alpha = 0.90f))
+                                                .border(1.dp, Outline, RoundedCornerShape(6.dp))
+                                                .clickable { onOpenArt(a.id) }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
                                         if (a.versions.size > 1) {
                                             Text(
                                                 "${a.versions.size} 版",
                                                 style = T.micro,
                                                 color = Paper,
                                                 modifier = Modifier
-                                                    .align(Alignment.TopEnd)
+                                                    .align(Alignment.BottomEnd)
                                                     .padding(4.dp)
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .background(CardBg.copy(alpha = 0.88f))
@@ -603,9 +773,90 @@ fun SimilarScreen(
                                 }
                             }
                         }
+
+                        Spacer(Modifier.height(10.dp))
+                        // 组底操作栏：忽略此组 / 保留所选（删其余）
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space.s),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CHigh)
+                                    .border(1.dp, Outline, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        viewState.picks = viewState.picks - g.key
+                                        ignored = SimilarDetector.addIgnored(ctx, g.key)
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("忽略此组", style = T.label, color = OnMid)
+                            }
+                            val othersCount = g.arts.size - 1
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (pickedArt != null) Accent else CHigh)
+                                    .border(
+                                        1.dp,
+                                        if (pickedArt != null) Accent else Outline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable(enabled = pickedArt != null) {
+                                        val keep = pickedArt ?: return@clickable
+                                        val others = g.arts.filter { it.id != keep.id }
+                                        if (others.isNotEmpty()) confirmKeep = keep to others
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (pickedArt != null) "保留此份（删其余 $othersCount 件）"
+                                    else "先点选要保留的一份",
+                                    style = T.label,
+                                    color = if (pickedArt != null) OnAccent else Muted,
+                                    fontWeight = if (pickedArt != null) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    confirmKeep?.let { (keep, others) ->
+        val keepName = keep.title.ifBlank { "未命名" }
+        AlertDialog(
+            onDismissRequest = { confirmKeep = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("保留「$keepName」？", style = T.titleSm, color = Paper) },
+            text = {
+                Text(
+                    "其余 ${others.size} 件将移入回收站，可在「我的 → 回收站」找回；图片原文件不会删除。",
+                    style = T.micro,
+                    color = Muted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmKeep = null
+                    onKeepArt(keep, others)
+                }) { Text("确认保留并删除其余", style = T.body, color = Warn) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmKeep = null }) {
+                    Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
     }
 }
