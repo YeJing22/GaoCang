@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -15,6 +16,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,13 +46,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.RoundIconButton
 import java.io.File
@@ -299,29 +310,30 @@ internal fun ImageViewer(
             )
         }
 
-        // 底部版本提示（任务卡 D §2.2）。声明在手势层之后 = 在上层才不被挡；
-        // 都不加 clickable：背景不拦截指针，点了仍是"单击退出浮层"。
+        // 底部版本胶片条（Filmstrip）+ 浮动版本名提示。声明在手势层之后 = 在上层才不被挡。
         if (versions.size >= 2) {
-            // settledPage 做 key，不用 currentPage：拖动穿过中线时它会在两页间反复变，胶囊会闪。
-            // delay 而非动画：系统关掉动画也能按时收起。
+            val ctx = LocalContext.current
+            val filmState = rememberLazyListState()
             var hintOn by remember { mutableStateOf(true) }
+            val cur = vPager.currentPage.coerceIn(0, versions.lastIndex)
             LaunchedEffect(vPager.settledPage) {
                 hintOn = true
                 delay(1600)
                 hintOn = false
             }
-            val cur = vPager.currentPage.coerceIn(0, versions.lastIndex)
+            LaunchedEffect(cur) {
+                filmState.animateScrollToItem((cur - 1).coerceAtLeast(0))
+            }
             AnimatedVisibility(
-                visible = hintOn,
+                visible = hintOn && !zoomed,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
+                    .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, bottom = 20.dp),
+                    .padding(bottom = 78.dp),
             ) {
                 val v = versions[cur]
-                // ★ = 主图，与 VersionStrip 的标记一致；样式照 FileChip
                 val name = v.label.ifBlank { "版本 ${cur + 1}" }
                 Text(
                     (if (v.isPrimary) "★ " else "") + "$name · ${cur + 1}/${versions.size}",
@@ -329,27 +341,63 @@ internal fun ImageViewer(
                     color = Paper,
                     modifier = Modifier
                         .background(chipBg, RoundedCornerShape(50))
+                        .border(1.dp, Outline, RoundedCornerShape(50))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
-            // 点阵：2..8 个版本才画，更多时胶囊里已有 n/N，几十个点只会糊成一条
-            if (versions.size <= 8) {
-                Row(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            AnimatedVisibility(
+                visible = !zoomed,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                LazyRow(
+                    state = filmState,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(chipBg)
+                        .border(1.dp, Outline, RoundedCornerShape(14.dp)),
                 ) {
-                    versions.indices.forEach { k ->
+                    itemsIndexed(versions, key = { idx, v -> v.id.ifBlank { "${v.blob}_$idx" } }) { k, v ->
+                        val active = k == cur
+                        val thumb = remember(v.blob, v.ext) {
+                            lib.thumb(v).takeIf { it.isFile } ?: lib.blob(v)
+                        }
                         Box(
                             Modifier
-                                .size(5.dp)
-                                .background(
-                                    if (k == cur) Accent else Paper.copy(alpha = 0.28f),
-                                    CircleShape,
+                                .size(if (active) 46.dp else 40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CardBg)
+                                .border(
+                                    width = if (active) 2.dp else 1.dp,
+                                    color = if (active) Accent else Outline,
+                                    shape = RoundedCornerShape(8.dp),
                                 )
-                        )
+                                .alpha(if (active) 1f else 0.72f)
+                                .clickable {
+                                    if (k != cur) {
+                                        scope.launch(AlwaysAnimate) {
+                                            vPager.animateScrollToPage(
+                                                k,
+                                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                            )
+                                        }
+                                    }
+                                },
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(ctx).data(thumb).size(160).build(),
+                                contentDescription = v.label,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
             }
