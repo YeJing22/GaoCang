@@ -292,7 +292,7 @@ class ScreenSenseService : AccessibilityService() {
         // 先识别。认出来就直接把用户带回稿仓选图（表单会预填），认不出才留档，别让 JSON 堆在库里
         val draft = runCatching { SenseRules.best(SenseRules.parse(text)) }.getOrNull()
         if (draft != null) {
-            SenseHandoff.draft = draft
+            SenseHandoff.postDraft(draft)
             // 悬浮球自己变字：鸿蒙会吞掉服务进程的 Toast，"点了没反应"就是这么来的
             flash("✓")
             openApp()

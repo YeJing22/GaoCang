@@ -294,6 +294,10 @@ private fun Root() {
      * 「套用到已有稿件」的取字结果：在 EditScreen 打开期间保持非空，关闭编辑页时清掉。
      */
     var senseApply by remember { mutableStateOf<SenseDraft?>(null) }
+    /** 「新建一稿」的取字结果：选图/建档期间保持非空，保存或取消退出时立即清空 */
+    var senseCaptureDraft by remember { mutableStateOf<SenseDraft?>(null) }
+    /** 加版本遇到重复图时的冲突确认状态（targetArtId, items, hits） */
+    var addVersionDup by remember { mutableStateOf<Triple<String, List<MediaItem>, List<DupHit>>?>(null) }
     /** 通用「点一张稿」模式（取字套用 / 制品关联原稿 / 选库内稿转为制品共用） */
     var pickArt by remember { mutableStateOf<PickArt?>(null) }
     /** 点「＋制品」后的两选一弹窗（非空 = 原稿 id） */
@@ -356,6 +360,7 @@ private fun Root() {
     var mirrorTotal by remember { mutableIntStateOf(0) }
     var nameFields by remember { mutableStateOf(prefs.mirrorNameFields) }
     var lastCleanedId by remember { mutableStateOf(prefs.lastCleanedId) }
+    var lastStarredId by remember { mutableStateOf(prefs.lastStarredId) }
     var pendingUndoSync by remember { mutableStateOf(false) }
     var petLabel by remember { mutableStateOf(prefs.petLabel) }
     var seenOnboarding by remember { mutableStateOf(prefs.seenPicker) }
@@ -447,32 +452,58 @@ private fun Root() {
                 LibraryCache.dirStamp(File(r, "meta/artworks"))
             }
         }
+        val validIds = loaded.arts.mapTo(HashSet()) { it.id }
         if (pendingUndoSync) {
             pendingUndoSync = false
-            val validIds = loaded.arts.mapTo(HashSet()) { it.id }
             val prevId = loaded.root?.let { r ->
                 withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
             } ?: loaded.arts
-                .filter { it.counted && Gap.entries.none { g -> it.matchesGap(g) } && !it.updatedAt.isNullOrBlank() }
+                .filter { it.counted && !it.updatedAt.isNullOrBlank() }
                 .maxByOrNull { Dates.sortKey(it.updatedAt) }
                 ?.id
             lastCleanedId = prevId
             prefs.lastCleanedId = prevId
         } else if (dirty.isNotEmpty()) {
-            val cleaned = loaded.arts
-                .filter { it.id in dirty && it.counted && Gap.entries.none { g -> it.matchesGap(g) } }
+            // 「上次修改」复用操作历史的最近改动语义：优先取撤销日志最新触碰的稿件，否则取本批 dirty 中最新修改的一件
+            val editedId = loaded.root?.let { r ->
+                withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
+            } ?: loaded.arts
+                .filter { it.id in dirty }
                 .maxByOrNull { Dates.sortKey(it.updatedAt) }
-            if (cleaned != null) {
-                lastCleanedId = cleaned.id
-                prefs.lastCleanedId = cleaned.id
+                ?.id
+            if (editedId != null) {
+                lastCleanedId = editedId
+                prefs.lastCleanedId = editedId
+            }
+            // 「最近星标」：检测本批 dirty 中新设为星标的稿件
+            if (prev != null) {
+                val prevStarred = prev.arts.associate { it.id to it.starred }
+                val newlyStarred = loaded.arts
+                    .filter { it.id in dirty && it.starred && prevStarred[it.id] != true }
+                    .maxByOrNull { Dates.sortKey(it.updatedAt) }
+                if (newlyStarred != null) {
+                    lastStarredId = newlyStarred.id
+                    prefs.lastStarredId = newlyStarred.id
+                }
             }
         }
         if (lastCleanedId == null || loaded.arts.none { it.id == lastCleanedId }) {
-            val fallback = loaded.arts
-                .filter { it.counted && Gap.entries.none { g -> it.matchesGap(g) } && !it.updatedAt.isNullOrBlank() }
+            val fallback = loaded.root?.let { r ->
+                withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
+            } ?: loaded.arts
+                .filter { it.counted && !it.updatedAt.isNullOrBlank() }
                 .maxByOrNull { Dates.sortKey(it.updatedAt) }
-            lastCleanedId = fallback?.id
-            if (fallback != null) prefs.lastCleanedId = fallback.id
+                ?.id
+            lastCleanedId = fallback
+            if (fallback != null) prefs.lastCleanedId = fallback
+        }
+        if (lastStarredId == null || loaded.arts.none { it.id == lastStarredId && it.starred }) {
+            val fallbackStar = loaded.arts
+                .filter { it.starred }
+                .maxByOrNull { Dates.sortKey(it.updatedAt ?: it.receivedAt) }
+                ?.id
+            lastStarredId = fallbackStar
+            if (fallbackStar != null) prefs.lastStarredId = fallbackStar
         }
         android.util.Log.d(
             "GaoCangPerf",
@@ -838,12 +869,15 @@ private fun Root() {
         //    这是主路径：图多半早就导入过了，不用再选一次。
         // 2. 没指过目标 → 弹框问「新建一稿 / 套用到已有」（忘了先点「取」时的兜底）。
         val senseDraft = SenseHandoff.draft
-        LaunchedEffect(senseDraft) {
+        val senseSeq = SenseHandoff.draftSeq
+        LaunchedEffect(senseDraft, senseSeq) {
             if (senseDraft != null) {
+                // 收到即消费，避免未录入退出后旧 draft 滞留导致下次同内容取字不触发重组
+                SenseHandoff.draft = null
                 val target = SenseHandoff.takeTarget()
                 if (target != null) {
                     senseAsk = null
-                    SenseHandoff.draft = null
+                    senseCaptureDraft = null
                     senseApply = senseDraft
                     tab = 0
                     editId = target
@@ -912,6 +946,7 @@ private fun Root() {
                 pickHint = pickHint,
                 onCancelPick = { cancelPick() },
                 lastCleanedId = lastCleanedId,
+                lastStarredId = lastStarredId,
                 isActiveTab = tab == 0,
             )
 
@@ -1440,12 +1475,13 @@ private fun Root() {
                 CaptureScreen(
                     items = sel,
                     root = if (s.demo) null else s.root,
+                    lib = s.lib,
                     tax = s.tax,
                     arts = s.arts,
                     artists = s.artists,
                     tags = s.tags,
                     folders = s.folders,
-                    draft = senseDraft,
+                    draft = senseCaptureDraft,
                     kind = if (isNewDerived) ArtKind.Derived else ArtKind.Artwork,
                     sourceArt = derivedSource,
                     allowKindSwitch = !isNewDerived,
@@ -1459,6 +1495,7 @@ private fun Root() {
                         showMedia = false
                         mediaMode = null
                         // 用掉了就清掉：否则下次「＋」建档会莫名其妙带上一次的价格/画师
+                        senseCaptureDraft = null
                         SenseHandoff.draft = null
                         tick++
                     },
@@ -1474,6 +1511,7 @@ private fun Root() {
                     showMedia = false
                     mediaMode = null
                     // 没选图就退出 = 放弃这次识别结果，别留着让下一次建档吃进去
+                    senseCaptureDraft = null
                     SenseHandoff.draft = null
                 },
                 onDone = { list ->
@@ -1483,8 +1521,14 @@ private fun Root() {
                         showMedia = false
                         mediaMode = null
                         scope.launch {
+                            val hits = withContext(Dispatchers.IO) {
+                                findDuplicateConflicts(ctx, list, s.arts)
+                            }
+                            if (hits.isNotEmpty()) {
+                                addVersionDup = Triple(target, list, hits)
+                                return@launch
+                            }
                             val r = withContext(Dispatchers.IO) {
-                                // 全库 version.blob（含本槽自己的）；查引用不查 blob 文件，删稿件不删 blob
                                 val known = s.arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
                                 appendVersions(ctx, s.root, target, list, known)
                             }
@@ -1512,6 +1556,8 @@ private fun Root() {
                 android.util.Log.d("GaoCangBack", "mediaPicker")
                 showMedia = false
                 mediaMode = null
+                senseCaptureDraft = null
+                SenseHandoff.draft = null
             }
             }
 
@@ -1820,12 +1866,49 @@ private fun Root() {
                     TextButton(
                         onClick = {
                             senseAsk = null
+                            senseCaptureDraft = ask
                             mediaMode = MediaMode.NewArtwork
                             showMedia = true
                         },
                     ) { Text("新建一稿", style = T.body, color = Accent) }
                 },
             )
+        }
+
+        addVersionDup?.let { (targetId, items, hits) ->
+            val sc = s
+            val r = sc?.root
+            if (sc == null || r == null) {
+                addVersionDup = null
+            } else {
+                DuplicateConflictDialog(
+                    hits = hits,
+                    lib = sc.lib,
+                    folders = sc.folders,
+                    onForceImport = {
+                        addVersionDup = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                appendVersions(ctx, r, targetId, items, emptySet())
+                            }
+                            toast(ctx, if (res.done > 0) "已强制加入 ${res.done} 个版本" else "没加进去：${res.firstError ?: "未知原因"}")
+                            tick++
+                        }
+                    },
+                    onDeleteAndImport = {
+                        addVersionDup = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                removeDuplicateMatches(r, hits, sc.tax, excludeArtId = targetId)
+                                appendVersions(ctx, r, targetId, items, emptySet())
+                            }
+                            toast(ctx, if (res.done > 0) "已删重并加入 ${res.done} 个版本" else "没加进去：${res.firstError ?: "未知原因"}")
+                            tick++
+                        }
+                    },
+                    onCancel = { addVersionDup = null },
+                )
+            }
         }
 
         if (showDoctor && s != null) {

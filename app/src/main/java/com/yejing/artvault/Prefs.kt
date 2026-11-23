@@ -20,10 +20,15 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("seen_picker", false)
         set(v) = sp.edit().putBoolean("seen_picker", v).apply()
 
-    /** 最近一次整理完毕（编辑后不再命中任何待整理缺口）的稿件 id */
+    /** 最近一次修改/编辑过的稿件 id（键名保持兼容） */
     var lastCleanedId: String?
         get() = sp.getString("last_cleaned_id", null)
         set(v) = sp.edit().putString("last_cleaned_id", v).apply()
+
+    /** 最近一次设为星标的稿件 id */
+    var lastStarredId: String?
+        get() = sp.getString("last_starred_id", null)
+        set(v) = sp.edit().putString("last_starred_id", v).apply()
 
     /** 附属角色（不计入人均分摊）在角色页显示的自定义标签文字；默认「附属」 */
     var petLabel: String

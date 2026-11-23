@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -24,6 +25,15 @@ object SenseHandoff {
 
     /** 非空 = 刚识别到一屏，界面应该处理它（新建或套用） */
     var draft by mutableStateOf<SenseDraft?>(null)
+
+    /** 每次取字单调递增：即使连续两次识别到相同内容（data class 相等），也能确保重新唤醒界面 */
+    var draftSeq by mutableLongStateOf(0L)
+        private set
+
+    fun postDraft(d: SenseDraft) {
+        draft = d
+        draftSeq++
+    }
 
     /** 稿仓是否在前台。服务据此判断"点球"是记目标还是抓屏 —— 在稿仓里抓自己的屏没有意义 */
     private var _appVisible by mutableStateOf(false)

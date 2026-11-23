@@ -915,3 +915,175 @@ fun SimilarScreen(
         )
     }
 }
+
+/**
+ * 导入去重冲突弹窗：复用相似图检测页的卡片样式，展示重复图片出现在哪个槽位及具体版本，
+ * 并提供「强制入库」「删重并入库」「取消」三个决策按钮。
+ */
+@Composable
+fun DuplicateConflictDialog(
+    hits: List<DupHit>,
+    lib: Library,
+    folders: FolderBook,
+    onForceImport: () -> Unit,
+    onDeleteAndImport: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val allMatches = remember(hits) {
+        hits.flatMap { h -> h.matches.map { m -> h.item to m } }
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Column {
+                Text(
+                    if (hits.size == 1) "这张图片已经在库里了" else "这 ${hits.size} 张图片已经在库里了",
+                    style = T.titleSm,
+                    color = Paper,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "已出现在以下 ${allMatches.size} 处槽位/版本中，可选择处理方式：",
+                    style = T.micro,
+                    color = Muted,
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(260.dp),
+                verticalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                itemsIndexed(allMatches) { _, (_, match) ->
+                    val a = match.art
+                    val v = match.ver
+                    val thumb = remember(v.blob, v.ext) {
+                        lib.thumb(v).takeIf { f -> f.isFile } ?: lib.blob(v)
+                    }
+                    val fileSizeText = remember(v.blob, v.ext) {
+                        formatFileBytes(lib.blob(v)?.length() ?: 0L)
+                    }
+                    val folderName = remember(a.folderId, folders) {
+                        a.folderId?.let { folders.byId(it)?.name } ?: "未分类"
+                    }
+                    val verBadge = buildString {
+                        if (v.isPrimary) append("★ 主图")
+                        else append("第 ${match.verIndex + 1} 版")
+                        if (v.label.isNotBlank()) append(" · ${v.label}")
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CardBg),
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(ctx).data(thumb).size(220).build(),
+                                contentDescription = a.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                a.title.ifBlank { "未命名" },
+                                style = T.label,
+                                color = Paper,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                verBadge,
+                                style = T.micro,
+                                color = Accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                Dates.display(a.receivedAt),
+                                style = T.micro,
+                                color = Muted,
+                                maxLines = 1,
+                            )
+                            Text(
+                                buildString {
+                                    if (v.w > 0 && v.h > 0) append("${v.w}×${v.h} · ")
+                                    append(fileSizeText)
+                                    append(" · 📁 $folderName")
+                                },
+                                style = T.micro,
+                                color = OnMid,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AccentC)
+                            .border(1.dp, AccentC2, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onForceImport),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("强制入库", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WarnC)
+                            .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onDeleteAndImport),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("删重并入库", style = T.label, color = Warn, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CHigh)
+                        .border(1.dp, Outline, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("取消", style = T.label, color = OnMid)
+                }
+            }
+        },
+        dismissButton = {},
+    )
+}

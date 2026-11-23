@@ -137,8 +137,10 @@ fun BrowseScreen(
      */
     pickHint: String? = null,
     onCancelPick: () -> Unit = {},
-    /** 最近一次整理完毕（不再命中待整理缺口）的稿件 id；用于快速定位 */
+    /** 最近一次修改/编辑的稿件 id；用于「上次修改」快速定位 */
     lastCleanedId: String? = null,
+    /** 最近一次设为星标的稿件 id；用于「最近星标」快速定位 */
+    lastStarredId: String? = null,
     /** 当前是否位于稿库 Tab（保活在组合树中时，切到别的 Tab 需关闭本页 BackHandler） */
     isActiveTab: Boolean = true,
 ) {
@@ -214,6 +216,12 @@ fun BrowseScreen(
     val hasCleaned = remember(lastCleanedId, arts) { lastCleanedId != null && arts.any { it.id == lastCleanedId } }
     val cleanedRowIdx = remember(lastCleanedId, allRows) {
         lastCleanedId?.let { id -> allRows.indexOfFirst { row -> row.any { it.id == id } } }?.takeIf { it >= 0 }
+    }
+    val hasStarred = remember(lastStarredId, arts) {
+        lastStarredId != null && arts.any { it.id == lastStarredId && it.starred }
+    }
+    val starredRowIdx = remember(lastStarredId, allRows) {
+        lastStarredId?.let { id -> allRows.indexOfFirst { row -> row.any { it.id == id } } }?.takeIf { it >= 0 }
     }
     LaunchedEffect(filter) {
         if (pendingJumpId == null) listState.scrollToItem(0)
@@ -346,6 +354,18 @@ fun BrowseScreen(
                         scope.launch { listState.scrollToItem(idx, offset) }
                     } else {
                         pendingJumpId = lastCleanedId
+                        onFilter(Filter(sort = filter.sort))
+                    }
+                }
+            } else null,
+            onJumpLastStarred = if (hasStarred) {
+                {
+                    val idx = starredRowIdx
+                    if (idx != null) {
+                        val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
+                        scope.launch { listState.scrollToItem(idx, offset) }
+                    } else {
+                        pendingJumpId = lastStarredId
                         onFilter(Filter(sort = filter.sort))
                     }
                 }
@@ -787,8 +807,10 @@ internal fun FilterRow(
     totalCount: Int = 0,
     /** 「待整理」胶囊右侧的件数（全库口径，不随当前筛选跳动） */
     gapCount: Int = 0,
-    /** 快速跳到上次整理完毕的稿件位置（null = 暂无记录，不显示） */
+    /** 快速跳到上次修改的稿件位置（null = 暂无记录，不显示） */
     onJumpLastCleaned: (() -> Unit)? = null,
+    /** 快速跳到最近一次设为星标的稿件位置（null = 暂无记录，不显示） */
+    onJumpLastStarred: (() -> Unit)? = null,
     /** 关掉胶囊后追加到行尾的动作（文件夹页放 改名 / 删除） */
     trailing: (@Composable () -> Unit)? = null,
     /** 稿库把「筛选」入口提到常驻搜索框里了，这里就不再画那颗圆钮，避免两个入口打同一个面板 */
@@ -858,7 +880,10 @@ internal fun FilterRow(
                     )
                 }
                 if (onJumpLastCleaned != null) {
-                    ChipPill("上次整理", selected = false, onClick = onJumpLastCleaned)
+                    ChipPill("上次修改", selected = false, onClick = onJumpLastCleaned)
+                }
+                if (onJumpLastStarred != null) {
+                    ChipPill("最近星标", selected = false, onClick = onJumpLastStarred)
                 }
             }
         } else {

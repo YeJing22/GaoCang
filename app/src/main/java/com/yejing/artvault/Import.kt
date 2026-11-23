@@ -522,3 +522,107 @@ fun guessDate(items: List<MediaItem>): String? {
         Instant.ofEpochMilli(d).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     }.getOrNull()
 }
+
+/** 导入判重命中记录：某件既有稿件的某个版本已包含同一张图 */
+data class DupMatch(
+    val art: Art,
+    val ver: Ver,
+    val verIndex: Int,
+)
+
+/** 一张待导入图片命中了库内的一条或多条既有记录 */
+data class DupHit(
+    val item: MediaItem,
+    val sha: String,
+    val matches: List<DupMatch>,
+)
+
+/**
+ * 导入前按内容 SHA-256 预检是否已在库内（只读流算摘要，不写 blobs/）。
+ * 命中时返回每张重复图出现在哪个槽位的哪个版本，供界面展示与用户决策。
+ */
+fun findDuplicateConflicts(
+    ctx: Context,
+    items: List<MediaItem>,
+    arts: List<Art>,
+): List<DupHit> {
+    if (items.isEmpty() || arts.isEmpty()) return emptyList()
+    val byBlob = HashMap<String, MutableList<DupMatch>>(arts.size)
+    arts.forEach { art ->
+        art.versions.forEachIndexed { idx, ver ->
+            if (ver.blob.isNotBlank()) {
+                byBlob.getOrPut(ver.blob) { ArrayList(2) }.add(DupMatch(art, ver, idx))
+            }
+        }
+    }
+    if (byBlob.isEmpty()) return emptyList()
+
+    val cr = ctx.contentResolver
+    val hits = ArrayList<DupHit>()
+    val buf = ByteArray(64 * 1024)
+    items.forEach { item ->
+        val sha = runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            cr.openInputStream(item.uri)?.use { ins ->
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            } ?: return@runCatching null
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull() ?: return@forEach
+        val matches = byBlob[sha]
+        if (!matches.isNullOrEmpty()) {
+            hits += DupHit(item = item, sha = sha, matches = matches)
+        }
+    }
+    return hits
+}
+
+/**
+ * 「删重并入库」前置清理：把冲突的既有重复项移入回收站（绝不删 blob）。
+ * - 整槽只剩重复版本 → 整槽移入 `.trash/`；
+ * - 槽内还有其它版本 → 仅摘除重复版本移入 `.trash/versions/`。
+ */
+suspend fun removeDuplicateMatches(
+    root: File,
+    hits: List<DupHit>,
+    tax: Taxonomy? = null,
+    /** 加版本场景下不删除目标槽自身 */
+    excludeArtId: String? = null,
+): Int {
+    val dupShasByArt = LinkedHashMap<String, Pair<Art, MutableSet<String>>>()
+    hits.forEach { hit ->
+        hit.matches.forEach { m ->
+            if (m.art.id == excludeArtId) return@forEach
+            val pair = dupShasByArt.getOrPut(m.art.id) { m.art to HashSet() }
+            pair.second.add(hit.sha)
+        }
+    }
+    if (dupShasByArt.isEmpty()) return 0
+
+    val wholeSlotIds = ArrayList<String>()
+    var cleaned = 0
+    dupShasByArt.values.forEach { (art, dupShas) ->
+        val remaining = art.versions.filterNot { it.blob in dupShas }
+        if (remaining.isEmpty()) {
+            wholeSlotIds += art.id
+        } else {
+            val edits = remaining.mapIndexed { idx, v ->
+                VerEdit(
+                    blob = v.blob,
+                    label = v.label,
+                    uid = v.id.ifBlank { "${v.blob}_$idx" },
+                    id = v.id,
+                )
+            }
+            if (ArtworkCommands.setVersions(root, art.id, edits, 0, tax)) cleaned++
+        }
+    }
+    if (wholeSlotIds.isNotEmpty()) {
+        val res = ArtworkCommands.delete(root, wholeSlotIds)
+        cleaned += res.moved
+    }
+    return cleaned
+}

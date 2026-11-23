@@ -70,6 +70,7 @@ import java.time.LocalDate
 fun CaptureScreen(
     items: List<MediaItem>,
     root: File?,
+    lib: Library,
     tax: Taxonomy,
     /** 只为取「已有的画师 / 标签」做候选，不会被这里改写 */
     arts: List<Art>,
@@ -141,6 +142,39 @@ fun CaptureScreen(
     val roles = tax.rolesOf(worldId)
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
     val tagPool0 = remember(arts, tags) { tagPool(arts, tags) }
+    var dupConflicts by remember { mutableStateOf<Triple<ImportForm, Boolean, List<DupHit>>?>(null) }
+
+    fun runImport(form: ImportForm, oneSlot: Boolean, ignoreKnown: Boolean, deleteHits: List<DupHit>? = null) {
+        val r0 = root ?: return
+        busy = true
+        err = null
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                if (!deleteHits.isNullOrEmpty()) {
+                    removeDuplicateMatches(r0, deleteHits, tax)
+                }
+                val known = if (ignoreKnown) emptySet()
+                else arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
+                if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
+                else importMedia(ctx, r0, items, form, artists, tags, known, tax)
+            }
+            busy = false
+            if (r.done > 0) {
+                val skipTxt = if (r.skipped > 0) "，${r.skipped} 张已在库" else ""
+                val failTxt = if (r.failed > 0) "，${r.failed} 张失败：${r.firstError ?: "未知原因"}" else ""
+                toast(
+                    ctx,
+                    if (oneSlot) "已建成 1 件，含 ${r.versions} 个版本$failTxt$skipTxt"
+                    else "已建档 ${r.done} 件$failTxt$skipTxt",
+                )
+                onSaved(r)
+            } else if (r.skipped > 0 && r.failed == 0) {
+                toast(ctx, "这 ${r.skipped} 张都已经在库里了")
+            } else {
+                err = "没有成功导入：${r.firstError ?: "未知原因"}"
+            }
+        }
+    }
 
     /**
      * 保存。两种形态只差一个参数：
@@ -151,8 +185,7 @@ fun CaptureScreen(
      * 必须完全一样，抄第二份迟早漂。
      */
     fun save(oneSlot: Boolean) {
-        val r0 = root ?: return
-        if (derivedNoSource || sysFolderMissing) return
+        if (root == null || derivedNoSource || sysFolderMissing) return
         busy = true
         err = null
         val form = ImportForm(
@@ -173,27 +206,14 @@ fun CaptureScreen(
             sourceArtId = if (isDerived) sourceArt?.id else null,
         )
         scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                // 判重口径：全库 version.blob（不是 blobs/ 文件存在）——删稿件不删 blob
-                val known = arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
-                if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
-                else importMedia(ctx, r0, items, form, artists, tags, known, tax)
+            val hits = withContext(Dispatchers.IO) {
+                findDuplicateConflicts(ctx, items, arts)
             }
-            busy = false
-            if (r.done > 0) {
-                val skipTxt = if (r.skipped > 0) "，${r.skipped} 张已在库" else ""
-                val failTxt = if (r.failed > 0) "，${r.failed} 张失败：${r.firstError ?: "未知原因"}" else ""
-                toast(
-                    ctx,
-                    if (oneSlot) "已建成 1 件，含 ${r.versions} 个版本$failTxt$skipTxt"
-                    else "已建档 ${r.done} 件$failTxt$skipTxt",
-                )
-                onSaved(r)
-            } else if (r.skipped > 0 && r.failed == 0) {
-                // 全跳过：什么都没建，留在表单让用户换图，不走 onSaved
-                toast(ctx, "这 ${r.skipped} 张都已经在库里了")
+            if (hits.isNotEmpty()) {
+                busy = false
+                dupConflicts = Triple(form, oneSlot, hits)
             } else {
-                err = "没有成功导入：${r.firstError ?: "未知原因"}"
+                runImport(form, oneSlot, ignoreKnown = false)
             }
         }
     }
@@ -609,6 +629,23 @@ fun CaptureScreen(
                 dateTouched = true
                 showDatePicker = false
             },
+        )
+    }
+
+    dupConflicts?.let { (form, oneSlot, hits) ->
+        DuplicateConflictDialog(
+            hits = hits,
+            lib = lib,
+            folders = folders,
+            onForceImport = {
+                dupConflicts = null
+                runImport(form, oneSlot, ignoreKnown = true)
+            },
+            onDeleteAndImport = {
+                dupConflicts = null
+                runImport(form, oneSlot, ignoreKnown = true, deleteHits = hits)
+            },
+            onCancel = { dupConflicts = null },
         )
     }
 }
