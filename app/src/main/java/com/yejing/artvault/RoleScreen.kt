@@ -57,6 +57,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.AvatarCropScreen
+import com.yejing.artvault.ui.component.GridScrollBar
+import com.yejing.artvault.ui.component.monthBubbleLabel
 import com.yejing.artvault.ui.component.AvatarSinglePicker
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
@@ -444,39 +446,47 @@ fun RoleScreen(
                 onAction = { selectedTag = null },
             )
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                state = gridState,
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 4.dp,
-                    bottom = (if (selecting) 118.dp else 24.dp) + navBottom,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .gridDragSelect(items = shown, state = drag),
-            ) {
-                itemsIndexed(shown, key = { _, a -> a.id }) { _, art ->
-                    ArtCard(
-                        art = art,
-                        lib = lib,
-                        selecting = selecting,
-                        selected = drag.isSelected(art),
-                        onLongClick = null,
-                        onClick = {
-                            if (selecting) {
-                                if (drag.isSelected(art)) drag.removeSelected(art)
-                                else drag.addSelected(art)
-                            } else {
-                                onOpenId(art.id)
-                            }
-                        },
-                    )
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    state = gridState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = (if (selecting) 118.dp else 24.dp) + navBottom,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .gridDragSelect(items = shown, state = drag),
+                ) {
+                    itemsIndexed(shown, key = { _, a -> a.id }) { _, art ->
+                        ArtCard(
+                            art = art,
+                            lib = lib,
+                            selecting = selecting,
+                            selected = drag.isSelected(art),
+                            onLongClick = null,
+                            onClick = {
+                                if (selecting) {
+                                    if (drag.isSelected(art)) drag.removeSelected(art)
+                                    else drag.addSelected(art)
+                                } else {
+                                    onOpenId(art.id)
+                                }
+                            },
+                        )
+                    }
                 }
+                GridScrollBar(
+                    state = gridState,
+                    bubbleText = { monthBubbleLabel(shown, it) },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(bottom = (if (selecting) 96.dp else 8.dp) + navBottom),
+                )
             }
         }
     }

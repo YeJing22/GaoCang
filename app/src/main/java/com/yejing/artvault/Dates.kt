@@ -1,5 +1,6 @@
 package com.yejing.artvault
 
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -64,15 +65,26 @@ object Dates {
         return at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }
 
+    /** 设备当前时区相对 UTC 的秒偏移（如 UTC+8 = +28800），缓存在内存避免列表排序重复查 ZoneId */
+    private val localOffsetSec: Long by lazy {
+        ZoneId.systemDefault().rules.getOffset(Instant.now()).totalSeconds.toLong()
+    }
+
     /**
-     * 排序键。**只用来比大小，不是时间戳**（值是把 `yyyyMMddHHmmss` 当十进制数拼起来）。
+     * 排序键：纯算术换算出的 **UTC epoch 秒**。
      *
-     * 为什么不再走 [epochMillis]：列表排序要对每件算两次键（`partition` 判空一次、
+     * 为什么不走 [epochMillis]：列表排序要对每件算两次键（`partition` 判空一次、
      * `sortedBy` 一次）。1780 件 = 3560 次 `DateTimeFormatter` 解析 + `ZoneId` 换算，
-     * 实测 **370ms** —— 这就是「点开筛选面板停一下」的真正原因。按位取数字后是纯算术。
+     * 实测 **370ms** —— 这就是「点开筛选面板停一下」的真正原因。按位取数字 + 整数历法换算
+     * 零对象分配，耗时在微秒级。
+     *
+     * 同时兼容存量库里混用的三类时间戳：
+     * - 纯本地时间：`2026-11-15`（补当天 12:00）/ `2026-11-15 14:30[:22]`（按设备本地时区换算）
+     * - UTC 时间：`2026-11-22T08:15:30[.123]Z`
+     * - 带偏移时间：`2026-11-22T16:15:30[.123]+08:00`（或 `-05:00` / `+0800`）
+     * 统一落到 UTC 秒后，同一时刻无论写的是 `Z` 还是 `+08:00` 排序键完全一致。
      *
      * 无效值给 [Long.MIN_VALUE]，与「缺该字段的条目一律沉底」的规则一致。
-     * **只有日期时补当天 12:00**，和 [epochMillis] 保持一致，否则同一天的相对顺序会变。
      */
     fun sortKey(s: String?): Long {
         val t = s?.trim() ?: return Long.MIN_VALUE
@@ -84,18 +96,58 @@ object Dates {
         val h: Int
         val mi: Int
         val se: Int
+        var tzPos = 10
         if (t.length >= 16) {
             h = digitsAt(t, 11, 13)
             mi = digitsAt(t, 14, 16)
             if (h !in 0..23 || mi !in 0..59) return Long.MIN_VALUE
             // 秒可选：`yyyy-MM-dd HH:mm` 也合法
-            se = if (t.length >= 19) digitsAt(t, 17, 19).let { if (it in 0..59) it else 0 } else 0
+            if (t.length >= 19 && t[16] == ':') {
+                se = digitsAt(t, 17, 19).let { if (it in 0..59) it else 0 }
+                tzPos = 19
+            } else {
+                se = 0
+                tzPos = 16
+            }
         } else {
             h = 12
             mi = 0
             se = 0
         }
-        return ((((y.toLong() * 100 + mo) * 100 + d) * 100 + h) * 100 + mi) * 100 + se
+        // 跳过可选小数秒（如 .123 或 .123456）
+        if (tzPos < t.length && t[tzPos] == '.') {
+            tzPos++
+            while (tzPos < t.length && t[tzPos] in '0'..'9') tzPos++
+        }
+        val offsetSec = parseOffsetSec(t, tzPos)
+        val epochSec = daysFromCivil(y, mo, d) * 86_400L + h * 3_600L + mi * 60L + se
+        return epochSec - offsetSec
+    }
+
+    /** 解析尾部时区偏移（秒）：`Z` → 0，`±HH:MM` / `±HHMM` → 对应秒数，无后缀 → 本地时区偏移 */
+    private fun parseOffsetSec(s: String, pos: Int): Long {
+        if (pos >= s.length) return localOffsetSec
+        val c = s[pos]
+        if (c == 'Z' || c == 'z') return 0L
+        if (c != '+' && c != '-') return localOffsetSec
+        val sign = if (c == '+') 1L else -1L
+        val oh = digitsAt(s, pos + 1, pos + 3)
+        if (oh !in 0..23) return localOffsetSec
+        val mStart = if (pos + 3 < s.length && s[pos + 3] == ':') pos + 4 else pos + 3
+        val om = if (mStart + 2 <= s.length) digitsAt(s, mStart, mStart + 2) else 0
+        if (om !in 0..59) return localOffsetSec
+        return sign * (oh * 3_600L + om * 60L)
+    }
+
+    /** Howard Hinnant 纯整数格里高利历转距 1970-01-01 天数，零对象分配 */
+    private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+        val y = (if (month <= 2) year - 1 else year).toLong()
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val m = month.toLong()
+        val doy = (153 * (if (m > 2) m - 3 else m + 9) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097L + doe - 719_468L
     }
 
     /** 取 `[from, to)` 的数字；越界或含非数字返回 -1 */

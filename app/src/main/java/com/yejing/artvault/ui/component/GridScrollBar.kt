@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +36,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yejing.artvault.Accent
+import com.yejing.artvault.Art
 import com.yejing.artvault.CHigh
+import com.yejing.artvault.CardBg
+import com.yejing.artvault.Outline
 import com.yejing.artvault.Paper
 import com.yejing.artvault.T
 import kotlinx.coroutines.delay
@@ -111,6 +115,15 @@ private fun LazyListState.maxFirstNow(): Int {
     return (info.totalItemsCount - info.visibleItemsInfo.size).coerceAtLeast(0)
 }
 
+/** 将稿件列表下标格式化为右侧时间轴快滑气泡文案，如 `2024 年 8 月`。 */
+fun monthBubbleLabel(arts: List<Art>, index: Int): String {
+    val raw = arts.getOrNull(index)?.receivedAt?.trim().orEmpty()
+    if (raw.length < 7) return "未记录日期"
+    val y = raw.substring(0, 4)
+    val m = raw.substring(5, 7).toIntOrNull() ?: return "未记录日期"
+    return "${y} 年 ${m} 月"
+}
+
 /**
  * 网格右侧的细滚动条（`LazyVerticalGrid` 版）。
  *
@@ -125,6 +138,8 @@ fun GridScrollBar(
     modifier: Modifier = Modifier,
     /** 计数单位：稿件是「件」，别的列表可以换成「个」 */
     unit: String = "件",
+    /** 拖动时气泡文案；传月份映射即成为时间轴快滑气泡 */
+    bubbleText: ((Int) -> String)? = null,
 ) {
     ScrollBarCore(
         total = state.layoutInfo.totalItemsCount,
@@ -133,6 +148,7 @@ fun GridScrollBar(
         progress = { state.progressNow() },
         maxFirst = { state.maxFirstNow() },
         scrollTo = { state.requestScrollToItem(it) },
+        bubbleText = bubbleText,
         modifier = modifier,
         unit = unit,
     )
@@ -405,7 +421,8 @@ private fun ScrollBarCore(
                     .align(Alignment.TopEnd)
                     .offset(y = y)
                     .padding(end = TOUCH_W + 10.dp)
-                    .background(CHigh, RoundedCornerShape(12.dp))
+                    .background(CardBg, RoundedCornerShape(12.dp))
+                    .border(1.dp, Outline, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }

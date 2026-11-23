@@ -298,16 +298,20 @@ class CoreDataTest {
 
     @Test
     fun `themePreset falls back safely and drives top-level tokens`() {
-        assertEquals(ThemePreset.AmberNight, ThemePreset.fromId(null))
-        assertEquals(ThemePreset.AmberNight, ThemePreset.fromId("unknown_id"))
+        assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId(null))
+        assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId("unknown_id"))
         assertEquals(4, ThemePreset.entries.size)
+        assertEquals(
+            listOf(ThemePreset.WarmPaper, ThemePreset.MistBlue, ThemePreset.AmberNight, ThemePreset.SlateBlue),
+            ThemePreset.entries,
+        )
         ThemePreset.entries.forEach { p ->
             assertEquals(p, ThemePreset.fromId(p.id))
             ThemeState.apply(p.id)
             assertEquals(p.palette.accent, Accent)
             assertEquals(p.palette.ink, Ink)
         }
-        ThemeState.apply(ThemePreset.AmberNight.id)
+        ThemeState.apply(ThemePreset.WarmPaper.id)
     }
 
     @Test
@@ -366,5 +370,21 @@ class CoreDataTest {
         val dstUndo = parseArt(File(artDir, "dst1.json").readText())!!
         assertEquals(listOf("v1", "v2"), srcUndo.versions.map { it.id })
         assertEquals(listOf("v9"), dstUndo.versions.map { it.id })
+    }
+
+    @Test
+    fun `dates sortKey normalizes UTC and timezone offsets to same instant`() {
+        val utc = Dates.sortKey("2026-11-22T08:15:30Z")
+        val utcFrac = Dates.sortKey("2026-11-22T08:15:30.456Z")
+        val plus8 = Dates.sortKey("2026-11-22T16:15:30+08:00")
+        val minus5 = Dates.sortKey("2026-11-22T03:15:30-05:00")
+        assertEquals(utc, utcFrac)
+        assertEquals(utc, plus8)
+        assertEquals(utc, minus5)
+
+        val laterUtc = Dates.sortKey("2026-11-22T08:16:00Z")
+        assertTrue(laterUtc > plus8)
+        assertEquals(Long.MIN_VALUE, Dates.sortKey(null))
+        assertEquals(Long.MIN_VALUE, Dates.sortKey("not-a-date"))
     }
 }

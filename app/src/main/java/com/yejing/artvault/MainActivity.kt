@@ -1661,6 +1661,7 @@ private fun Root() {
             // 搜索页放在详情之后：从搜索结果进详情时，详情盖在上面；
             // 从详情返回，searchOpen 仍为 true，自然回到搜索结果。
             searchOpen && s != null -> {
+                var searchHistory by remember { mutableStateOf(prefs.searchHistory) }
                 SearchScreen(
                     query = filter.query,
                     onQuery = { filter = filter.copy(query = it) },
@@ -1673,6 +1674,12 @@ private fun Root() {
                     },
                     onOpenFilter = { showFilter = true },
                     onClose = { closeSearch() },
+                    history = searchHistory,
+                    onSubmitQuery = { q -> searchHistory = prefs.addSearchHistory(q) },
+                    onClearHistory = {
+                        prefs.clearSearchHistory()
+                        searchHistory = emptyList()
+                    },
                 )
                 BackHandler { closeSearch() }
             }

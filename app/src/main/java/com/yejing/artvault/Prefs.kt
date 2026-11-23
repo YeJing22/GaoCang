@@ -43,6 +43,38 @@ class Prefs(ctx: Context) {
         get() = sp.getString("theme_preset", ThemePreset.WarmPaper.id) ?: ThemePreset.WarmPaper.id
         set(v) = sp.edit().putString("theme_preset", v).apply()
 
+    /** 最近搜索关键词（最多 5 条，设备本地，不进 meta/） */
+    var searchHistory: List<String>
+        get() {
+            val raw = sp.getString("search_history", null) ?: return emptyList()
+            return runCatching {
+                val arr = org.json.JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        set(v) {
+            val arr = org.json.JSONArray()
+            v.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(5).forEach { arr.put(it) }
+            sp.edit().putString("search_history", arr.toString()).apply()
+        }
+
+    fun addSearchHistory(query: String): List<String> {
+        val q = query.trim()
+        if (q.isEmpty()) return searchHistory
+        val next = (listOf(q) + searchHistory.filterNot { it.equals(q, ignoreCase = true) }).take(5)
+        searchHistory = next
+        return next
+    }
+
+    fun clearSearchHistory() {
+        searchHistory = emptyList()
+    }
+
     /**
      * 相册镜像的文件名带哪些字段（存 enum 名，顺序由 Mirror.NameField 决定）。
      * 默认四项全要；全空会让文件名退化成「未命名」，所以在 setter 里兜住。

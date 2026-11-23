@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +51,7 @@ import com.yejing.artvault.T
 import com.yejing.artvault.Warn
 import com.yejing.artvault.Accent
 import com.yejing.artvault.ui.component.ArtCard
+import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 
 /**
@@ -61,6 +64,7 @@ import com.yejing.artvault.ui.component.EmptyState
  * 只负责关键词；价格、日期、世界观这些仍然在筛选面板里（[onOpenFilter] 进）。
  * 这样这一页就能做到「点开即输入」。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     query: String,
@@ -70,6 +74,9 @@ fun SearchScreen(
     onOpen: (Int) -> Unit,
     onOpenFilter: () -> Unit,
     onClose: () -> Unit,
+    history: List<String> = emptyList(),
+    onSubmitQuery: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -100,7 +107,7 @@ fun SearchScreen(
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text("搜索 标题 / 画师 / 角色 / 标签", style = T.bodySm, color = Muted, maxLines = 1)
+                        Text("搜索 标题 / 画师 / 角色 / 标签（空格分隔多词）", style = T.bodySm, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = query,
@@ -109,7 +116,10 @@ fun SearchScreen(
                         textStyle = T.bodySm.copy(color = Paper),
                         cursorBrush = SolidColor(Accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            if (query.isNotBlank()) onSubmitQuery(query)
+                            keyboard?.hide()
+                        }),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 }
@@ -163,10 +173,47 @@ fun SearchScreen(
             )
         }
 
+        if (query.isBlank() && history.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("最近搜索", style = T.micro, color = Muted)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "清空",
+                        style = T.micro,
+                        color = Muted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onClearHistory)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(Space.xs))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    history.forEach { h ->
+                        ChipPill(h) {
+                            onQuery(h)
+                            onSubmitQuery(h)
+                        }
+                    }
+                }
+            }
+        }
+
         if (results.isEmpty()) {
             EmptyState(
                 title = if (query.isBlank()) "搜点什么" else "没找到",
-                sub = if (query.isBlank()) "标题、画师、角色、标签、平台、备注都能搜"
+                sub = if (query.isBlank()) "标题、画师、角色、标签、平台、备注都能搜，空格分隔多词交叉命中"
                 else "换个词试试，或者去筛选里放宽条件",
                 action = null,
                 onAction = {},
@@ -183,7 +230,10 @@ fun SearchScreen(
                     ArtCard(
                         art = a,
                         lib = lib,
-                        onClick = { onOpen(results.indexOfFirst { it.id == a.id }) },
+                        onClick = {
+                            if (query.isNotBlank()) onSubmitQuery(query)
+                            onOpen(results.indexOfFirst { it.id == a.id })
+                        },
                         onLongClick = null,
                     )
                 }

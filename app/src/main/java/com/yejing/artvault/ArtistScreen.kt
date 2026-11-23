@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -53,6 +54,8 @@ import coil.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.launch
 import com.yejing.artvault.ui.component.ArtCard
+import com.yejing.artvault.ui.component.GridScrollBar
+import com.yejing.artvault.ui.component.monthBubbleLabel
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
@@ -295,25 +298,36 @@ fun ArtistScreen(
                 )
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 18.dp,
-                    bottom = 24.dp + navBottom,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
-                itemsIndexed(mine, key = { _, a -> a.id }) { _, art ->
-                    ArtCard(
-                        art = art,
-                        lib = lib,
-                        onClick = { onOpenId(art.id) },
-                    )
+            val gridState = rememberLazyGridState()
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    state = gridState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 18.dp,
+                        bottom = 24.dp + navBottom,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(mine, key = { _, a -> a.id }) { _, art ->
+                        ArtCard(
+                            art = art,
+                            lib = lib,
+                            onClick = { onOpenId(art.id) },
+                        )
+                    }
                 }
+                GridScrollBar(
+                    state = gridState,
+                    bubbleText = { monthBubbleLabel(mine, it) },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(bottom = navBottom + 8.dp),
+                )
             }
         }
     }

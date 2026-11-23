@@ -56,6 +56,7 @@ import com.yejing.artvault.ui.component.ExportConfirmDialog
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GridScrollBar
+import com.yejing.artvault.ui.component.monthBubbleLabel
 import com.yejing.artvault.ui.component.RoundIconButton
 import com.yejing.artvault.ui.component.ScrollToTopButton
 import kotlinx.coroutines.Dispatchers
@@ -358,6 +359,7 @@ fun FolderScreen(
                 // 这页是全屏覆盖层、没有底部导航面板，只需躲开系统导航栏。
                 GridScrollBar(
                     state = gridState,
+                    bubbleText = { monthBubbleLabel(shown, it) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(bottom = navBottom + 8.dp),

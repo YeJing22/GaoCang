@@ -142,6 +142,7 @@ fun Art.verLabelsNeedFix(): Boolean {
 }
 
 private val AUTO_VER_INDEX = Regex("\\s\\d+$")
+private val QUERY_SPLIT = Regex("\\s+")
 
 /** 有多少件「待整理」（命中 [gaps] 里任意一项）。默认全部缺口。 */
 fun List<Art>.gapCount(gaps: Set<Gap> = Gap.entries.toSet()): Int =
@@ -217,13 +218,17 @@ data class Filter(
         }
 
         if (query.isNotBlank()) {
-            val q = query.trim().lowercase()
+            // 空格拆分为多关键词（AND 交叉命中，如「角色名 画师名」）
+            val tokens = query.trim().lowercase().split(QUERY_SPLIT).filter { it.isNotEmpty() }
             val t0 = System.nanoTime()
-            out = out.filter { names.searchText(it, tax).contains(q) }
+            out = out.filter { a ->
+                val hay = names.searchText(a, tax)
+                tokens.all { hay.contains(it) }
+            }
             // 量化验收用：每敲一个字符这一段的耗时（搜索串已缓存，正常应 < 5ms）
             android.util.Log.d(
                 "GaoCangPerf",
-                "search '${q}' hit=${out.size} ${(System.nanoTime() - t0) / 1_000_000.0}ms",
+                "search '${query.trim()}' hit=${out.size} ${(System.nanoTime() - t0) / 1_000_000.0}ms",
             )
         }
 
