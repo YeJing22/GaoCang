@@ -387,4 +387,42 @@ class CoreDataTest {
         assertEquals(Long.MIN_VALUE, Dates.sortKey(null))
         assertEquals(Long.MIN_VALUE, Dates.sortKey("not-a-date"))
     }
+
+    @Test
+    fun `similarDetector dHash and grouping cluster near duplicates`() {
+        val gradA = IntArray(72) { i -> (i % 9) * 28 }
+        val gradB = IntArray(72) { i -> (i % 9) * 28 + 2 } // 整体轻微亮度偏移，梯度完全一致
+        val gradInv = IntArray(72) { i -> (8 - (i % 9)) * 28 } // 反向梯度
+
+        val hA = SimilarDetector.dHashFromLuma(gradA)
+        val hB = SimilarDetector.dHashFromLuma(gradB)
+        val hInv = SimilarDetector.dHashFromLuma(gradInv)
+
+        assertEquals(0, SimilarDetector.hamming(hA, hB))
+        assertEquals(64, SimilarDetector.hamming(hA, hInv))
+
+        fun dummy(id: String) = Art(
+            id = id,
+            title = id,
+            artistId = null,
+            roleIds = emptyList(),
+            tagIds = emptyList(),
+            worldId = null,
+            folderId = null,
+            priceTotal = null,
+            receivedAt = "2026-11-22",
+            updatedAt = null,
+            platform = "",
+            note = "",
+            versions = emptyList(),
+        )
+
+        val groups = SimilarDetector.groupByDHash(
+            listOf(dummy("a") to hA, dummy("b") to (hB xor 0b11L), dummy("c") to hInv),
+            maxDistance = 6,
+        )
+        assertEquals(1, groups.size)
+        assertEquals(setOf("a", "b"), groups.first().arts.map { it.id }.toSet())
+        assertEquals(2, groups.first().minDistance)
+    }
 }

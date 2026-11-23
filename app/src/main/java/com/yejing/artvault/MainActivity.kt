@@ -317,6 +317,8 @@ private fun Root() {
     var showHistory by remember { mutableStateOf(false) }
     /** 一致性检查弹窗（「我的 → 数据」里进） */
     var showDoctor by remember { mutableStateOf(false) }
+    /** 相似 / 重复图检测弹窗 */
+    var showSimilar by remember { mutableStateOf(false) }
     var trashSlots by remember { mutableIntStateOf(0) }
     var trashVersions by remember { mutableIntStateOf(0) }
     // 列数固定 3（R3 的决定：删掉 2/3 切换）。prefs.gridColumns 留着只为兼容旧配置文件。
@@ -947,6 +949,7 @@ private fun Root() {
                     onOpenTrash = { showTrash = true },
                     onOpenHistory = { showHistory = true },
                     onOpenDoctor = { showDoctor = true },
+                    onOpenSimilar = { showSimilar = true },
                     lib = s.lib,
                     arts = s.arts,
                     tax = s.tax,
@@ -1755,6 +1758,18 @@ private fun Root() {
                     onChanged = { tick++ },
                 )
             }
+        }
+
+        if (showSimilar && s != null) {
+            SimilarDialog(
+                arts = s.arts,
+                lib = s.lib,
+                onOpenArt = { artId ->
+                    showSimilar = false
+                    detailId = artId
+                },
+                onClose = { showSimilar = false },
+            )
         }
 
         if (s != null && s.demo && !seenOnboarding && !showDirPicker) {

@@ -76,6 +76,7 @@ fun ProfileScreen(
     onOpenTrash: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenDoctor: () -> Unit = {},
+    onOpenSimilar: () -> Unit = {},
     lib: Library? = null,
     arts: List<Art> = emptyList(),
     tax: Taxonomy? = null,
@@ -400,6 +401,14 @@ fun ProfileScreen(
                     sub = "扫一遍：主图、版本 id、引用是否悬空、原图与缩略图是否在位",
                     enabled = root != null,
                     onClick = if (root != null) onOpenDoctor else null,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "相似 / 重复图检测",
+                    trailing = { ValuePill("扫描 ›") },
+                    sub = "纯本地感知哈希，揪出转发压缩或微裁导致的疑似重图",
+                    enabled = lib != null && arts.size >= 2,
+                    onClick = if (lib != null && arts.size >= 2) onOpenSimilar else null,
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
