@@ -138,8 +138,15 @@ private suspend fun load(ctx: Context, prefs: Prefs): Screen {
     if (root != null) {
         // 先把上次没走完的操作回滚掉，再读库——否则会把「合并到一半」的状态读进内存
         OperationJournal.recover(root)
-        val lib = Library(File(root, "meta/artworks"), File(root, "thumbs"), File(root, "blobs"), demo = false)
-        val arts = lib.load()
+        val artworksDir = File(root, "meta/artworks")
+        val lib = Library(artworksDir, File(root, "thumbs"), File(root, "blobs"), demo = false)
+        val cached = LibraryCache.tryLoad(ctx, root, artworksDir)
+        val arts = if (cached != null) {
+            android.util.Log.d("GaoCangPerf", "cache hit arts=${cached.size}")
+            cached
+        } else {
+            lib.load().also { LibraryCache.save(ctx, root, artworksDir, it) }
+        }
         prefs.vaultPath = root.absolutePath
         val tax = Taxonomy(File(root, "meta/taxonomy.json")).load()
         return Screen(
@@ -169,7 +176,7 @@ private suspend fun load(ctx: Context, prefs: Prefs): Screen {
  * 实体文件（taxonomy / artists / tags / folders）很小，顺手全量重读 —— 批量赋值会内联新建
  * 画师和标签，删实体也会改 taxonomy，与其逐个判断不如整份读一遍（几毫秒）。
  */
-private fun loadPatched(prev: Screen, dirty: Set<String>): Screen {
+private fun loadPatched(ctx: Context, prev: Screen, dirty: Set<String>): Screen {
     val root = prev.root ?: return prev
     val dir = File(root, "meta/artworks")
     val changed = ArrayList<Art>(dirty.size)
@@ -180,6 +187,7 @@ private fun loadPatched(prev: Screen, dirty: Set<String>): Screen {
     }
     val arts = (prev.arts.filterNot { it.id in dirty } + changed)
         .sortedWith(compareByDescending { it.receivedAt ?: "" })
+    LibraryCache.save(ctx, root, dir, arts)
     return prev.copy(
         arts = arts,
         tax = Taxonomy(File(root, "meta/taxonomy.json")).load(),
@@ -412,14 +420,15 @@ private fun Root() {
 
     LaunchedEffect(screen?.root, tick) {
         val r = screen?.root
-        // 分开统计：整槽和单版本是两种东西，「3 条」看不出里面有几个槽
+        // 轻量只数文件名，不反序列化回收站 JSON（2000 稿库里从几十 ms 降到 <1ms）
         val (slots, versions) = if (r == null) 0 to 0 else withContext(Dispatchers.IO) {
-            val entries = Trash(r).list()
-            entries.count { it is TrashEntry.Slot } to entries.count { it is TrashEntry.Version }
+            Trash(r).fastCounts()
         }
         trashSlots = slots
         trashVersions = versions
     }
+
+    var lastVaultStamp by remember { mutableStateOf<Pair<Long, Int>?>(null) }
 
     LaunchedEffect(tick) {
         // 写入方通过 VaultChanges 登记「改了哪几条」：有登记就只补那几条，没有才整库重读。
@@ -428,11 +437,16 @@ private fun Root() {
         val dirty = VaultChanges.drain()
         val prev = screen
         val loaded = if (dirty.isNotEmpty() && prev != null) {
-            withContext(Dispatchers.IO) { loadPatched(prev, dirty) }
+            withContext(Dispatchers.IO) { loadPatched(ctx, prev, dirty) }
         } else {
             withContext(Dispatchers.IO) { load(ctx, prefs) }
         }
         screen = loaded
+        loaded.root?.let { r ->
+            lastVaultStamp = withContext(Dispatchers.IO) {
+                LibraryCache.dirStamp(File(r, "meta/artworks"))
+            }
+        }
         if (pendingUndoSync) {
             pendingUndoSync = false
             val validIds = loaded.arts.mapTo(HashSet()) { it.id }
@@ -440,14 +454,14 @@ private fun Root() {
                 withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
             } ?: loaded.arts
                 .filter { it.counted && Gap.entries.none { g -> it.matchesGap(g) } && !it.updatedAt.isNullOrBlank() }
-                .maxByOrNull { it.updatedAt!! }
+                .maxByOrNull { Dates.sortKey(it.updatedAt) }
                 ?.id
             lastCleanedId = prevId
             prefs.lastCleanedId = prevId
         } else if (dirty.isNotEmpty()) {
             val cleaned = loaded.arts
                 .filter { it.id in dirty && it.counted && Gap.entries.none { g -> it.matchesGap(g) } }
-                .maxByOrNull { it.updatedAt ?: "" }
+                .maxByOrNull { Dates.sortKey(it.updatedAt) }
             if (cleaned != null) {
                 lastCleanedId = cleaned.id
                 prefs.lastCleanedId = cleaned.id
@@ -456,7 +470,7 @@ private fun Root() {
         if (lastCleanedId == null || loaded.arts.none { it.id == lastCleanedId }) {
             val fallback = loaded.arts
                 .filter { it.counted && Gap.entries.none { g -> it.matchesGap(g) } && !it.updatedAt.isNullOrBlank() }
-                .maxByOrNull { it.updatedAt!! }
+                .maxByOrNull { Dates.sortKey(it.updatedAt) }
             lastCleanedId = fallback?.id
             if (fallback != null) prefs.lastCleanedId = fallback.id
         }
@@ -466,15 +480,27 @@ private fun Root() {
         )
     }
 
-    // 从系统授权页返回时重新加载
+    // 从系统授权页或后台返回时按需刷新：
+    // 以前无条件 tick++，导致冷启动紧接一次双倍重读、每次亮屏/切回也全库扫 2000 文件；
+    // 现在先用 2 次系统调用 (<2ms) 检查目录 mtime + 文件数，仅当外部真的改动或权限变化时才触发重读。
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_RESUME -> {
-                    tick++
-                    // 无障碍服务据此判断"点球"是记目标（在稿仓里）还是抓屏（在米画师里）
                     SenseHandoff.appVisible = true
+                    val cur = screen
+                    if (cur != null) {
+                        scope.launch {
+                            val needReload = withContext(Dispatchers.IO) {
+                                if (cur.hasPerm != hasAllFiles()) return@withContext true
+                                val r = cur.root ?: return@withContext false
+                                val stamp = LibraryCache.dirStamp(File(r, "meta/artworks"))
+                                stamp != lastVaultStamp
+                            }
+                            if (needReload) tick++
+                        }
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> SenseHandoff.appVisible = false
                 else -> Unit
@@ -858,36 +884,46 @@ private fun Root() {
         } else {
             val barsVisible = !fullOpen && !detailOpen && !selecting
 
-            when (tab) {
-                0 -> BrowseScreen(
-                    arts = s.arts,
-                    shown = shown,
-                    lib = s.lib,
-                    tax = s.tax,
-                    demo = s.demo,
-                    hasPerm = s.hasPerm,
-                    filter = filter,
-                    columns = columns,
-                    onFilter = { filter = it },
-                    onOpenFilter = { showFilter = true },
-            onOpenSearch = { searchOpen = true },
-                    onGrant = { openAllFilesSettings(ctx) },
-                    onPickRoot = { showDirPicker = true },
-                    onOpen = {
-                        val id = shown[it].id
-                        if (pickArt != null) handlePickArt(id, s) else detailId = id
-                    },
-                    onAssign = { assignTargets = it },
-                    onMerge = { mergeTargets = it },
-                    onDelete = { deleteTargets = it },
-                    onExport = { exportBatch(it, s) },
-                    onSelectingChange = { selecting = it },
-                    pickHint = pickHint,
-                    onCancelPick = { cancelPick() },
-                    lastCleanedId = lastCleanedId,
-                )
+            // 稿库 Tab 始终保活在底层：切到「分类 / 统计 / 我的」时由不透明 Ink 层覆盖并拦截触摸，
+            // 切回稿库 0ms 瞬切、不重建 2000 件月份分组与网格、完整保留滚动进度。
+            BrowseScreen(
+                arts = s.arts,
+                shown = shown,
+                lib = s.lib,
+                tax = s.tax,
+                demo = s.demo,
+                hasPerm = s.hasPerm,
+                filter = filter,
+                columns = columns,
+                onFilter = { filter = it },
+                onOpenFilter = { showFilter = true },
+                onOpenSearch = { searchOpen = true },
+                onGrant = { openAllFilesSettings(ctx) },
+                onPickRoot = { showDirPicker = true },
+                onOpen = {
+                    val id = shown[it].id
+                    if (pickArt != null) handlePickArt(id, s) else detailId = id
+                },
+                onAssign = { assignTargets = it },
+                onMerge = { mergeTargets = it },
+                onDelete = { deleteTargets = it },
+                onExport = { exportBatch(it, s) },
+                onSelectingChange = { selecting = it },
+                pickHint = pickHint,
+                onCancelPick = { cancelPick() },
+                lastCleanedId = lastCleanedId,
+                isActiveTab = tab == 0,
+            )
 
-                1 -> TaxonomyScreen(
+            if (tab != 0) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Ink)
+                        .pointerInput(Unit) { detectTapGestures {} },
+                ) {
+                    when (tab) {
+                        1 -> TaxonomyScreen(
                     tax = s.tax,
                     folders = s.folders,
                     arts = s.arts,
@@ -975,6 +1011,8 @@ private fun Root() {
                         }
                     },
                 )
+                    }
+                }
             }
 
             // 不加淡变了：底栏和动作条的渐变遮罩带现在等高，硬切时遮罩是连续的，

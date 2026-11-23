@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -156,7 +157,17 @@ class Library(
         files.toList().chunked((files.size + parts - 1) / parts)
             .map { chunk ->
                 async(Dispatchers.Default) {
-                    chunk.mapNotNull { f -> runCatching { parseArt(f.readText()) }.getOrNull() }
+                    chunk.mapNotNull { f ->
+                        runCatching {
+                            val parsed = parseArt(f.readText())
+                            if (parsed == null) {
+                                android.util.Log.e("GaoCangIO", "parseArt returned null (empty versions?): ${f.name}")
+                            }
+                            parsed
+                        }.onFailure { err ->
+                            android.util.Log.e("GaoCangIO", "parseArt failed: ${f.name}", err)
+                        }.getOrNull()
+                    }
                 }
             }
             .awaitAll()
@@ -171,6 +182,102 @@ class Library(
         blobsDir?.let { File(File(it, v.blob.take(2)), "${v.blob}.${v.ext}") }?.takeIf { it.isFile }
 
     fun image(v: Ver): File = blob(v) ?: thumb(v)
+}
+
+/**
+ * 设备本地单文件稿件快照缓存（存 `ctx.cacheDir`，不碰 `meta/`）。
+ *
+ * Android 外置存储 FUSE 层逐个打开 2000 个小 JSON 文件需要 ~700-800ms；
+ * 将解析好的列表合并写入内部闪存单文件后，冷启动只需校验 `artworksDir.lastModified()` + 文件数
+ * （2 次系统调用 <2ms），命中即可在 ~50ms 内读完全库。
+ * Syncthing 与 App 本身均采用 `.tmp` + `rename` 原子写，任何增删改都会推进目录 `mtime`，
+ * 一旦目录 `mtime` 或文件数变化立即自动失效并回退全量读取。
+ */
+internal object LibraryCache {
+    private const val FILE_NAME = "vault_art_cache_v1.json"
+
+    fun dirStamp(artworksDir: File): Pair<Long, Int> {
+        val mtime = artworksDir.lastModified()
+        val count = artworksDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
+        return mtime to count
+    }
+
+    fun tryLoad(ctx: Context, root: File, artworksDir: File): List<Art>? {
+        val cache = File(ctx.cacheDir, FILE_NAME)
+        if (!cache.isFile) return null
+        val (dirMtime, fileCount) = dirStamp(artworksDir)
+        return runCatching {
+            val o = JSONObject(cache.readText())
+            if (o.optString("root") != root.absolutePath) return null
+            if (o.optLong("dir_mtime", -1L) != dirMtime) return null
+            if (o.optInt("count", -1) != fileCount) return null
+            val arr = o.optJSONArray("arts") ?: return null
+            val out = ArrayList<Art>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                parseArt(item.toString())?.let { out += it }
+            }
+            out
+        }.getOrNull()
+    }
+
+    fun save(ctx: Context, root: File, artworksDir: File, arts: List<Art>) {
+        runCatching {
+            val (dirMtime, fileCount) = dirStamp(artworksDir)
+            val arr = JSONArray()
+            arts.forEach { a -> arr.put(artToCacheJson(a)) }
+            val o = JSONObject()
+                .put("root", root.absolutePath)
+                .put("dir_mtime", dirMtime)
+                .put("count", fileCount)
+                .put("arts", arr)
+            val dst = File(ctx.cacheDir, FILE_NAME)
+            val tmp = File(ctx.cacheDir, "$FILE_NAME.tmp")
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun artToCacheJson(a: Art): JSONObject {
+        val vs = JSONArray()
+        a.versions.forEach { v ->
+            vs.put(
+                JSONObject()
+                    .put("id", v.id)
+                    .put("blob", v.blob)
+                    .put("label", v.label)
+                    .put("ext", v.ext)
+                    .put("w", v.w)
+                    .put("h", v.h)
+                    .put("has_alpha", v.hasAlpha)
+                    .put("is_primary", v.isPrimary)
+            )
+        }
+        return JSONObject()
+            .put("id", a.id)
+            .put("title", a.title)
+            .put("note", a.note)
+            .put("received_at", a.receivedAt ?: JSONObject.NULL)
+            .put("received_at_guessed", a.dateGuessed)
+            .put("starred", a.starred)
+            .put("updated_at", a.updatedAt ?: JSONObject.NULL)
+            .put("price_total", a.priceTotal ?: JSONObject.NULL)
+            .put("platform", a.platform)
+            .put("artist_id", a.artistId ?: JSONObject.NULL)
+            .put("self_made", a.selfMade)
+            .put("world_id", a.worldId ?: JSONObject.NULL)
+            .put("folder_id", a.folderId ?: JSONObject.NULL)
+            .put("character_ids", JSONArray().also { r -> a.roleIds.forEach { r.put(it) } })
+            .put("tag_ids", JSONArray().also { t -> a.tagIds.forEach { t.put(it) } })
+            .put("versions", vs)
+            .apply {
+                if (a.rawKind != null) put("kind", a.rawKind)
+                if (a.sourceArtId != null) put("source_art_id", a.sourceArtId)
+            }
+    }
 }
 
 /**

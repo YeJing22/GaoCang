@@ -141,6 +141,16 @@ class Trash(private val root: File) {
     fun count(): Int = list().size
 
     /**
+     * 轻量计数：只数 `.trash/` 与 `.trash/versions/` 下的 `.json` 文件名，不读盘解析内容。
+     * 用于首页/「我的」角标，避免每次 `tick` 把回收站所有 JSON 全部反序列化一遍。
+     */
+    fun fastCounts(): Pair<Int, Int> {
+        val slots = trashDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
+        val vers = versionsDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
+        return slots to vers
+    }
+
+    /**
      * 恢复整槽：把 JSON 搬回 `meta/artworks/<id>.json`。
      * 如果那个 id 已经在库里（删了之后又从别处同步回来），不覆盖，返回 false 让界面说话。
      */

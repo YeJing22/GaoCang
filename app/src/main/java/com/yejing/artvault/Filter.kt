@@ -135,10 +135,29 @@ fun Art.matchesGap(g: Gap): Boolean {
  */
 fun Art.verLabelsNeedFix(): Boolean {
     if (versions.size < 2) return false
-    val base = versions.map { it.label.trim().replace(AUTO_VER_INDEX, "").trim() }
-    if (base.any { it.isEmpty() || it == "版本" }) return true
-    val auto = base.filter { it == "透明底" || it == "带背景" }
-    return auto.size != auto.toSet().size
+    var bgCount = 0
+    var alphaCount = 0
+    for (v in versions) {
+        val base = stripTrailingIndex(v.label)
+        if (base.isEmpty() || base == "版本") return true
+        if (base == "透明底") {
+            if (++alphaCount > 1) return true
+        } else if (base == "带背景") {
+            if (++bgCount > 1) return true
+        }
+    }
+    return false
+}
+
+/** 零正则剥离末尾「空格+数字」（如 `透明底 2` → `透明底`），避免 2000 稿主线程反复跑 Regex */
+private fun stripTrailingIndex(raw: String): String {
+    val t = raw.trim()
+    var end = t.length
+    while (end > 0 && t[end - 1] in '0'..'9') end--
+    if (end < t.length && end > 0 && t[end - 1].isWhitespace()) {
+        return t.substring(0, end).trimEnd()
+    }
+    return t
 }
 
 private val AUTO_VER_INDEX = Regex("\\s\\d+$")

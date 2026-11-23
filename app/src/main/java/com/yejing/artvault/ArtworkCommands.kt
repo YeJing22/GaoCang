@@ -1,11 +1,15 @@
 package com.yejing.artvault
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 稿件写入命令层（v2-C1）。
@@ -36,9 +40,16 @@ object ArtworkCommands {
      * 历史只管"改内容"，两边都管会逼出「撤销恢复要挪回回收站」这种自相矛盾的实现。
      */
     private fun moveToTrash(src: File, dst: File): Boolean {
+        val srcLen = src.length()
         val ok = src.renameTo(dst) || runCatching {
             src.copyTo(dst, overwrite = true)
-            src.delete()
+            // 跨层复制兜底：先核对目标文件大小一致再删源文件，防止半写丢稿
+            if (dst.isFile && dst.length() == srcLen) {
+                src.delete()
+            } else {
+                dst.delete()
+                false
+            }
         }.getOrDefault(false)
         // 挪进回收站 = 这条稿在库里消失了，刷新时要把它从列表里摘掉
         if (ok) VaultChanges.mark(src.nameWithoutExtension)
@@ -127,10 +138,12 @@ object ArtworkCommands {
         o: JSONObject,
         tax: Taxonomy? = null,
         bumpRev: Boolean = true,
+        /** 调用方已经读过原文件时传入原文，避免 `sameIgnoringStamps` 二次读盘 */
+        origText: String? = null,
     ): Boolean {
         normalize(o, tax)
         val file = File(dir(root), "$id.json")
-        if (file.isFile && sameIgnoringStamps(file, o)) return true
+        if (file.isFile && sameIgnoringStamps(file, o, origText)) return true
         if (bumpRev) {
             o.put("updated_at", Instant.now().toString())
             o.put("rev", o.optInt("rev", 1) + 1)
@@ -146,8 +159,8 @@ object ArtworkCommands {
      * 偏保守：键顺序不同、或者一边有 `null` 一边没有这个键，都会判成「有变化」，
      * 结果只是多写一次（等于旧行为）。真正要避免的误判是「有变化却说没变」，那不可能发生。
      */
-    private fun sameIgnoringStamps(file: File, next: JSONObject): Boolean = runCatching {
-        val a = JSONObject(file.readText()).apply {
+    private fun sameIgnoringStamps(file: File, next: JSONObject, origText: String? = null): Boolean = runCatching {
+        val a = JSONObject(origText ?: file.readText()).apply {
             remove("updated_at")
             remove("rev")
         }
@@ -292,19 +305,54 @@ object ArtworkCommands {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Int = withContext(Dispatchers.IO) {
         if (patch.isEmpty) return@withContext 0
-        var n = 0
-        ids.forEachIndexed { i, id ->
-            val o = read(root, id)
-            if (o != null) {
-                runCatching {
-                    applyPatch(o, patch, artists, tags)
-                    // 写失败时盘上内容没变，这一件就不算改过
-                    if (commit(root, id, o, tax)) n++
-                }
-            }
-            onProgress(i + 1, ids.size)
+        // 先在循环外把实体 ensure 完：避免批量 200 件时每件都重复查/写实体表，也保证并发安全
+        if (patch.tagMode != FieldMode.Skip) {
+            patch.tags.map { it.trim() }.filter { it.isNotEmpty() }.forEach { tags.ensure(it) }
         }
-        n
+        patch.artist?.takeIf { it.isNotBlank() }?.let { artists.ensure(it) }
+
+        val total = ids.size
+        if (total < 8) {
+            var n = 0
+            ids.forEachIndexed { i, id ->
+                val f = File(dir(root), "$id.json")
+                if (f.isFile) {
+                    runCatching {
+                        val raw = f.readText()
+                        val o = JSONObject(raw)
+                        applyPatch(o, patch, artists, tags)
+                        if (commit(root, id, o, tax, origText = raw)) n++
+                    }
+                }
+                onProgress(i + 1, total)
+            }
+            return@withContext n
+        }
+
+        // 大批量分 4 路并发 IO，进度原子累加
+        val done = AtomicInteger(0)
+        val okCount = AtomicInteger(0)
+        val parts = minOf(4, total)
+        val chunkSize = (total + parts - 1) / parts
+        coroutineScope {
+            ids.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.IO) {
+                    for (id in chunk) {
+                        val f = File(dir(root), "$id.json")
+                        if (f.isFile) {
+                            runCatching {
+                                val raw = f.readText()
+                                val o = JSONObject(raw)
+                                applyPatch(o, patch, artists, tags)
+                                if (commit(root, id, o, tax, origText = raw)) okCount.incrementAndGet()
+                            }
+                        }
+                        onProgress(done.incrementAndGet(), total)
+                    }
+                }
+            }.awaitAll()
+        }
+        okCount.get()
     }
 
     // ── 版本管理（改名 / 排序 / 主图 / 删除） ──────────────────────────
@@ -578,21 +626,25 @@ object ArtworkCommands {
                 //    不要 rename 回去：那份已经被打上 deleted_via / merged_into 标记了。
                 done.forEach { (src, dst) ->
                     runCatching {
-                        writeJsonAtomic(src, objs.getValue(src.nameWithoutExtension))
-                        dst.delete()
+                        val restoredId = src.nameWithoutExtension
+                        if (writeJsonAtomic(src, objs.getValue(restoredId))) {
+                            VaultChanges.mark(restoredId)
+                            dst.delete()
+                        }
                     }
                 }
                 // 2) 还原主槽：宁可让用户重试，也不留下半合并
-                writeJsonAtomic(targetFile, targetBackup)
+                if (writeJsonAtomic(targetFile, targetBackup)) {
+                    VaultChanges.mark(primary)
+                }
                 return@withContext MergeResult(
                     false,
                     error = "有 $moveFailed 件移不进回收站，已全部还原，请重试合并",
                 )
             }
-            // 合并已彻底落盘且不再回滚：把指向被并掉槽的二次创作改挂到主槽
-            others.forEach { fromId ->
-                remapRef(root, "source_art_id", fromId, primary)
-            }
+            // 合并已彻底落盘且不再回滚：一次全库扫描把所有指向被并掉槽的二次创作改挂到主槽
+            // （以前 others.forEach 调 remapRef 会把 2000 个文件扫 N 遍）
+            remapRefs(root, "source_art_id", others.toSet(), primary)
             MergeResult(true, merged.size, moved)
         }.getOrElse { MergeResult(false, error = it.message ?: "合并失败") }
     }
@@ -625,27 +677,57 @@ object ArtworkCommands {
         if (ids.isEmpty()) return@withContext DeleteResult(false, error = "没有选中任何稿件")
         val live = dir(root)
         val trash = File(live, ".trash").apply { mkdirs() }
-        var moved = 0
-        var fail = 0
-
-        ids.forEachIndexed { i, id ->
-            val src = File(live, "$id.json")
-            if (!src.isFile) {
-                fail++
-                onProgress(i + 1, ids.size)
-                return@forEachIndexed
+        val total = ids.size
+        if (total < 8) {
+            var moved = 0
+            var fail = 0
+            ids.forEachIndexed { i, id ->
+                val src = File(live, "$id.json")
+                if (!src.isFile) {
+                    fail++
+                    onProgress(i + 1, total)
+                    return@forEachIndexed
+                }
+                var dst = File(trash, "$id.json")
+                if (dst.exists()) dst = File(trash, "$id.${System.currentTimeMillis()}.json")
+                val ok = moveToTrash(src, dst)
+                if (ok) moved++ else fail++
+                onProgress(i + 1, total)
             }
-            var dst = File(trash, "$id.json")
-            if (dst.exists()) dst = File(trash, "$id.${System.currentTimeMillis()}.json")
-            val ok = moveToTrash(src, dst)
-            if (ok) moved++ else fail++
-            onProgress(i + 1, ids.size)
+            return@withContext DeleteResult(
+                ok = fail == 0,
+                moved = moved,
+                error = if (fail == 0) null else "有 $fail 件没删掉",
+            )
         }
 
+        val moved = AtomicInteger(0)
+        val fail = AtomicInteger(0)
+        val done = AtomicInteger(0)
+        val parts = minOf(4, total)
+        val chunkSize = (total + parts - 1) / parts
+        coroutineScope {
+            ids.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.IO) {
+                    for (id in chunk) {
+                        val src = File(live, "$id.json")
+                        if (!src.isFile) {
+                            fail.incrementAndGet()
+                        } else {
+                            var dst = File(trash, "$id.json")
+                            if (dst.exists()) dst = File(trash, "$id.${System.nanoTime()}.json")
+                            if (moveToTrash(src, dst)) moved.incrementAndGet() else fail.incrementAndGet()
+                        }
+                        onProgress(done.incrementAndGet(), total)
+                    }
+                }
+            }.awaitAll()
+        }
+        val f = fail.get()
         DeleteResult(
-            ok = fail == 0,
-            moved = moved,
-            error = if (fail == 0) null else "有 $fail 件没删掉",
+            ok = f == 0,
+            moved = moved.get(),
+            error = if (f == 0) null else "有 $f 件没删掉",
         )
     }
 
@@ -825,7 +907,10 @@ object ArtworkCommands {
         var n = 0
         files.forEach { f ->
             runCatching {
-                val o = JSONObject(f.readText())
+                val raw = f.readText()
+                // 快速预筛：全文不含目标 key 或任何目标 id 时跳过 JSON 解析
+                if (!raw.contains(key)) return@runCatching
+                val o = JSONObject(raw)
                 var changed = false
                 if (key in SINGLE_REF_KEYS) {
                     if (o.strOrNull(key) in ids) {
@@ -842,7 +927,7 @@ object ArtworkCommands {
                         changed = true
                     }
                 }
-                if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o)) n++
+                if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
             }
         }
         n
@@ -855,19 +940,28 @@ object ArtworkCommands {
      * 调用方负责删掉 [fromId] 那个实体本身（见 [EntityCommands]）。
      */
     suspend fun remapRef(root: File, key: String, fromId: String, toId: String): Int =
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) 0
+        else remapRefs(root, key, setOf(fromId), toId)
+
+    /** 批量版：一次扫库将集合 [fromIds] 内的引用全部改指向 [toId]（合并多件稿件时避免扫库 N 遍） */
+    suspend fun remapRefs(root: File, key: String, fromIds: Set<String>, toId: String): Int =
         withContext(Dispatchers.IO) {
-            if (fromId.isBlank() || toId.isBlank() || fromId == toId) return@withContext 0
+            val targets = fromIds.filter { it.isNotBlank() && it != toId }.toSet()
+            if (targets.isEmpty() || toId.isBlank()) return@withContext 0
             val live = dir(root)
             val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
             var n = 0
             files.forEach { f ->
                 runCatching {
-                    val o = JSONObject(f.readText())
+                    val raw = f.readText()
+                    // 绝大多数稿件不含 source_art_id，快速预筛跳过 JSON 解析，合并速度提升数十倍
+                    if (!raw.contains(key)) return@runCatching
+                    val o = JSONObject(raw)
                     var changed = false
                     if (key in SINGLE_REF_KEYS) {
                         val selfId = o.strOrNull("id") ?: f.nameWithoutExtension
                         // 自引用防护：合并原稿与它自己的制品时，不能把主槽改成自己指自己
-                        if (selfId != toId && o.strOrNull(key) == fromId) {
+                        if (selfId != toId && o.strOrNull(key) in targets) {
                             o.put(key, toId)
                             changed = true
                         }
@@ -875,13 +969,13 @@ object ArtworkCommands {
                         val arr = o.optJSONArray(key) ?: return@runCatching
                         val cur = (0 until arr.length())
                             .mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-                        val next = cur.map { if (it == fromId) toId else it }.distinct()
+                        val next = cur.map { if (it in targets) toId else it }.distinct()
                         if (next != cur) {
                             o.put(key, JSONArray().also { a -> next.forEach { a.put(it) } })
                             changed = true
                         }
                     }
-                    if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o)) n++
+                    if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
                 }
             }
             n

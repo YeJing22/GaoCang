@@ -139,6 +139,8 @@ fun BrowseScreen(
     onCancelPick: () -> Unit = {},
     /** 最近一次整理完毕（不再命中待整理缺口）的稿件 id；用于快速定位 */
     lastCleanedId: String? = null,
+    /** 当前是否位于稿库 Tab（保活在组合树中时，切到别的 Tab 需关闭本页 BackHandler） */
+    isActiveTab: Boolean = true,
 ) {
     // 滑动多选的状态归库管：网格必须用它的 gridState，否则库算命中/自动滚时用的是另一份滚动位置。
     // compareSelector 用 id：Art 是 data class，但每次重载都是新实例，靠 equals 也能过；
@@ -182,7 +184,7 @@ fun BrowseScreen(
     LaunchedEffect(selecting) { if (!selecting) dragActive.value = false }
     // 页面被销毁时一定要把「多选」状态报回去，否则底栏和 FAB 会一直藏着
     DisposableEffect(Unit) { onDispose { onSelectingChange(false) } }
-    BackHandler(enabled = selecting) { sel.clear() }
+    BackHandler(enabled = isActiveTab && selecting) { sel.clear() }
 
     // 写了盘回来（合并/赋值/删除）后，选择集里可能已经有不存在的条目。
     // 库自带 reconcile：按 compareSelector 对上，并顺手换成新实例（否则详情页拿到的是旧数据）。
