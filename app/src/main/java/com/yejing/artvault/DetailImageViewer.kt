@@ -360,6 +360,7 @@ internal fun ImageViewer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .height(56.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(chipBg)
                         .border(1.dp, Outline, RoundedCornerShape(14.dp)),
@@ -371,7 +372,7 @@ internal fun ImageViewer(
                         }
                         Box(
                             Modifier
-                                .size(if (active) 46.dp else 40.dp)
+                                .size(44.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(CardBg)
                                 .border(
@@ -379,7 +380,7 @@ internal fun ImageViewer(
                                     color = if (active) Accent else Outline,
                                     shape = RoundedCornerShape(8.dp),
                                 )
-                                .alpha(if (active) 1f else 0.72f)
+                                .alpha(if (active) 1f else 0.68f)
                                 .clickable {
                                     if (k != cur) {
                                         scope.launch(AlwaysAnimate) {

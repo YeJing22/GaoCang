@@ -389,17 +389,17 @@ class CoreDataTest {
     }
 
     @Test
-    fun `similarDetector dHash and grouping cluster near duplicates`() {
-        val gradA = IntArray(72) { i -> (i % 9) * 28 }
-        val gradB = IntArray(72) { i -> (i % 9) * 28 + 2 } // 整体轻微亮度偏移，梯度完全一致
-        val gradInv = IntArray(72) { i -> (8 - (i % 9)) * 28 } // 反向梯度
+    fun `similarDetector dual dHash filters degenerate, checks aspect, and avoids chaining`() {
+        // 棋盘/条纹混合结构，确保 128-bit 指纹非退化
+        val hBase = SimilarDetector.DualHash(0x0F0F_3333_5555_AAAAuL.toLong(), 0x3333_5555_0F0F_C3C3uL.toLong())
+        val hNear = SimilarDetector.DualHash(hBase.h xor 0b111L, hBase.v xor 0b10L) // dist = 4
+        val hFar = SimilarDetector.DualHash(hBase.h.inv(), hBase.v.inv()) // dist = 128
+        val hFlat = SimilarDetector.DualHash(0L, 0L) // 退化纯色图
 
-        val hA = SimilarDetector.dHashFromLuma(gradA)
-        val hB = SimilarDetector.dHashFromLuma(gradB)
-        val hInv = SimilarDetector.dHashFromLuma(gradInv)
-
-        assertEquals(0, SimilarDetector.hamming(hA, hB))
-        assertEquals(64, SimilarDetector.hamming(hA, hInv))
+        assertEquals(4, SimilarDetector.hamming(hBase, hNear))
+        assertEquals(128, SimilarDetector.hamming(hBase, hFar))
+        assertTrue(SimilarDetector.isDegenerate(hFlat))
+        assertFalse(SimilarDetector.isDegenerate(hBase))
 
         fun dummy(id: String) = Art(
             id = id,
@@ -417,12 +417,21 @@ class CoreDataTest {
             versions = emptyList(),
         )
 
-        val groups = SimilarDetector.groupByDHash(
-            listOf(dummy("a") to hA, dummy("b") to (hB xor 0b11L), dummy("c") to hInv),
-            maxDistance = 6,
+        val groups = SimilarDetector.groupByHash(
+            listOf(
+                SimilarDetector.Entry(dummy("a"), hBase, aspect = 0.75f),
+                SimilarDetector.Entry(dummy("b"), hNear, aspect = 0.76f),
+                // 同指纹但宽高比差异极大（横图 vs 竖图），应被宽高比守卫拦掉
+                SimilarDetector.Entry(dummy("wide"), hBase, aspect = 1.80f),
+                // 退化纯色图两张，不应被聚成假 100% 组
+                SimilarDetector.Entry(dummy("flat1"), hFlat, aspect = 1.0f),
+                SimilarDetector.Entry(dummy("flat2"), hFlat, aspect = 1.0f),
+                SimilarDetector.Entry(dummy("c"), hFar, aspect = 0.75f),
+            ),
+            maxDistance = 12,
         )
         assertEquals(1, groups.size)
         assertEquals(setOf("a", "b"), groups.first().arts.map { it.id }.toSet())
-        assertEquals(2, groups.first().minDistance)
+        assertEquals(4, groups.first().avgDistance)
     }
 }
