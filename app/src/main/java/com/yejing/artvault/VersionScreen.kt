@@ -166,6 +166,9 @@ fun VersionEditor(
 
     // 单版本导出的确认：verId to label；null = 不弹框
     var askExport by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // 多选态批量删除 / 批量导出确认
+    var askBatchDelete by remember(art.id) { mutableStateOf<List<VerEdit>?>(null) }
+    var askBatchExport by remember(art.id) { mutableStateOf<List<VerEdit>?>(null) }
 
     /**
      * 单版本导出：落在「相册」下，和全量镜像同一套命名（见 `Mirror.export`）。
@@ -186,6 +189,54 @@ fun VersionEditor(
                 allArts.ifEmpty { listOf(art) },
             )
             Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 多选态批量导出勾选的版本 */
+    fun exportMany(picked: List<VerEdit>) {
+        val r = root
+        if (r == null) {
+            Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val verIds = picked.mapNotNull { item ->
+            item.id.ifBlank { art.versions.firstOrNull { it.blob == item.blob }?.id.orEmpty() }
+                .takeIf { it.isNotBlank() }
+        }.distinct()
+        if (verIds.isEmpty()) {
+            Toast.makeText(ctx, "版本标识缺失，退出「版本管理」再进一次后重试", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (verIds.size == 1) {
+            exportOne(verIds.first())
+            return
+        }
+        scope.launch {
+            var written = 0
+            var skipped = 0
+            var failed = 0
+            var firstError: String? = null
+            val scopeArts = allArts.ifEmpty { listOf(art) }
+            withContext(Dispatchers.IO) {
+                for (vid in verIds) {
+                    val res = Mirror.export(ctx, r, lib, listOf(art), tax, folders, verId = vid, allArts = scopeArts)
+                    if (res.error != null && firstError == null) firstError = res.error
+                    written += res.written
+                    skipped += res.skipped
+                    failed += res.failed
+                }
+            }
+            val base = when {
+                firstError != null && written == 0 -> "导出失败：$firstError"
+                written == 0 && failed == 0 -> "已是最新，无需重复导出"
+                written == 0 -> "已导出 0 个"
+                skipped == 0 -> "已导出 $written 个"
+                else -> "导出 $written 个，$skipped 个已是最新"
+            }
+            val msg = if (firstError == null && failed > 0) "$base，$failed 个写入失败" else base
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            selecting = false
+            selected = emptySet()
         }
     }
 
@@ -241,12 +292,33 @@ fun VersionEditor(
         }
     }
 
-    // 详情页版本模式下，底部操作条的「导出版本 / 删除版本」交到这里执行，针对当前高亮的那一版。
-    // 落点按**版本 id** 找（不是详情页传下来的下标）：两边顺序不一致时，下标会指到另一版。
+    // 详情页版本模式下，底部操作条的「导出版本 / 删除版本」交到这里执行：
+    // - 多选态（selecting = true）：自动接管为批量导出 / 批量删除已勾选的版本（拦截全选，原稿至少留 1 个）。
+    // - 非多选态：针对当前高亮的那一版（按版本 id 找，不按下标猜）。
     LaunchedEffect(command) {
         val cmd = command ?: return@LaunchedEffect
         if (cmd.artId != art.id) return@LaunchedEffect
         onCommandHandled()
+        if (selecting) {
+            val picked = items.filter { it.uid in selected }
+            when (cmd.kind) {
+                VersionCmdKind.Export -> {
+                    when {
+                        root == null -> Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
+                        picked.isEmpty() -> Toast.makeText(ctx, "请先勾选要导出的版本", Toast.LENGTH_SHORT).show()
+                        else -> askBatchExport = picked
+                    }
+                }
+                VersionCmdKind.Delete -> {
+                    when {
+                        picked.isEmpty() -> Toast.makeText(ctx, "请先勾选要删除的版本", Toast.LENGTH_SHORT).show()
+                        picked.size >= items.size -> Toast.makeText(ctx, "原稿至少保留一个版本", Toast.LENGTH_SHORT).show()
+                        else -> askBatchDelete = picked
+                    }
+                }
+            }
+            return@LaunchedEffect
+        }
         val idx = currentIdx
         if (idx < 0) {
             Toast.makeText(ctx, "找不到正在看的版本，点一下列表里那一版再试", Toast.LENGTH_SHORT).show()
@@ -349,6 +421,17 @@ fun VersionEditor(
         )
     }
 
+    askBatchExport?.let { picked ->
+        ExportConfirmDialog(
+            title = "导出选中的 ${picked.size} 个版本？",
+            onCancel = { askBatchExport = null },
+            onConfirm = {
+                askBatchExport = null
+                exportMany(picked)
+            },
+        )
+    }
+
     Column(modifier) {
         Row(
             Modifier
@@ -358,7 +441,7 @@ fun VersionEditor(
         ) {
             Text(
                 when {
-                    selecting -> "勾选要拆成新稿的版本（原稿至少留 1 个）"
+                    selecting -> "勾选要操作的版本（拆出、导出或删除，原稿至少留 1 个）"
                     canReorder -> "${items.size} 个版本 · 长按拖动排序，点「改名」改名"
                     else -> "${items.size} 个版本 · 主图置顶，暂无可调整的顺序"
                 },
@@ -793,6 +876,43 @@ fun VersionEditor(
             },
             dismissButton = {
                 TextButton(onClick = { deleting = null }) { Text("取消", style = T.body, color = Muted) }
+            },
+        )
+    }
+
+    val bd = askBatchDelete
+    if (bd != null && bd.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { askBatchDelete = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("删除选中的 ${bd.size} 个版本？", style = T.titleSm, color = Paper) },
+            text = {
+                Text(
+                    "删除的版本会进回收站，可以加回来；图片文件保留（多槽可能共用同一张）。",
+                    style = T.micro,
+                    color = Muted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val removeUids = bd.map { it.uid }.toSet()
+                    val next = items.filterNot { it.uid in removeUids }
+                    if (next.isEmpty()) {
+                        Toast.makeText(ctx, "原稿至少保留一个版本", Toast.LENGTH_SHORT).show()
+                        askBatchDelete = null
+                        return@TextButton
+                    }
+                    items = next
+                    selecting = false
+                    selected = emptySet()
+                    askBatchDelete = null
+                    // journal = false：删除走回收站，不进操作历史（与删整槽同一条口径）
+                    commit(next, "删除 ${bd.size} 个版本", journal = false)
+                }) { Text("删除", style = T.body, color = Warn) }
+            },
+            dismissButton = {
+                TextButton(onClick = { askBatchDelete = null }) { Text("取消", style = T.body, color = Muted) }
             },
         )
     }
