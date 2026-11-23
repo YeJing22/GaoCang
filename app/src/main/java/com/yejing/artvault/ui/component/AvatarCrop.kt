@@ -2,7 +2,10 @@ package com.yejing.artvault.ui.component
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +57,7 @@ import com.yejing.artvault.CardBg
 import com.yejing.artvault.Ink
 import com.yejing.artvault.MediaItem
 import com.yejing.artvault.Muted
+import com.yejing.artvault.Outline
 import com.yejing.artvault.Paper
 import com.yejing.artvault.T
 import com.yejing.artvault.queryMedia
@@ -73,6 +77,13 @@ fun AvatarSinglePicker(
     var list by remember { mutableStateOf<List<MediaItem>?>(null) }
     var bucket by remember { mutableStateOf<String?>(null) }
     var folderMenu by remember { mutableStateOf(false) }
+
+    // 与稿库 MediaPickerScreen 保持一致：接入系统图库单选，选完直接进裁剪流程
+    val sysPick = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) onPick(uri)
+    }
 
     LaunchedEffect(excludeDirs) {
         list = withContext(Dispatchers.IO) {
@@ -111,6 +122,7 @@ fun AvatarSinglePicker(
                     color = Muted,
                 )
             }
+            ChipPill("系统图库") { sysPick.launch("image/*") }
         }
 
         if (buckets.isNotEmpty()) {
@@ -119,6 +131,7 @@ fun AvatarSinglePicker(
                     Modifier
                         .clip(RoundedCornerShape(50))
                         .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(50))
                         .clickable { folderMenu = true }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -330,6 +343,7 @@ fun AvatarCropScreen(
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(CHigh)
+                    .border(1.dp, Outline, RoundedCornerShape(14.dp))
                     .clickable(enabled = ready && !busy) { cropView?.rotateImage(90) }
                     .padding(vertical = 14.dp),
             )

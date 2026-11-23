@@ -1,6 +1,7 @@
 package com.yejing.artvault.browse
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,7 @@ import com.yejing.artvault.CardBg
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Library
 import com.yejing.artvault.Muted
+import com.yejing.artvault.Outline
 import com.yejing.artvault.Paper
 import com.yejing.artvault.Space
 import com.yejing.artvault.T
@@ -91,6 +93,7 @@ fun SearchScreen(
                 .height(42.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(CardBg)
+                .border(1.dp, Outline, RoundedCornerShape(12.dp))
             Row(
                 fieldModifier.padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

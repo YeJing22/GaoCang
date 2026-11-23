@@ -4,6 +4,7 @@ import android.icu.text.AlphabeticIndex
 import android.icu.util.ULocale
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,6 +116,7 @@ internal fun ArtistField(
             .height(44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
+            .border(1.dp, Outline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -199,6 +201,7 @@ internal fun ArtistPickerDialog(
                             .height(40.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -368,6 +371,7 @@ internal fun TagField(
             .height(44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
+            .border(1.dp, Outline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -454,6 +458,7 @@ internal fun TagPickerDialog(
                             .height(40.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

@@ -38,9 +38,9 @@ class Prefs(ctx: Context) {
         get() = sp.getString("filter_presets", "[]") ?: "[]"
         set(v) = sp.edit().putString("filter_presets", v).apply()
 
-    /** 主题配色预设 id（见 ThemePreset），默认夜色琥珀 */
+    /** 主题配色预设 id（见 ThemePreset），默认宣纸暖砂 */
     var themePreset: String
-        get() = sp.getString("theme_preset", ThemePreset.AmberNight.id) ?: ThemePreset.AmberNight.id
+        get() = sp.getString("theme_preset", ThemePreset.WarmPaper.id) ?: ThemePreset.WarmPaper.id
         set(v) = sp.edit().putString("theme_preset", v).apply()
 
     /**

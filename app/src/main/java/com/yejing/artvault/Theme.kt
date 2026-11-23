@@ -44,7 +44,7 @@ data class ThemePalette(
 )
 
 /**
- * 4 套预设主题（2 套深色 + 2 套浅色）。
+ * 4 套预设主题（2 套浅色 + 2 套深色）。
  */
 enum class ThemePreset(
     val id: String,
@@ -52,6 +52,102 @@ enum class ThemePreset(
     val sub: String,
     val palette: ThemePalette,
 ) {
+    WarmPaper(
+        id = "warm_paper",
+        label = "宣纸暖砂",
+        sub = "浅色 · 宣纸米白底 + 焦糖琥珀",
+        palette = ThemePalette(
+            isDark = false,
+            ink = Color(0xFFF6F3EE),
+            cardBg = Color(0xFFFFFFFF),
+            cHigh = Color(0xFFEDE8DF),
+            outline = Color(0xFFDFD8CC),
+            outlineSoft = Color(0xFFEAE4DA),
+            paper = Color(0xFF1F1C18),
+            onMid = Color(0xFF5B544B),
+            muted = Color(0xFF8E8579),
+            accent = Color(0xFFC97A24),
+            accentC = Color(0xFFF9ECDC),
+            accentC2 = Color(0xFFEBD0AE),
+            onAccent = Color(0xFFFFFFFF),
+            lilac = Color(0xFF7466D8),
+            mint = Color(0xFF258F70),
+            mintC = Color(0x1F258F70),
+            warn = Color(0xFFD14D4D),
+            warnC = Color(0x1CD14D4D),
+            amber = Color(0xFFB86B1A),
+            amberC = Color(0x1AB86B1A),
+            ink60 = Color(0x99191612),
+            ink50 = Color(0x80191612),
+            grip = Color(0xFFD2C9BC),
+            scrim = Color(0x73181410),
+            panelVeil = Color(0x66191612),
+            paper70 = Color(0xB31F1C18),
+            checkerA = Color(0xFFEAE4DA),
+            checkerB = Color(0xFFF5F2EC),
+            rimBrush = Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = 0.05f),
+                1f to Color.Black.copy(alpha = 0.08f),
+            ),
+            chartColors = listOf(
+                Color(0xFFC97A24),
+                Color(0xFF258F70),
+                Color(0xFF5A7BC8),
+                Color(0xFF8A8075),
+                Color(0xFFB86F52),
+                Color(0xFF4F93A0),
+            ),
+        ),
+    ),
+
+    MistBlue(
+        id = "mist_blue",
+        label = "晴岚雾蓝",
+        sub = "浅色 · 雾灰蓝底 + 晴岚靛蓝",
+        palette = ThemePalette(
+            isDark = false,
+            ink = Color(0xFFDCE4EE),
+            cardBg = Color(0xFFE9EFF6),
+            cHigh = Color(0xFFD2DCE9),
+            outline = Color(0xFFBAC7D8),
+            outlineSoft = Color(0xFFCBD5E3),
+            paper = Color(0xFF182233),
+            onMid = Color(0xFF44536B),
+            muted = Color(0xFF6E7E96),
+            accent = Color(0xFF3E62C4),
+            accentC = Color(0xFFD4E0F5),
+            accentC2 = Color(0xFFAFC4EA),
+            onAccent = Color(0xFFFFFFFF),
+            lilac = Color(0xFF6A5EC9),
+            mint = Color(0xFF1F8A6E),
+            mintC = Color(0x1F1F8A6E),
+            warn = Color(0xFFC94B57),
+            warnC = Color(0x1CC94B57),
+            amber = Color(0xFFB47222),
+            amberC = Color(0x1AB47222),
+            ink60 = Color(0x94141C2A),
+            ink50 = Color(0x80141C2A),
+            grip = Color(0xFFB3C1D4),
+            scrim = Color(0x73101824),
+            panelVeil = Color(0x66141C2A),
+            paper70 = Color(0xB3182233),
+            checkerA = Color(0xFFCFD9E6),
+            checkerB = Color(0xFFE2E9F2),
+            rimBrush = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.55f),
+                1f to Color(0xFF182233).copy(alpha = 0.08f),
+            ),
+            chartColors = listOf(
+                Color(0xFF3E62C4),
+                Color(0xFF1F8A6E),
+                Color(0xFFB47222),
+                Color(0xFF667791),
+                Color(0xFFB66D63),
+                Color(0xFF448CA6),
+            ),
+        ),
+    ),
+
     AmberNight(
         id = "amber_night",
         label = "夜色琥珀",
@@ -149,113 +245,17 @@ enum class ThemePreset(
             ),
         ),
     ),
-
-    WarmPaper(
-        id = "warm_paper",
-        label = "宣纸暖砂",
-        sub = "浅色 · 宣纸米白底 + 焦糖琥珀",
-        palette = ThemePalette(
-            isDark = false,
-            ink = Color(0xFFF6F3EE),
-            cardBg = Color(0xFFFFFFFF),
-            cHigh = Color(0xFFEDE8DF),
-            outline = Color(0xFFDFD8CC),
-            outlineSoft = Color(0xFFEAE4DA),
-            paper = Color(0xFF1F1C18),
-            onMid = Color(0xFF5B544B),
-            muted = Color(0xFF8E8579),
-            accent = Color(0xFFC97A24),
-            accentC = Color(0xFFF9ECDC),
-            accentC2 = Color(0xFFEBD0AE),
-            onAccent = Color(0xFFFFFFFF),
-            lilac = Color(0xFF7466D8),
-            mint = Color(0xFF258F70),
-            mintC = Color(0x1F258F70),
-            warn = Color(0xFFD14D4D),
-            warnC = Color(0x1CD14D4D),
-            amber = Color(0xFFB86B1A),
-            amberC = Color(0x1AB86B1A),
-            ink60 = Color(0x99191612),
-            ink50 = Color(0x80191612),
-            grip = Color(0xFFD2C9BC),
-            scrim = Color(0x73181410),
-            panelVeil = Color(0x66191612),
-            paper70 = Color(0xB31F1C18),
-            checkerA = Color(0xFFEAE4DA),
-            checkerB = Color(0xFFF5F2EC),
-            rimBrush = Brush.verticalGradient(
-                0f to Color.Black.copy(alpha = 0.05f),
-                1f to Color.Black.copy(alpha = 0.08f),
-            ),
-            chartColors = listOf(
-                Color(0xFFC97A24),
-                Color(0xFF258F70),
-                Color(0xFF5A7BC8),
-                Color(0xFF8A8075),
-                Color(0xFFB86F52),
-                Color(0xFF4F93A0),
-            ),
-        ),
-    ),
-
-    MistBlue(
-        id = "mist_blue",
-        label = "晴岚雾蓝",
-        sub = "浅色 · 雾灰蓝底 + 晴岚靛蓝",
-        palette = ThemePalette(
-            isDark = false,
-            ink = Color(0xFFDCE4EE),
-            cardBg = Color(0xFFE9EFF6),
-            cHigh = Color(0xFFD2DCE9),
-            outline = Color(0xFFBAC7D8),
-            outlineSoft = Color(0xFFCBD5E3),
-            paper = Color(0xFF182233),
-            onMid = Color(0xFF44536B),
-            muted = Color(0xFF6E7E96),
-            accent = Color(0xFF3E62C4),
-            accentC = Color(0xFFD4E0F5),
-            accentC2 = Color(0xFFAFC4EA),
-            onAccent = Color(0xFFFFFFFF),
-            lilac = Color(0xFF6A5EC9),
-            mint = Color(0xFF1F8A6E),
-            mintC = Color(0x1F1F8A6E),
-            warn = Color(0xFFC94B57),
-            warnC = Color(0x1CC94B57),
-            amber = Color(0xFFB47222),
-            amberC = Color(0x1AB47222),
-            ink60 = Color(0x94141C2A),
-            ink50 = Color(0x80141C2A),
-            grip = Color(0xFFB3C1D4),
-            scrim = Color(0x73101824),
-            panelVeil = Color(0x66141C2A),
-            paper70 = Color(0xB3182233),
-            checkerA = Color(0xFFCFD9E6),
-            checkerB = Color(0xFFE2E9F2),
-            rimBrush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.55f),
-                1f to Color(0xFF182233).copy(alpha = 0.08f),
-            ),
-            chartColors = listOf(
-                Color(0xFF3E62C4),
-                Color(0xFF1F8A6E),
-                Color(0xFFB47222),
-                Color(0xFF667791),
-                Color(0xFFB66D63),
-                Color(0xFF448CA6),
-            ),
-        ),
-    ),
     ;
 
     companion object {
         fun fromId(id: String?): ThemePreset =
-            entries.firstOrNull { it.id == id } ?: AmberNight
+            entries.firstOrNull { it.id == id } ?: WarmPaper
     }
 }
 
 /** 全局可观察主题状态：切换 [preset] 后 Compose 会自动重组所有读取 token 的界面。 */
 object ThemeState {
-    var preset by mutableStateOf(ThemePreset.AmberNight)
+    var preset by mutableStateOf(ThemePreset.WarmPaper)
 
     val palette: ThemePalette get() = preset.palette
 

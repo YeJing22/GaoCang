@@ -96,11 +96,7 @@ fun ChipPill(
             .background(if (selected) Accent else CardBg)
             .border(
                 1.dp,
-                when {
-                    selected -> Accent
-                    outlined -> Outline
-                    else -> Color.Transparent
-                },
+                if (selected) Accent else Outline,
                 RoundedCornerShape(50),
             )
             .then(clickMod)
@@ -194,6 +190,10 @@ fun RoundIconButton(
             .size(size)
             .clip(CircleShape)
             .background(background)
+            .then(
+                if (background.alpha >= 0.99f) Modifier.border(1.dp, Outline, CircleShape)
+                else Modifier
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { GIcon(icon, tint, size = iconSize, filled = filled) }
@@ -270,6 +270,7 @@ fun EmptyState(
                 Modifier
                     .clip(RoundedCornerShape(50))
                     .background(AccentC)
+                    .border(1.dp, AccentC2, RoundedCornerShape(50))
                     .clickable(onClick = onAction)
                     .padding(horizontal = 18.dp, vertical = 9.dp),
             ) { Text(action, style = T.label, color = Accent, fontWeight = FontWeight.Medium) }
@@ -530,6 +531,7 @@ internal fun GuessDateHint(text: String, onConfirm: () -> Unit) {
             Modifier
                 .clip(RoundedCornerShape(50))
                 .background(AccentC)
+                .border(1.dp, AccentC2, RoundedCornerShape(50))
                 .clickable(onClick = onConfirm)
                 .padding(horizontal = 9.dp, vertical = 3.dp),
         ) {

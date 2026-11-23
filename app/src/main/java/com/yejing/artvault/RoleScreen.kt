@@ -2,6 +2,7 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -643,6 +644,7 @@ internal fun ActionPill(
         Modifier
             .clip(RoundedCornerShape(50))
             .background(CardBg)
+            .border(1.dp, Outline, RoundedCornerShape(50))
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.yejing.artvault.Space
 import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
+import com.yejing.artvault.AccentC2
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.CardBg
@@ -228,6 +229,7 @@ fun FilterSheet(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(AccentC)
+                        .border(1.dp, AccentC2, RoundedCornerShape(50))
                         .clickable { onApply(Filter(kind = lockedKind ?: KindFilter.Artwork, sort = init.sort)) }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 )

@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -487,6 +488,7 @@ fun DetailScreen(
                             .height(46.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(14.dp))
                             .clickable(enabled = cur != null) {
                                 // 版本模式：接管为「导出当前版本」；否则整槽导出
                                 if (versionMode) cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Export) }
@@ -503,6 +505,7 @@ fun DetailScreen(
                             .height(46.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(WarnC)
+                            .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                             .clickable(enabled = cur != null) {
                                 // 版本模式：接管为「删除当前版本」（进回收站，有确认框）；否则删整槽
                                 if (versionMode) cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Delete) }
@@ -518,6 +521,7 @@ fun DetailScreen(
                             .height(46.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (versionMode) AccentC else CHigh)
+                            .border(1.dp, if (versionMode) AccentC2 else Outline, RoundedCornerShape(14.dp))
                             .clickable {
                                 versionMode = !versionMode
                                 // 退出/进入时把没被消费的指令清掉：否则它会在下次进入版本模式时复活，

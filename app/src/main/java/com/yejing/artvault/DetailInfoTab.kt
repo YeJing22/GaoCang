@@ -648,6 +648,7 @@ internal fun InfoTab(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(50))
                             .clickable {
                                 clip.setText(AnnotatedString(art.note))
                                 toast(ctx, "备注已复制")
@@ -699,6 +700,7 @@ internal fun InfoTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(CHigh)
+                                .border(1.dp, Outline, RoundedCornerShape(50))
                                 .clickable { onPickSource(art.id) }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                         )
@@ -719,6 +721,7 @@ internal fun InfoTab(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .background(WarnC)
+                                    .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(50))
                                     .clickable { onUnlink(art.id) }
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
@@ -731,6 +734,7 @@ internal fun InfoTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(AccentC)
+                                .border(1.dp, AccentC2, RoundedCornerShape(50))
                                 .clickable { onPickSource(art.id) }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
@@ -762,6 +766,7 @@ internal fun InfoTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(AccentC)
+                                .border(1.dp, AccentC2, RoundedCornerShape(50))
                                 .clickable { onAddDerived(art.id) }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
@@ -842,7 +847,10 @@ private fun MetaChip(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) Modifier.border(1.dp, Outline, RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+                else Modifier
+            )
             .padding(horizontal = 10.dp, vertical = 5.dp),
     )
 }

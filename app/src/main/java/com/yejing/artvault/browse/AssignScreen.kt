@@ -3,6 +3,7 @@ package com.yejing.artvault.browse
 import com.yejing.artvault.CardBg
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -255,6 +256,7 @@ fun AssignScreen(
                                     .height(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(com.yejing.artvault.CardBg)
+                                    .border(1.dp, com.yejing.artvault.Outline, RoundedCornerShape(12.dp))
                                     .clickable { showDatePicker = true }
                                     .padding(horizontal = 13.dp),
                                 contentAlignment = Alignment.CenterStart,

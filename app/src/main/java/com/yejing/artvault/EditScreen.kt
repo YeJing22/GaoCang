@@ -415,6 +415,7 @@ fun EditScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(CardBg)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
                             .clickable(enabled = !busy) { askConvertFill = true }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,

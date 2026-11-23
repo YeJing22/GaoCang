@@ -2,6 +2,7 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -549,6 +550,7 @@ internal fun EntityOrderSheet(
                         .height(46.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(CHigh)
+                        .border(1.dp, Outline, RoundedCornerShape(13.dp))
                         .clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {

@@ -2,6 +2,7 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -149,6 +150,7 @@ fun TrashScreen(
                     Modifier
                         .clip(RoundedCornerShape(50))
                         .background(WarnC)
+                        .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(50))
                         .clickable(enabled = !busy) { confirmEmpty = true }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
@@ -557,6 +559,7 @@ private fun ActionPair(
                 .height(34.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (enabled) AccentC else CHigh)
+                .border(1.dp, if (enabled) AccentC2 else OutlineSoft, RoundedCornerShape(10.dp))
                 .clickable(enabled = enabled, onClick = onRestore),
             contentAlignment = Alignment.Center,
         ) {
@@ -573,6 +576,7 @@ private fun ActionPair(
                 .height(34.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(WarnC)
+                .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                 .clickable(onClick = onPurge),
             contentAlignment = Alignment.Center,
         ) {

@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -621,6 +622,7 @@ internal fun DateField(value: String, onClick: () -> Unit) {
             .height(44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
+            .border(1.dp, Outline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp),
         contentAlignment = Alignment.CenterStart,
@@ -672,6 +674,7 @@ internal fun Field(
             )
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
+            .border(1.dp, Outline, RoundedCornerShape(12.dp))
             .padding(
                 start = 13.dp,
                 end = 13.dp,
@@ -728,6 +731,7 @@ internal fun GhostButton(text: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(AccentC)
+            .border(1.dp, AccentC2, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     )

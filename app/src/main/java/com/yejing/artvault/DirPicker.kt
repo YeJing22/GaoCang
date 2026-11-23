@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -168,6 +169,7 @@ fun DirPickerDialog(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                     ) {
                         if (newName.isBlank()) {

@@ -2,6 +2,7 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -254,6 +255,11 @@ private fun MiniButton(
             .height(34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (!enabled) CardBg else if (accent) AccentC else CHigh)
+            .border(
+                1.dp,
+                if (!enabled) OutlineSoft else if (accent) AccentC2 else Outline,
+                RoundedCornerShape(10.dp),
+            )
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,

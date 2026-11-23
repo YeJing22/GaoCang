@@ -375,6 +375,7 @@ fun VersionEditor(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(if (selecting) AccentC else CardBg)
+                        .border(1.dp, if (selecting) AccentC2 else Outline, RoundedCornerShape(50))
                         .clickable {
                             selecting = !selecting
                             selected = emptySet()

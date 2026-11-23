@@ -3,6 +3,7 @@ package com.yejing.artvault.browse
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.yejing.artvault.Space
 import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
+import com.yejing.artvault.AccentC2
 import com.yejing.artvault.Amber
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
@@ -66,6 +68,7 @@ import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.Dates
 import com.yejing.artvault.KindFilter
+import com.yejing.artvault.Outline
 import com.yejing.artvault.OutlineSoft
 import com.yejing.artvault.Muted
 import com.yejing.artvault.Filter
@@ -264,6 +267,7 @@ fun BrowseScreen(
                         .height(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
                         .clickable(enabled = !selecting, onClick = onOpenSearch),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -289,6 +293,7 @@ fun BrowseScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .background(AccentC)
+                                    .border(1.dp, AccentC2, RoundedCornerShape(50))
                                     .clickable(enabled = !selecting) {
                                         onFilter(Filter(sort = filter.sort))
                                     }
@@ -303,6 +308,7 @@ fun BrowseScreen(
                         .height(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (filter.condCount > 0) AccentC else CardBg)
+                        .border(1.dp, if (filter.condCount > 0) AccentC2 else Outline, RoundedCornerShape(12.dp))
                         .clickable(enabled = !selecting, onClick = onOpenFilter)
                         .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -574,6 +580,16 @@ internal fun ActionButton(
                     else -> CHigh
                 }
             )
+            .border(
+                1.dp,
+                when {
+                    !enabled -> OutlineSoft
+                    primary -> Accent
+                    danger -> com.yejing.artvault.Warn.copy(alpha = 0.35f)
+                    else -> Outline
+                },
+                RoundedCornerShape(15.dp),
+            )
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
@@ -661,6 +677,7 @@ private fun Header(
                         .height(32.dp)
                         .clip(RoundedCornerShape(50))
                         .background(if (active) AccentC else CardBg)
+                        .border(1.dp, if (active) AccentC2 else Outline, RoundedCornerShape(50))
                         .clickable(onClick = onToggleSearchBar)
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -801,6 +818,7 @@ internal fun FilterRow(
                     .size(36.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (f.condCount > 0) AccentC else CardBg)
+                    .border(1.dp, if (f.condCount > 0) AccentC2 else Outline, RoundedCornerShape(12.dp))
                     .clickable(onClick = onOpen),
                 contentAlignment = Alignment.Center,
             ) {
@@ -879,6 +897,7 @@ private fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
                 .size(36.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (custom) AccentC else CardBg)
+                .border(1.dp, if (custom) AccentC2 else Outline, RoundedCornerShape(12.dp))
                 .clickable { open = true }
                 .graphicsLayer { rotationZ = if (asc) 180f else 0f },
             contentAlignment = Alignment.Center,

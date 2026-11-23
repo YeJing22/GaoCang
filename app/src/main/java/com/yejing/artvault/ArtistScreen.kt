@@ -618,6 +618,7 @@ private fun LinkPill(text: String, icon: GI?, accent: Boolean = false, onClick: 
         Modifier
             .clip(RoundedCornerShape(50))
             .background(if (accent) AccentC else CardBg)
+            .border(1.dp, if (accent) AccentC2 else Outline, RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -669,6 +670,7 @@ private fun LinkDialog(initial: String, onDismiss: () -> Unit, onSave: (String?)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
                         .padding(horizontal = 13.dp, vertical = 12.dp),
                     decorationBox = { inner ->
                         Box {

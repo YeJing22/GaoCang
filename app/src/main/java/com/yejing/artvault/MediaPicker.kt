@@ -253,6 +253,7 @@ fun MediaPickerScreen(
                     Modifier
                         .clip(RoundedCornerShape(50))
                         .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(50))
                         .clickable { menu = true }
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
