@@ -67,7 +67,7 @@ fun HistoryScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var list by remember { mutableStateOf<List<OpRecord>>(emptyList()) }
+    var list by remember(root) { mutableStateOf<List<OpRecord>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
@@ -77,8 +77,9 @@ fun HistoryScreen(
 
     BackHandler { onClose() }
 
-    val latestDone = list.firstOrNull { it.done }
-    val redoTarget = list.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
+    val loaded = list
+    val latestDone = loaded?.firstOrNull { it.done }
+    val redoTarget = loaded?.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
     val canUndo = latestDone != null
     val canRedo = redoTarget != null
 
@@ -157,35 +158,39 @@ fun HistoryScreen(
             )
         }
 
-        if (list.isEmpty()) {
-            Column(Modifier.fillMaxWidth().weight(1f)) {
-                EmptyState(
-                    title = "还没有操作记录",
-                    sub = "批量赋值、改信息、删世界观 / 角色 / 文件夹都会记一步。\n" +
-                        "删掉的稿件和合并掉的槽在回收站里，不在这里",
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 16.dp,
-                    bottom = 24.dp + navBottom,
-                ),
-                verticalArrangement = Arrangement.spacedBy(Space.s),
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
-                items(list, key = { it.id }) { r ->
-                    HistoryRow(
-                        rec = r,
-                        status = when {
-                            !r.done && r.id == redoTarget?.id -> "已撤销"
-                            !r.done -> "已撤销"
-                            r.id == latestDone?.id -> "可撤销"
-                            else -> ""
-                        },
+        when {
+            loaded == null -> Spacer(Modifier.fillMaxWidth().weight(1f))
+            loaded.isEmpty() -> {
+                Column(Modifier.fillMaxWidth().weight(1f)) {
+                    EmptyState(
+                        title = "还没有操作记录",
+                        sub = "批量赋值、改信息、删世界观 / 角色 / 文件夹都会记一步。\n" +
+                            "删掉的稿件和合并掉的槽在回收站里，不在这里",
                     )
+                }
+            }
+            else -> {
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 16.dp,
+                        bottom = 24.dp + navBottom,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Space.s),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) {
+                    items(loaded, key = { it.id }) { r ->
+                        HistoryRow(
+                            rec = r,
+                            status = when {
+                                !r.done && r.id == redoTarget?.id -> "已撤销"
+                                !r.done -> "已撤销"
+                                r.id == latestDone?.id -> "可撤销"
+                                else -> ""
+                            },
+                        )
+                    }
                 }
             }
         }

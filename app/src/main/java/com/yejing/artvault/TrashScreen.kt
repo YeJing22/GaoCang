@@ -78,7 +78,7 @@ fun TrashScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var items by remember { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    var items by remember(root) { mutableStateOf<List<TrashEntry>?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
     var inspecting by remember { mutableStateOf<TrashEntry?>(null) }
@@ -97,11 +97,12 @@ fun TrashScreen(
     BackHandler { onClose() }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val slots = remember(items) {
-        items.filterIsInstance<TrashEntry.Slot>().sortedByDescending { it.deletedAt }
+    val loadedItems = items
+    val slots = remember(loadedItems) {
+        loadedItems.orEmpty().filterIsInstance<TrashEntry.Slot>().sortedByDescending { it.deletedAt }
     }
-    val versions = remember(items) {
-        items.filterIsInstance<TrashEntry.Version>().sortedByDescending { it.deletedAt }
+    val versions = remember(loadedItems) {
+        loadedItems.orEmpty().filterIsInstance<TrashEntry.Version>().sortedByDescending { it.deletedAt }
     }
     val list = if (tab == 0) slots else versions
     val gridState = rememberLazyGridState()
@@ -154,14 +155,18 @@ fun TrashScreen(
             Column(Modifier.weight(1f)) {
                 Text("回收站", style = T.titleSm, color = Paper)
                 Text(
-                    if (items.isEmpty()) "空的" else "${items.size} 条记录 · 按删除时间排序 · 图片文件保留",
+                    when {
+                        loadedItems == null -> "加载中…"
+                        loadedItems.isEmpty() -> "空的"
+                        else -> "${loadedItems.size} 条记录 · 按删除时间排序 · 图片文件保留"
+                    },
                     style = T.micro,
                     color = Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (items.isNotEmpty()) {
+            if (!loadedItems.isNullOrEmpty()) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
@@ -185,7 +190,12 @@ fun TrashScreen(
                 .border(1.dp, OutlineSoft, RoundedCornerShape(50))
                 .padding(3.dp),
         ) {
-            listOf("槽位 ${slots.size}", "版本 ${versions.size}").forEachIndexed { i, label ->
+            val tabLabels = if (loadedItems == null) {
+                listOf("槽位", "版本")
+            } else {
+                listOf("槽位 ${slots.size}", "版本 ${versions.size}")
+            }
+            tabLabels.forEachIndexed { i, label ->
                 Box(
                     Modifier
                         .weight(1f)
@@ -205,50 +215,54 @@ fun TrashScreen(
             }
         }
 
-        if (list.isEmpty()) {
-            Column(Modifier.fillMaxWidth().weight(1f)) {
-                EmptyState(
-                    title = if (tab == 0) "没有删除过槽位" else "没有删除过版本",
-                    sub = if (tab == 0) {
-                        "整槽删除和合并时并掉的旧槽会出现在这里，按删除时间排序，随时可恢复。"
-                    } else {
-                        "在版本管理里删掉的单个版本会出现在这里，可加回原槽。"
-                    },
-                )
-            }
-        } else {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    state = gridState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = 24.dp + navBottom,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(list, key = { it.file.absolutePath }) { entry ->
-                        TrashGridCard(
-                            entry = entry,
-                            lib = lib,
-                            names = names,
-                            onClick = { inspecting = entry },
-                        )
-                    }
+        when {
+            loadedItems == null -> Spacer(Modifier.fillMaxWidth().weight(1f))
+            list.isEmpty() -> {
+                Column(Modifier.fillMaxWidth().weight(1f)) {
+                    EmptyState(
+                        title = if (tab == 0) "没有删除过槽位" else "没有删除过版本",
+                        sub = if (tab == 0) {
+                            "整槽删除和合并时并掉的旧槽会出现在这里，按删除时间排序，随时可恢复。"
+                        } else {
+                            "在版本管理里删掉的单个版本会出现在这里，可加回原槽。"
+                        },
+                    )
                 }
-                GridScrollBar(
-                    state = gridState,
-                    bubbleText = { idx ->
-                        list.getOrNull(idx)?.deletedAt?.let { formatDelDay(it) }.orEmpty()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(bottom = navBottom + 8.dp),
-                )
+            }
+            else -> {
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 10.dp,
+                            bottom = 24.dp + navBottom,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(list, key = { it.file.absolutePath }) { entry ->
+                            TrashGridCard(
+                                entry = entry,
+                                lib = lib,
+                                names = names,
+                                onClick = { inspecting = entry },
+                            )
+                        }
+                    }
+                    GridScrollBar(
+                        state = gridState,
+                        bubbleText = { idx ->
+                            list.getOrNull(idx)?.deletedAt?.let { formatDelDay(it) }.orEmpty()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(bottom = navBottom + 8.dp),
+                    )
+                }
             }
         }
     }
@@ -390,7 +404,7 @@ fun TrashScreen(
             title = { Text("清空回收站？", style = T.titleSm, color = Paper) },
             text = {
                 Text(
-                    "将彻底删除全部 ${items.size} 条回收站记录（无法撤销）。\n图片文件保留不动。",
+                    "将彻底删除全部 ${loadedItems?.size ?: 0} 条回收站记录（无法撤销）。\n图片文件保留不动。",
                     style = T.bodySm,
                     color = Muted,
                 )

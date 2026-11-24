@@ -102,6 +102,7 @@ fun ProfileScreen(
     var showPurgeDelete by remember { mutableStateOf(false) }
     var showPetLabel by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showScreenSense by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf<ProfileSub?>(null) }
@@ -224,9 +225,21 @@ fun ProfileScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 SettingRow(
-                    "外观与偏好",
+                    "主题配色",
                     trailing = { ValuePill("${themePreset.label} ›") },
-                    onClick = { subPage = ProfileSub.Preferences },
+                    onClick = { showThemePicker = true },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "附属角色标签",
+                    trailing = { ValuePill("$petLabel ›") },
+                    onClick = { showPetLabel = true },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "屏幕取字",
+                    trailing = { ValuePill(if (senseOn) "已开启 ›" else "未开启 ›") },
+                    onClick = { showScreenSense = true },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
@@ -302,53 +315,6 @@ fun ProfileScreen(
 
     // ── 可复用二级页面层：说明性文字全部收敛进对应二级页，保持「我的」主页干净清爽 ──
     when (subPage) {
-        ProfileSub.Preferences -> ProfileSubPage(
-            title = "外观与偏好",
-            subtitle = "主题配色、附属角色标签与屏幕取字工具",
-            onBack = { subPage = null },
-        ) {
-            SubGroupCard {
-                SettingRow(
-                    "主题配色",
-                    trailing = { ValuePill("${themePreset.label} ›") },
-                    sub = "2 套浅色 + 2 套深色，切换后立即生效",
-                    onClick = { showThemePicker = true },
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "附属角色标签",
-                    trailing = { ValuePill("$petLabel ›") },
-                    sub = "角色页「不计入多人稿件的价格人均分摊」角色的胶囊文字（如宠物 / 坐骑 / 宝可梦），留空恢复默认「附属」",
-                    onClick = { showPetLabel = true },
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "屏幕取字",
-                    trailing = { ValuePill(if (senseOn) "已开启" else "去开启 ›") },
-                    sub = if (senseOn) {
-                        "点击悬浮球抓取信息，目前仅适配米画师 我的稿件->点进某张稿件->更多 弹出的详细信息。长按可收起悬浮球"
-                    } else {
-                        "通过无障碍服务自动填入稿件信息（点击悬浮球抓取，不会监听或联网）"
-                    },
-                    onClick = { ScreenSenseService.openSettings(ctx) },
-                )
-                if (senseOn) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                ScreenSenseService.requestShowBall(ctx)
-                                toast(ctx, "已重新显示悬浮球")
-                            }
-                            .padding(top = 2.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("重新显示悬浮球", style = T.label, color = Accent)
-                    }
-                }
-            }
-        }
-
         ProfileSub.AlbumExport -> ProfileSubPage(
             title = "相册与导出",
             subtitle = "系统相册镜像同步、文件命名与账单导出",
@@ -528,6 +494,11 @@ fun ProfileScreen(
             title = { Text("主题配色", style = T.titleSm, color = Paper) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Text(
+                        "2 套浅色 + 2 套深色，切换后立即生效。",
+                        style = T.micro,
+                        color = Muted,
+                    )
                     ThemePreset.entries.forEach { preset ->
                         val active = preset == themePreset
                         Row(
@@ -629,6 +600,75 @@ fun ProfileScreen(
             dismissButton = {
                 TextButton(onClick = { showPetLabel = false }) {
                     Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
+    }
+
+    if (showScreenSense) {
+        AlertDialog(
+            onDismissRequest = { showScreenSense = false },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("屏幕取字", style = T.titleSm, color = Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (senseOn) Mint else Muted),
+                        )
+                        Spacer(Modifier.width(Space.s))
+                        Text(
+                            if (senseOn) "无障碍服务已开启" else "无障碍服务未开启",
+                            style = T.bodySm,
+                            color = if (senseOn) Mint else OnMid,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        "通过无障碍服务自动填入稿件信息：仅在你手动点击悬浮球时读取一次当前屏幕文本，不会监听输入或联网。",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                    Text(
+                        "目前仅适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息；长按悬浮球可暂时收起。",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                    if (senseOn) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AccentC)
+                                .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    ScreenSenseService.requestShowBall(ctx)
+                                    showScreenSense = false
+                                    toast(ctx, "已重新显示悬浮球")
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("重新显示悬浮球", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showScreenSense = false
+                    ScreenSenseService.openSettings(ctx)
+                }) {
+                    Text(if (senseOn) "无障碍设置" else "前往开启", style = T.body, color = Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScreenSense = false }) {
+                    Text("关闭", style = T.body, color = Muted)
                 }
             },
         )
@@ -855,7 +895,7 @@ private fun SettingRow(
     }
 }
 
-private enum class ProfileSub { Preferences, AlbumExport, Maintenance, About }
+private enum class ProfileSub { AlbumExport, Maintenance, About }
 
 /**
  * 「我的」可复用二级设置页外壳：
