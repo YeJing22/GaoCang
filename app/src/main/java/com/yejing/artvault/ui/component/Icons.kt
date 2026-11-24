@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 enum class GI {
     Grid, Tag, Stats, Person,
     Tune, Columns2, Columns3, Sort,
-    Back, Close, Plus, Heart, More, ChevronDown, Check, Image, External, Fullscreen, Star,
+    Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Locate,
 }
 
 @Composable
@@ -228,6 +228,14 @@ fun GIcon(
             }
 
             /** 外链：方框缺右上角 + 一支朝外的箭头 */
+            GI.ChevronRight -> {
+                val p = Path().apply {
+                    moveTo(9.4f * s, 5.6f * s)
+                    lineTo(15.6f * s, 12f * s)
+                    lineTo(9.4f * s, 18.4f * s)
+                }
+                drawPath(p, tint, style = st)
+            }
             GI.External -> {
                 line(11.4f, 5.2f, 5.6f, 5.2f)
                 line(5.6f, 5.2f, 5.6f, 18.4f)
@@ -247,6 +255,15 @@ fun GIcon(
                 line(20f, 19.4f, 15.6f, 19.4f)
                 line(8.4f, 19.4f, 4f, 19.4f)
                 line(4f, 19.4f, 4f, 15f)
+            }
+            /** 定位/跳转准星：圆环 + 四向刻度 + 中心点，直观表达「按一下跳到该位置」 */
+            GI.Locate -> {
+                circle(12f, 12f, 6.2f, fill = false)
+                circle(12f, 12f, 1.7f, fill = true)
+                line(12f, 2.8f, 12f, 5.4f)
+                line(12f, 18.6f, 12f, 21.2f)
+                line(2.8f, 12f, 5.4f, 12f)
+                line(18.6f, 12f, 21.2f, 12f)
             }
         }
     }

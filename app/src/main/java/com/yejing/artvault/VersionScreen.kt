@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,7 +59,7 @@ import sh.calvin.reorderable.ReorderableItem
 import java.io.File
 
 /** 一行固定高度：拖动时的让位动画按行高算，变量高度会让落点看着跳 */
-private val ROW_H = 76.dp
+private val ROW_H = 96.dp
 
 /** 详情页版本模式下，底部操作条发给当前页 [VersionEditor] 的指令 */
 enum class VersionCmdKind { Export, Delete }
@@ -128,7 +130,12 @@ fun VersionEditor(
     // 拆分进行中：挡住连点。第二次点击本来也必然失败（版本已经被第一批摘走了），
     // 但那会额外弹一句「拆分失败」，看着像第一次没成功
     var splitting by remember { mutableStateOf(false) }
-    var askSplitMode by remember(art.id) { mutableStateOf(false) }
+    /**
+     * 「拆出」弹窗要处理的那一组版本。null = 没开弹窗。
+     * 存的是版本本身而不是布尔量：行内「拆出」与多选「拆出」共用同一个弹窗，
+     * 但来源不同（单条 vs 勾选集合），不能再从 [selected] 反推（2026-11-24）。
+     */
+    var splitTargets by remember(art.id) { mutableStateOf<List<VerEdit>?>(null) }
 
     /** 当前版本在 [items] 里的位置；-1 = 不知道 / 已经不在列表里（按 id 查，不按下标猜） */
     val currentIdx = if (currentId == null) -1 else items.indexOfFirst { it.id == currentId }
@@ -240,15 +247,20 @@ fun VersionEditor(
         }
     }
 
-    /** 把勾选的版本拆成一个新槽：留在当前页、不跳走、包 OperationJournal 支持撤销 */
-    fun splitSelected() {
+    /**
+     * 把指定的一组版本拆成一个新槽：留在当前页、不跳走、包 OperationJournal 支持撤销。
+     *
+     * [pickedItems] 允许只有一条 —— 版本行里的「拆出」就是走这条路（2026-11-24 加的），
+     * 不必先进多选。多选态仍然是批量拆出的入口。
+     */
+    fun splitVersionsNow(pickedItems: List<VerEdit>) {
         if (splitting) return
         val r = root
         if (r == null) {
             Toast.makeText(ctx, "演示库不能拆分", Toast.LENGTH_SHORT).show()
             return
         }
-        val pickedItems = items.filter { it.uid in selected }
+        if (pickedItems.isEmpty()) return
         // 全选 = 搬空源槽，那是删除的语义，先拦掉（按钮本来就禁用，这里兜一次直接调用）
         if (pickedItems.size >= items.size) {
             Toast.makeText(ctx, "原稿至少保留一个版本", Toast.LENGTH_SHORT).show()
@@ -291,6 +303,9 @@ fun VersionEditor(
             }
         }
     }
+
+    /** 把多选里勾中的版本拆成一个新槽（多选态的「拆出」按钮走这条） */
+    fun splitSelected() = splitVersionsNow(items.filter { it.uid in selected })
 
     // 详情页版本模式下，底部操作条的「导出版本 / 删除版本」交到这里执行：
     // - 多选态（selecting = true）：自动接管为批量导出 / 批量删除已勾选的版本（拦截全选，原稿至少留 1 个）。
@@ -585,82 +600,92 @@ fun VersionEditor(
 
                         Spacer(Modifier.width(Space.m))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                v.label,
-                                style = T.body,
-                                color = Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                if (ver != null && ver.w > 0) "${ver.w}×${ver.h}" else "尺寸未知",
-                                style = T.micro,
-                                color = Muted,
-                            )
-                        }
-
-                        if (!selecting) {
-                            Text(
-                                "改名",
-                                style = T.micro,
-                                color = Muted,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    v.label,
+                                    style = T.body,
+                                    color = Paper,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (i == 0) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "★ 主图",
+                                        style = T.micro,
+                                        color = Accent,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(AccentC)
+                                            .border(1.dp, AccentC2, RoundedCornerShape(50))
+                                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    if (ver != null && ver.w > 0) "${ver.w}×${ver.h}" else "尺寸未知",
+                                    style = T.micro,
+                                    color = Muted,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (!selecting) {
+                                Spacer(Modifier.height(7.dp))
+                                // 带描边的独立小按钮行：「设主图 / 改名 / 拆出」一字排开，无需先进多选即可单独拆出
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (i > 0) {
+                                        RowAction(
+                                            text = "设主图",
+                                            color = Accent,
+                                            bg = AccentC,
+                                            borderColor = AccentC2,
+                                        ) {
+                                            // 设主图 = 把它提到第一位，原主图顺位后退
+                                            val name = items[i].label
+                                            val next = items.toMutableList().apply { add(0, removeAt(i)) }
+                                            items = next
+                                            commit(next, "设为主图「$name」")
+                                        }
+                                    }
+                                    RowAction("改名", OnMid) {
                                         renaming = i
                                         renameText = v.label
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-
-                            if (i == 0) {
-                                Text(
-                                    "主图",
-                                    style = T.micro,
-                                    color = Accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(AccentC)
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                )
-                            } else {
-                                ChipPill("设主图") {
-                                    // 设主图 = 把它提到第一位，原主图顺位后退
-                                    val name = items[i].label
-                                    val next = items.toMutableList().apply { add(0, removeAt(i)) }
-                                    items = next
-                                    commit(next, "设为主图「$name」")
-                                }
-                            }
-                            // 详情页版本模式下，底部操作条接管当前版本的「导出 / 删除」，行内不再重复放
-                            if (!embedded) {
-                                Spacer(Modifier.width(Space.xxs))
-                                Text(
-                                    "导出",
-                                    style = T.micro,
-                                    color = Accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable(enabled = ver != null) {
+                                    RowAction(
+                                        text = "拆出",
+                                        color = OnMid,
+                                        enabled = items.size > 1 && !splitting,
+                                    ) {
+                                        if (onMoveVersionsToArt != null) splitTargets = listOf(v)
+                                        else splitVersionsNow(listOf(v))
+                                    }
+                                    // 详情页版本模式下，底部操作条接管当前版本的「导出 / 删除」，行内不再重复放
+                                    if (!embedded) {
+                                        RowAction("导出", Accent, bg = AccentC, borderColor = AccentC2, enabled = ver != null) {
                                             if (root == null) {
                                                 Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
                                             } else {
                                                 ver?.let { askExport = it.id to v.label }
                                             }
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    "删除",
-                                    style = T.micro,
-                                    color = if (items.size > 1) Warn else Muted,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable(enabled = items.size > 1) { deleting = i }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                )
+                                        RowAction(
+                                            text = "删除",
+                                            color = if (items.size > 1) Warn else Muted,
+                                            bg = if (items.size > 1) WarnC else CardBg,
+                                            borderColor = if (items.size > 1) Warn.copy(alpha = 0.35f) else Outline,
+                                            enabled = items.size > 1,
+                                        ) { deleting = i }
+                                    }
+                                }
                             }
                         }
                     }
@@ -707,7 +732,11 @@ fun VersionEditor(
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (canSplit) Accent else CHigh)
                         .clickable(enabled = canSplit) {
-                            if (onMoveVersionsToArt != null) askSplitMode = true else splitSelected()
+                            if (onMoveVersionsToArt != null) {
+                                splitTargets = items.filter { it.uid in selected }
+                            } else {
+                                splitSelected()
+                            }
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -736,11 +765,12 @@ fun VersionEditor(
         }
     }
 
-    if (askSplitMode) {
-        val pickedItems = items.filter { it.uid in selected }
+    val splitPick = splitTargets
+    if (splitPick != null) {
+        val pickedItems = splitPick
         val verIds = pickedItems.map { it.id }.filter { it.isNotBlank() }
         AlertDialog(
-            onDismissRequest = { askSplitMode = false },
+            onDismissRequest = { splitTargets = null },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
             title = { Text("拆出 ${pickedItems.size} 个版本", style = T.titleSm, color = Paper) },
@@ -752,8 +782,8 @@ fun VersionEditor(
                             .clip(RoundedCornerShape(12.dp))
                             .background(CHigh)
                             .clickable {
-                                askSplitMode = false
-                                splitSelected()
+                                splitTargets = null
+                                splitVersionsNow(pickedItems)
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -771,7 +801,7 @@ fun VersionEditor(
                             .clip(RoundedCornerShape(12.dp))
                             .background(CHigh)
                             .clickable {
-                                askSplitMode = false
+                                splitTargets = null
                                 if (root == null) {
                                     Toast.makeText(ctx, "演示库不能拆分", Toast.LENGTH_SHORT).show()
                                 } else if (pickedItems.size >= items.size) {
@@ -798,7 +828,7 @@ fun VersionEditor(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { askSplitMode = false }) { Text("取消", style = T.body, color = Muted) }
+                TextButton(onClick = { splitTargets = null }) { Text("取消", style = T.body, color = Muted) }
             },
         )
     }
@@ -972,4 +1002,33 @@ fun VersionScreen(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+/** 版本行内带描边的紧凑动作按钮（设主图 / 改名 / 拆出） */
+@Composable
+private fun RowAction(
+    text: String,
+    color: Color,
+    bg: Color = CardBg,
+    borderColor: Color = Outline,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Text(
+        text,
+        style = T.micro,
+        color = if (enabled) color else Muted.copy(alpha = 0.45f),
+        fontWeight = if (enabled && bg == AccentC) FontWeight.Medium else FontWeight.Normal,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (enabled) bg else CHigh.copy(alpha = 0.5f))
+            .border(
+                1.dp,
+                if (enabled) borderColor else OutlineSoft,
+                RoundedCornerShape(8.dp),
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    )
 }

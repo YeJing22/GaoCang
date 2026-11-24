@@ -90,6 +90,7 @@ import com.yejing.artvault.WarnC
 import com.yejing.artvault.toast
 import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.ChipPill
+import com.yejing.artvault.ui.component.JumpLink
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.ExportConfirmDialog
 import com.yejing.artvault.ui.component.GI
@@ -479,7 +480,7 @@ fun BrowseScreen(
                                         )
                                         if (a.id == lastCleanedId && !selecting) {
                                             Text(
-                                                "上次整理",
+                                                "上次修改",
                                                 style = T.micro,
                                                 color = OnAccent,
                                                 fontWeight = FontWeight.Medium,
@@ -859,6 +860,7 @@ internal fun FilterRow(
                     .padding(start = if (showTune) Space.s else 0.dp, end = Space.s)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChipPill(
                     "全部",
@@ -879,11 +881,21 @@ internal fun FilterRow(
                         else f.copy(gaps = Gap.entries.toSet())
                     )
                 }
+                if (onJumpLastCleaned != null || onJumpLastStarred != null) {
+                    // 竖向细分隔线：把左侧「筛选切换」和右侧「一键定位」分成两组语义
+                    Box(
+                        Modifier
+                            .padding(horizontal = 2.dp)
+                            .width(1.dp)
+                            .height(16.dp)
+                            .background(Outline),
+                    )
+                }
                 if (onJumpLastCleaned != null) {
-                    ChipPill("上次修改", selected = false, onClick = onJumpLastCleaned)
+                    JumpLink("上次修改", icon = GI.Locate, onClick = onJumpLastCleaned)
                 }
                 if (onJumpLastStarred != null) {
-                    ChipPill("最近星标", selected = false, onClick = onJumpLastStarred)
+                    JumpLink("最近星标", icon = GI.Star, onClick = onJumpLastStarred)
                 }
             }
         } else {

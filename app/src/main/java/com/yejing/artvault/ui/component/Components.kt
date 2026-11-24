@@ -124,8 +124,41 @@ fun ChipPill(
     }
 }
 
-/** 分区小标：10.5sp + 1.6 字距 */
+/**
+ * 「定位 / 跳转」类一次性动作按钮（上次修改 / 最近星标）：按一下把列表滚到对应稿件，**无选中态**。
+ *
+ * 与可切换筛选的 `ChipPill`（全圆角胶囊、实心选中态）刻意拉开视觉语言：
+ * - 形状：10dp 圆角矩形动作钮（与排序/筛选钮同系），一眼区别于筛选胶囊；
+ * - 语义：前置定位准星 / 星标图标 + 强调色淡底 + 1dp 描边，直观传达「点一下跳过去」。
+ */
 @Composable
+fun JumpLink(
+    text: String,
+    icon: GI = GI.Locate,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(AccentC)
+            .border(1.dp, AccentC2, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        GIcon(icon, Accent, size = 13.dp, strokeWidth = 1.9f, filled = icon == GI.Star)
+        Text(
+            text,
+            style = T.label,
+            color = Accent,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 分区小标：10.5sp + 1.6 字距 */@Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: @Composable (() -> Unit)? = null) {
     Row(modifier.fillMaxWidth().padding(top = 18.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = T.overline, color = Muted)
