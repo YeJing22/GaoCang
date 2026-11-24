@@ -1,5 +1,7 @@
 package com.yejing.artvault
 
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +64,9 @@ data class HealthReport(
     /** 有指向不存在实体的引用（可以安全清掉，不影响图片和稿件本身） */
     val hasDangling: Boolean get() = issues.any { it.kind.endsWith("引用悬空") }
 
+    /** 有版本 JSON 里记录的宽高与 blobs 原图真实尺寸不一致（可一键校正） */
+    val hasDimMismatch: Boolean get() = issues.any { it.kind == "版本尺寸不符" }
+
     /** 纯文本报告，方便复制出来贴给我 */
     fun text(): String = buildString {
         appendLine("稿仓 · 一致性检查")
@@ -81,6 +86,27 @@ data class HealthReport(
     }
 }
 
+/** 只读文件头获取原图真实像素尺寸（考虑 EXIF 旋转，不解码像素，速度极快） */
+private fun readBlobSize(file: File): Pair<Int, Int>? = runCatching {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, opts)
+    val rawW = opts.outWidth
+    val rawH = opts.outHeight
+    if (rawW <= 0 || rawH <= 0) return@runCatching null
+    val ext = file.extension.lowercase()
+    val rotated = if (ext in setOf("jpg", "jpeg", "webp", "heic")) {
+        runCatching {
+            val ori = ExifInterface(file.absolutePath)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            ori == ExifInterface.ORIENTATION_ROTATE_90 ||
+                ori == ExifInterface.ORIENTATION_ROTATE_270 ||
+                ori == ExifInterface.ORIENTATION_TRANSPOSE ||
+                ori == ExifInterface.ORIENTATION_TRANSVERSE
+        }.getOrDefault(false)
+    } else false
+    if (rotated) rawH to rawW else rawW to rawH
+}.getOrNull()
+
 /**
  * 跑一遍全库检查。
  * 每类最多记 [CAP] 条：坏数据的数量本身不重要，现象和样例才重要。
@@ -95,6 +121,8 @@ suspend fun inspectVault(
 ): HealthReport = withContext(Dispatchers.IO) {
     val CAP = 20
     val issues = ArrayList<HealthIssue>()
+    val sizeCache = HashMap<String, Pair<Int, Int>?>()
+    fun cachedSize(f: File): Pair<Int, Int>? = sizeCache.getOrPut(f.absolutePath) { readBlobSize(f) }
     fun add(kind: String, detail: String) {
         if (issues.count { it.kind == kind } < CAP) issues += HealthIssue(kind, detail)
     }
@@ -210,7 +238,14 @@ suspend fun inspectVault(
                 return@forEach
             }
             val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
-            if (!b.isFile) add("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+            if (!b.isFile) {
+                add("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+            } else {
+                val real = cachedSize(b)
+                if (real != null && (v.w != real.first || v.h != real.second)) {
+                    add("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}")
+                }
+            }
             if (!File(thumbDir, "${v.blob}.w640.webp").isFile) {
                 add("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp")
             }
@@ -290,6 +325,54 @@ suspend fun purgeDanglingRefs(
 }
 
 /**
+ * 读取 blobs/ 原图头信息，把版本 JSON 里记错的 w / h 回填为真实像素尺寸（不修改原图文件）。
+ * 走 ArtworkCommands.commit() 原子落盘，遵守项目写盘规则。
+ */
+suspend fun fixVersionDimensions(
+    root: File,
+    arts: List<Art>,
+): Int = withContext(Dispatchers.IO) {
+    val dir = File(root, "meta/artworks")
+    val blobDir = File(root, "blobs")
+    val sizeCache = HashMap<String, Pair<Int, Int>?>()
+    fun cachedSize(blob: String, ext: String): Pair<Int, Int>? {
+        if (blob.isBlank()) return null
+        val f = File(File(blobDir, blob.take(2)), "$blob.$ext")
+        if (!f.isFile) return null
+        return sizeCache.getOrPut(f.absolutePath) { readBlobSize(f) }
+    }
+
+    var fixed = 0
+    arts.forEach { a ->
+        val needsFix = a.versions.any { v ->
+            val real = cachedSize(v.blob, v.ext)
+            real != null && (v.w != real.first || v.h != real.second)
+        }
+        if (!needsFix) return@forEach
+        val f = File(dir, "${a.id}.json")
+        if (!f.isFile) return@forEach
+        runCatching {
+            val o = JSONObject(f.readText())
+            val arr = o.optJSONArray("versions") ?: return@runCatching
+            var changed = false
+            for (i in 0 until arr.length()) {
+                val vo = arr.optJSONObject(i) ?: continue
+                val blob = vo.optString("blob", "")
+                val ext = vo.optString("ext", "png")
+                val real = cachedSize(blob, ext) ?: continue
+                if (vo.optInt("w", 0) != real.first || vo.optInt("h", 0) != real.second) {
+                    vo.put("w", real.first)
+                    vo.put("h", real.second)
+                    changed = true
+                }
+            }
+            if (changed && ArtworkCommands.commit(root, a.id, o)) fixed++
+        }
+    }
+    fixed
+}
+
+/**
  * 体检结果弹窗。打开即扫（IO 线程），可以一键复制整份报告。
  * 只报告，不提供「自动修复」——修要能撤销、要能说清改了什么，那是 C 阶段的事。
  */
@@ -311,6 +394,7 @@ fun DoctorDialog(
     var running by remember { mutableStateOf(true) }
     var confirmPurge by remember { mutableStateOf(false) }
     var purging by remember { mutableStateOf(false) }
+    var fixingDims by remember { mutableStateOf(false) }
     val clip = LocalClipboardManager.current
 
     LaunchedEffect(root) {
@@ -384,10 +468,38 @@ fun DoctorDialog(
             val r = report
             if (r != null && !r.ok) {
                 Row {
+                    if (r.hasDimMismatch) {
+                        TextButton(
+                            onClick = {
+                                fixingDims = true
+                                scope.launch {
+                                    val n = fixVersionDimensions(root, arts)
+                                    fixingDims = false
+                                    toast(ctx, if (n > 0) "已校正 $n 件稿件的原图尺寸" else "没有需要校正的")
+                                    if (n > 0) onChanged()
+                                    val refreshed = Library(
+                                        artworksDir = File(root, "meta/artworks"),
+                                        thumbsDir = File(root, "thumbs"),
+                                        blobsDir = File(root, "blobs"),
+                                        demo = false,
+                                    ).load()
+                                    report = inspectVault(root, refreshed, artists, tags, folders, tax)
+                                }
+                            },
+                            enabled = !fixingDims && !purging,
+                        ) {
+                            Text(
+                                if (fixingDims) "校正中…" else "校正尺寸",
+                                style = T.label,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                     if (r.hasDangling) {
                         TextButton(
                             onClick = { confirmPurge = true },
-                            enabled = !purging,
+                            enabled = !purging && !fixingDims,
                         ) {
                             Text(
                                 if (purging) "清理中…" else "清理悬空引用",

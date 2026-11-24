@@ -535,14 +535,10 @@ private const val HD_MAX_BYTES = 24L * 1024L * 1024L
  */
 @Composable
 private fun FileChip(v: Ver?, lib: Library, modifier: Modifier = Modifier) {
-    val sizeText by produceState("", v?.blob) {
+    val sizeText by produceState("", v?.blob, v?.ext) {
         value = withContext(Dispatchers.IO) {
             val n = v?.let { lib.blob(it)?.length() } ?: 0L
-            when {
-                n <= 0 -> ""
-                n >= 1024 * 1024 -> String.format("%.2f MB", n / 1048576.0)
-                else -> "${n / 1024} KB"
-            }
+            formatFileSize(n)
         }
     }
     val parts = buildList {

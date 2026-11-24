@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -599,44 +600,72 @@ fun VersionEditor(
                         }
 
                         Spacer(Modifier.width(Space.m))
+                        val sizeText by produceState("", ver?.blob, ver?.ext) {
+                            value = withContext(Dispatchers.IO) {
+                                val n = ver?.let { lib.blob(it)?.length() } ?: 0L
+                                formatFileSize(n)
+                            }
+                        }
+                        val metaLine = buildList {
+                            ver?.ext?.uppercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            if (sizeText.isNotBlank()) add(sizeText)
+                        }.joinToString(" · ")
                         Column(Modifier.weight(1f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    v.label,
-                                    style = T.body,
-                                    color = Paper,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (i == 0) {
-                                    Spacer(Modifier.width(6.dp))
+                                // 左侧版本名 + 主图徽标占满剩余空间，右侧尺寸列固定贴右，不随版本名长度错位
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        "★ 主图",
-                                        style = T.micro,
-                                        color = Accent,
+                                        v.label,
+                                        style = T.body,
+                                        color = Paper,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(AccentC)
-                                            .border(1.dp, AccentC2, RoundedCornerShape(50))
-                                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    if (i == 0) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "★ 主图",
+                                            style = T.micro,
+                                            color = Accent,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(AccentC)
+                                                .border(1.dp, AccentC2, RoundedCornerShape(50))
+                                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    if (ver != null && ver.w > 0) "${ver.w}×${ver.h}" else "尺寸未知",
-                                    style = T.micro,
-                                    color = Muted,
-                                    maxLines = 1,
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        if (ver != null && ver.w > 0) "${ver.w}×${ver.h}" else "尺寸未知",
+                                        style = T.num,
+                                        color = OnMid,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    if (metaLine.isNotBlank()) {
+                                        Text(
+                                            metaLine,
+                                            style = T.micro,
+                                            color = Muted,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
                             }
                             if (!selecting) {
-                                Spacer(Modifier.height(7.dp))
+                                Spacer(Modifier.height(6.dp))
                                 // 带描边的独立小按钮行：「设主图 / 改名 / 拆出」一字排开，无需先进多选即可单独拆出
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),

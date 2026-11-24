@@ -427,12 +427,7 @@ class SimilarViewState {
     var picks by mutableStateOf<Map<String, String>>(emptyMap())
 }
 
-private fun formatFileBytes(bytes: Long): String {
-    if (bytes <= 0L) return "未知大小"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
-    return String.format(Locale.US, "%.2f MB", kb / 1024.0)
-}
+private fun formatFileBytes(bytes: Long): String = formatFileSize(bytes).ifBlank { "未知大小" }
 
 /**
  * 相似 / 重复图检测全屏二级页（参考 Pixcall 扫描重复文件插件）。

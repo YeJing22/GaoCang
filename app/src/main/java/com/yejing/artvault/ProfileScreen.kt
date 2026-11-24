@@ -142,12 +142,7 @@ fun ProfileScreen(
         }
     }
 
-    fun sizeText(n: Long): String = when {
-        n <= 0L -> "—"
-        n >= 1024L * 1024 * 1024 -> String.format("%.2f GB", n / 1073741824.0)
-        n >= 1024L * 1024 -> String.format("%d MB", n / 1048576L)
-        else -> "${n / 1024} KB"
-    }
+    fun sizeText(n: Long): String = formatFileSize(n).ifBlank { "—" }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {

@@ -24,12 +24,7 @@ import java.util.Locale
 // 一次性警示色：项目色板没有单独的 Danger token，仅用于彻底删除隔离区的确认按钮
 private val PurgeDanger = Color(0xFFE05A4F)
 
-private fun formatPurgeBytes(bytes: Long): String = when {
-    bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
-    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    else -> "$bytes B"
-}
+private fun formatPurgeBytes(bytes: Long): String = formatFileSize(bytes).ifBlank { "0 B" }
 
 /** 「清理孤儿图片」对话框：打开时扫描，确认后原子移动到 .trash 隔离区 */
 @Composable

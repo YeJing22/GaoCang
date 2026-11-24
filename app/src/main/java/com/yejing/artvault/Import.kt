@@ -71,14 +71,42 @@ private fun extOf(mime: String, name: String): String {
     } else "png"
 }
 
-private fun decodeBounded(cr: ContentResolver, item: MediaItem): Bitmap? = runCatching {
+/**
+ * 统一按十进制 SI（1 KB = 1000 B、1 MB = 1,000,000 B、1 GB = 1,000,000,000 B）格式化文件体积，
+ * 与 Android 系统相册及文件管理器口径保持一致。
+ */
+internal fun formatFileSize(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> String.format(java.util.Locale.US, "%.2f MB", bytes / 1_000_000.0)
+    bytes >= 1_000L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1_000.0)
+    else -> "$bytes B"
+}
+
+private data class DecodedThumb(
+    val bitmap: Bitmap,
+    /** 原图真实像素尺寸（EXIF 方向校正后、降采样前） */
+    val origW: Int,
+    val origH: Int,
+)
+
+private fun decodeBounded(cr: ContentResolver, item: MediaItem): DecodedThumb? = runCatching {
     val src = ImageDecoder.createSource(cr, item.uri)
-    ImageDecoder.decodeBitmap(src) { dec, info, _ ->
-        val m = max(info.size.width, info.size.height)
+    var origW = 0
+    var origH = 0
+    val bmp = ImageDecoder.decodeBitmap(src) { dec, info, _ ->
+        origW = info.size.width
+        origH = info.size.height
+        val m = max(origW, origH)
         if (m > 1400) dec.setTargetSampleSize(((m + 1399) / 1400))
         dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         dec.isMutableRequired = false
     }
+    DecodedThumb(
+        bitmap = bmp,
+        origW = if (origW > 0) origW else bmp.width,
+        origH = if (origH > 0) origH else bmp.height,
+    )
 }.getOrNull()
 
 /** 采样检查是否真有透明像素（很多 PNG 带 alpha 通道但全不透明） */
@@ -172,9 +200,10 @@ private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
         }
     }
 
-    val bmp = decodeBounded(cr, item)
-    val w = bmp?.width ?: item.w
-    val h = bmp?.height ?: item.h
+    val decoded = decodeBounded(cr, item)
+    val bmp = decoded?.bitmap
+    val w = decoded?.origW?.takeIf { it > 0 } ?: item.w
+    val h = decoded?.origH?.takeIf { it > 0 } ?: item.h
     val alpha = bmp?.let { reallyHasAlpha(it) } ?: (ext == "png")
     if (bmp != null) {
         val thumbFile = File(File(root, "thumbs"), "$sha.w640.webp")
