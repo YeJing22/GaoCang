@@ -54,7 +54,7 @@ fun PurgeIsolateDialog(
         onDismissRequest = { if (!running) onDismiss() },
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("清理孤儿图片", style = T.titleSm, color = Paper) },
+        title = { Text("清理无效图片", style = T.titleSm, color = Paper) },
         text = {
             when {
                 running -> Text("已处理 $done / $total", style = T.bodySm, color = OnMid)

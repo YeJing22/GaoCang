@@ -1,8 +1,10 @@
 package com.yejing.artvault
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,7 +51,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yejing.artvault.ui.component.ChipPill
+import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
+import com.yejing.artvault.ui.component.RoundIconButton
 import com.yejing.artvault.ui.component.SectionLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,6 +104,7 @@ fun ProfileScreen(
     var showThemePicker by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
+    var subPage by remember { mutableStateOf<ProfileSub?>(null) }
     var crashText by remember { mutableStateOf<String?>(null) }
     var crashTick by remember { mutableIntStateOf(0) }
     val hasCrash = remember(crashTick) { CrashLog.read(ctx) != null }
@@ -141,16 +148,10 @@ fun ProfileScreen(
         else -> "${n / 1024} KB"
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp, bottom = 14.dp)) {
             Text("我的", style = T.display, color = Paper, modifier = Modifier.padding(horizontal = 20.dp))
-            Spacer(Modifier.height(Space.xs))
-            Text(
-                "库目录、偏好工具、导出与数据维护",
-                style = T.label,
-                color = Muted,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
         }
         HairLine(color = OutlineSoft)
 
@@ -214,7 +215,7 @@ fun ProfileScreen(
                 }
             }
 
-            SectionLabel("偏好与工具")
+            SectionLabel("设置与导出")
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -223,9 +224,94 @@ fun ProfileScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 SettingRow(
+                    "外观与偏好",
+                    trailing = { ValuePill("${themePreset.label} ›") },
+                    onClick = { subPage = ProfileSub.Preferences },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "相册与导出",
+                    trailing = {
+                        ValuePill(
+                            when {
+                                mirrorBusy && mirrorTotal > 0 -> "$mirrorDone / $mirrorTotal ›"
+                                mirrorBusy -> "同步中… ›"
+                                mirrorCount > 0 -> "$mirrorCount 个文件 ›"
+                                else -> "未同步 ›"
+                            }
+                        )
+                    },
+                    onClick = { subPage = ProfileSub.AlbumExport },
+                )
+            }
+
+            SectionLabel("数据与维护")
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                SettingRow(
+                    "操作历史",
+                    trailing = { ValuePill(if (undoSteps > 0) "可撤 $undoSteps 步 ›" else "暂无 ›") },
+                    enabled = root != null,
+                    onClick = if (root != null) onOpenHistory else null,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "回收站",
+                    trailing = {
+                        ValuePill(
+                            when {
+                                trashSlots == 0 && trashVersions == 0 -> "空 ›"
+                                trashVersions == 0 -> "$trashSlots 槽 ›"
+                                trashSlots == 0 -> "$trashVersions 个版本 ›"
+                                else -> "$trashSlots 槽 · $trashVersions 版 ›"
+                            }
+                        )
+                    },
+                    enabled = root != null,
+                    onClick = if (root != null) onOpenTrash else null,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "维护与清理",
+                    trailing = { ValuePill(if (hasCrash) "有崩溃日志 ›" else "工具 ›", warn = hasCrash) },
+                    onClick = { subPage = ProfileSub.Maintenance },
+                )
+            }
+
+            SectionLabel("关于")
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                SettingRow(
+                    "关于稿仓",
+                    trailing = { ValuePill("v$versionName ›") },
+                    onClick = { subPage = ProfileSub.About },
+                )
+            }
+        }
+    }
+
+    // ── 可复用二级页面层：说明性文字全部收敛进对应二级页，保持「我的」主页干净清爽 ──
+    when (subPage) {
+        ProfileSub.Preferences -> ProfileSubPage(
+            title = "外观与偏好",
+            subtitle = "主题配色、附属角色标签与屏幕取字工具",
+            onBack = { subPage = null },
+        ) {
+            SubGroupCard {
+                SettingRow(
                     "主题配色",
                     trailing = { ValuePill("${themePreset.label} ›") },
-                    sub = "2 套深色 + 2 套浅色，切换后立即生效",
+                    sub = "2 套浅色 + 2 套深色，切换后立即生效",
                     onClick = { showThemePicker = true },
                 )
                 HairLine(color = OutlineSoft)
@@ -261,15 +347,14 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
 
-            SectionLabel("相册与导出")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
+        ProfileSub.AlbumExport -> ProfileSubPage(
+            title = "相册与导出",
+            subtitle = "系统相册镜像同步、文件命名与账单导出",
+            onBack = { subPage = null },
+        ) {
+            SubGroupCard {
                 SettingRow(
                     "同步到相册",
                     value = when {
@@ -345,56 +430,22 @@ fun ProfileScreen(
                     } else null,
                 )
             }
+            Spacer(Modifier.height(Space.m))
             Text(
                 "「同步到相册」会把库内所有图片写到「相册/<文件夹>/」，图按收稿日期设时间；未分文件夹的会进「未分类」。" +
                     "blobs / thumbs 已用 .nomedia 藏起来，不会混进图库。",
                 style = T.micro,
                 color = Muted,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
+        }
 
-            SectionLabel("回退与恢复")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                SettingRow(
-                    "操作历史",
-                    trailing = { ValuePill(if (undoSteps > 0) "可撤 $undoSteps 步 ›" else "暂无 ›") },
-                    sub = "只记内容改动（赋值 / 改信息 / 删分类）；删稿、合并请去回收站",
-                    enabled = root != null,
-                    onClick = if (root != null) onOpenHistory else null,
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "回收站",
-                    trailing = {
-                        ValuePill(
-                            when {
-                                trashSlots == 0 && trashVersions == 0 -> "空 ›"
-                                trashVersions == 0 -> "$trashSlots 槽 ›"
-                                trashSlots == 0 -> "$trashVersions 个版本 ›"
-                                else -> "$trashSlots 槽 · $trashVersions 个版本 ›"
-                            }
-                        )
-                    },
-                    sub = "删除 / 合并掉的稿件先放这里，可以恢复；图片文件始终保留",
-                    enabled = root != null,
-                    onClick = if (root != null) onOpenTrash else null,
-                )
-            }
-
-            SectionLabel("维护与清理")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
+        ProfileSub.Maintenance -> ProfileSubPage(
+            title = "维护与清理",
+            subtitle = "一致性体检、重复图扫描、无效图片清理与崩溃日志",
+            onBack = { subPage = null },
+        ) {
+            SubGroupCard {
                 SettingRow(
                     "一致性检查",
                     trailing = { ValuePill("体检 ›") },
@@ -412,7 +463,7 @@ fun ProfileScreen(
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
-                    "清理孤儿图片",
+                    "清理无效图片",
                     trailing = { ValuePill("清理 ›") },
                     sub = "没有任何稿件引用的原图与缩略图。先移进隔离区，可以反悔",
                     enabled = root != null && lib != null && !demo,
@@ -437,15 +488,14 @@ fun ProfileScreen(
                     } else null,
                 )
             }
+        }
 
-            SectionLabel("关于")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
+        ProfileSub.About -> ProfileSubPage(
+            title = "关于稿仓",
+            subtitle = "版本信息、开源协议与隐私说明",
+            onBack = { subPage = null },
+        ) {
+            SubGroupCard {
                 SettingRow("应用", value = "稿仓 v$versionName")
                 HairLine(color = OutlineSoft)
                 SettingRow("开源协议", value = "MIT License")
@@ -464,8 +514,10 @@ fun ProfileScreen(
                     onClick = { showLicenses = true },
                 )
             }
-
         }
+
+        null -> Unit
+    }
     }
 
     if (showThemePicker) {
@@ -800,5 +852,68 @@ private fun SettingRow(
             Spacer(Modifier.width(Space.s))
             trailing()
         }
+    }
+}
+
+private enum class ProfileSub { Preferences, AlbumExport, Maintenance, About }
+
+/**
+ * 「我的」可复用二级设置页外壳：
+ * - 独立接管返回键，盖住底层并拦截触摸事件防止穿透到底部导航；
+ * - 顶部显示清晰标题与一句简述，内容区滚动展示详细说明与功能项。
+ */
+@Composable
+private fun ProfileSubPage(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    BackHandler { onBack() }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .pointerInput(Unit) { detectTapGestures {} },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundIconButton(GI.Back, onClick = onBack, background = Color.Transparent)
+            Spacer(Modifier.width(Space.xxs))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = T.titleSm, color = Paper)
+                Text(subtitle, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        HairLine(color = OutlineSoft)
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 14.dp, bottom = 118.dp + navBottom),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SubGroupCard(content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        content()
     }
 }
