@@ -150,43 +150,6 @@ fun FolderScreen(
     // 赋值/删除之后列表变了：按 id 对一遍，顺带换成新实例（同稿库）
     LaunchedEffect(shown) { drag.reconcile(shown) }
 
-    val openPos = openId?.let { id -> shown.indexOfFirst { it.id == id } } ?: -1
-    if (openPos >= 0 && shown.isNotEmpty()) {
-        DetailScreen(
-            arts = shown,
-            lib = lib,
-            tax = tax,
-            names = names,
-            root = root,
-            folders = folders,
-            rangeLabel = "文件夹: ${folder?.name ?: "未分类"}",
-            startIndex = openPos.coerceIn(0, shown.lastIndex),
-            onAddVersion = onAddVersion,
-            onEdit = onEdit,
-            onDelete = { a -> onDelete(listOf(a)) },
-            // 版本管理已经内嵌进详情页的 tab，这里只需在写完盘后重载
-            onChanged = onChanged,
-            onManageVersions = onManageVersions,
-            onPageChanged = onOpenId,
-            onClose = { onOpenId(null) },
-            allArts = arts,
-            onOpenArt = onOpenArt,
-            onAddDerived = onAddDerived,
-            onUnlink = onUnlink,
-            onPickSource = onPickSource,
-            onOpenLinksView = onOpenLinksView,
-            onRemoveLink = onRemoveLink,
-            onEditLinkLabel = onEditLinkLabel,
-            onOpenRole = onOpenRole,
-            onOpenArtist = onOpenArtist,
-            onFilterTag = onFilterTag,
-            onFilterWorld = onFilterWorld,
-            savedScrolls = savedScrolls,
-            onMoveVersionsToArt = onMoveVersionsToArt,
-        )
-        return
-    }
-
     // 多选时返回键先退选择，再退页面（两个 BackHandler 互斥，避免抢彼此的返回）
     BackHandler(enabled = selecting) { drag.disableSelectionMode() }
     BackHandler(enabled = !selecting) {
@@ -392,6 +355,51 @@ fun FolderScreen(
             onExport = { onExport(selection) },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+    }
+
+    val folderDetailSnap = if (openId != null && shown.any { it.id == openId }) openId else null
+    AppSlidePageHost(
+        target = folderDetailSnap,
+        keyOf = { "folderDetail" },
+        modifier = Modifier.fillMaxSize(),
+    ) { snapArtId ->
+        val did = openId ?: snapArtId
+        val openPos = shown.indexOfFirst { it.id == did }
+        if (openPos >= 0 && shown.isNotEmpty()) {
+            DetailScreen(
+                arts = shown,
+                lib = lib,
+                tax = tax,
+                names = names,
+                root = root,
+                folders = folders,
+                rangeLabel = "文件夹: ${folder?.name ?: "未分类"}",
+                startIndex = openPos.coerceIn(0, shown.lastIndex),
+                onAddVersion = onAddVersion,
+                onEdit = onEdit,
+                onDelete = { a -> onDelete(listOf(a)) },
+                onChanged = onChanged,
+                onManageVersions = onManageVersions,
+                onPageChanged = { if (openId != null) onOpenId(it) },
+                onClose = { onOpenId(null) },
+                allArts = arts,
+                onOpenArt = onOpenArt,
+                onAddDerived = onAddDerived,
+                onUnlink = onUnlink,
+                onPickSource = onPickSource,
+                onOpenLinksView = onOpenLinksView,
+                onRemoveLink = onRemoveLink,
+                onEditLinkLabel = onEditLinkLabel,
+                onOpenRole = onOpenRole,
+                onOpenArtist = onOpenArtist,
+                onFilterTag = onFilterTag,
+                onFilterWorld = onFilterWorld,
+                savedScrolls = savedScrolls,
+                onMoveVersionsToArt = onMoveVersionsToArt,
+            )
+        } else if (openId != null) {
+            LaunchedEffect(openId) { onOpenId(null) }
+        }
     }
     }
 

@@ -242,10 +242,12 @@ fun DetailScreen(
     var versionCmd by remember { mutableStateOf<VersionCmd?>(null) }
     var starring by remember { mutableStateOf(false) }
 
-    // 浮层开着时返回键先关浮层，再退页面（单一入口）
-    BackHandler {
-        android.util.Log.d("GaoCangBack", "detail viewing=${viewing != null}")
-        if (viewing != null) viewer = null else onClose()
+    // 浮层开着时返回键先关浮层，再退页面；仅在当前页处于转场栈顶激活态时挂载，滑出/垫底期间不抢返回键
+    if (LocalPageActive.current) {
+        BackHandler {
+            android.util.Log.d("GaoCangBack", "detail viewing=${viewing != null}")
+            if (viewing != null) viewer = null else onClose()
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Ink)) {

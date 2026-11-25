@@ -26,11 +26,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -147,43 +152,51 @@ fun Modifier.pressBounce(
     }
 }
 
+/**
+ * 当前组合子树是否处于推拉转场栈顶激活态。
+ * 正在向右滑出（Exiting/Popping）或垫在底层视差位（Pushing 背景）的页面此值为 false，
+ * 供内部动态挂载的 `BackHandler` 判断，避免滑出收尾 210ms 内误吞下一次返回键。
+ */
+val LocalPageActive = compositionLocalOf { true }
+
 /** Material 3 Emphasized Decelerate 曲线（FlClash / M3 页面入场同款） */
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
-private enum class SlidePhase { Idle, Entering, Exiting, Replacing }
+private enum class SlidePhase { Idle, Entering, Exiting, Pushing, Popping }
 
 /**
- * 全屏二级页双向 100% 不透明推拉宿主（无首帧黑屏、无右半屏残影、进出皆有动画、无视系统动画关闭）：
+ * 全屏二级/三级页双向 100% 不透明推拉宿主（无首帧黑屏、无残影、支持跨级双向进退、无视系统动画关闭）：
  *
- * - 持有不可变页面快照 [T] 并通过 `key(keyOf(route))` 严格隔离前后页面的 Compose 槽位表，
- *   彻底根除退出时因外部状态置 null 或槽位复用引发的「右半屏闪过放大残影」；
- * - 组合期同步判定第 0 帧位置（进入第 0 帧即在屏幕右侧 +100% 宽度外，退出第 0 帧即在 0f 原位），
- *   绝不等 `LaunchedEffect` 慢一拍修正；
- * - 页面保持 100% 不透明整屏滑入/滑出 + 左侧柔和投影边 + 底层视差压暗，媲美 FlClash / 原生跟手层级感。
+ * - 支持 [rankOf] 层级深度比较：
+ *   - `newRank >= oldRank`（深入下一级二级页 / 同级新开）：新页从右侧 +100% 滑入，旧页在底层 -22% 左移视差压暗；
+ *   - `newRank < oldRank`（从三级页退回二级页）：刚关闭的上层页保持快照从 0% 向右滑出，底层二级页从 -22% 归位恢复亮度；
+ * - 统一在单一 `layers.forEach { key(keyOf(item)) }` 移动组中渲染前后层，转场收尾切换 Idle 时**不重建、不重测**目标页面；
+ * - 组合期同步推导第 0 帧坐标，消除 `LaunchedEffect` 慢一拍导致的闪烁。
  */
 @Composable
 fun <T : Any> AppSlidePageHost(
     target: T?,
     keyOf: (T) -> String,
     modifier: Modifier = Modifier,
+    rankOf: (T) -> Int = { 0 },
+    onCoverProgress: ((Float) -> Unit)? = null,
     content: @Composable (T) -> Unit,
 ) {
     var settled by remember { mutableStateOf<T?>(target) }
     var background by remember { mutableStateOf<T?>(null) }
+    var foregroundExiting by remember { mutableStateOf<T?>(null) }
     var phase by remember { mutableStateOf(SlidePhase.Idle) }
     val anim = remember { FloatAnimatable(if (target != null) 1f else 0f) }
 
     val targetKey = target?.let(keyOf)
     val settledKey = settled?.let(keyOf)
 
-    // 同步推导当前帧应展示的前景/背景与进度，消除 LaunchedEffect 启动前的第 0 帧跳变
     val frameForeground: T?
     val frameBackground: T?
     val framePhase: SlidePhase
     val frameProgress: Float
 
     when {
-        // 尚无动画，但 target 刚刚在当前帧发生变化：第 0 帧立即就位
         settledKey == null && target != null -> {
             frameForeground = target
             frameBackground = null
@@ -191,37 +204,56 @@ fun <T : Any> AppSlidePageHost(
             frameProgress = if (phase == SlidePhase.Entering) anim.value else 0f
         }
         settledKey != null && target == null -> {
-            frameForeground = settled
+            frameForeground = foregroundExiting ?: settled
             frameBackground = null
             framePhase = SlidePhase.Exiting
-            frameProgress = if (phase == SlidePhase.Exiting) anim.value else 1f
+            frameProgress = when (phase) {
+                SlidePhase.Entering, SlidePhase.Exiting -> anim.value
+                else -> 1f
+            }
         }
         settledKey != null && target != null && settledKey != targetKey -> {
-            frameForeground = target
-            frameBackground = background ?: settled
-            framePhase = SlidePhase.Replacing
-            frameProgress = if (phase == SlidePhase.Replacing) anim.value else 0f
+            val prev = foregroundExiting ?: settled!!
+            val isPop = rankOf(target) < rankOf(prev)
+            if (!isPop) {
+                frameForeground = target
+                frameBackground = background ?: prev
+                framePhase = SlidePhase.Pushing
+                frameProgress = if (phase == SlidePhase.Pushing) anim.value else 0f
+            } else {
+                frameForeground = prev
+                frameBackground = target
+                framePhase = SlidePhase.Popping
+                frameProgress = if (phase == SlidePhase.Popping) anim.value else 1f
+            }
         }
         else -> {
-            // key 未变，但 target 内部快照字段可能刷新（例如详情页内翻页或列表刷新），静默同步快照
-            frameForeground = target ?: settled
-            frameBackground = background
-            framePhase = phase
-            frameProgress = if (frameForeground != null && phase == SlidePhase.Idle) 1f else anim.value
+            if (phase == SlidePhase.Popping && foregroundExiting != null && target != null) {
+                frameForeground = foregroundExiting
+                frameBackground = target
+                framePhase = SlidePhase.Popping
+                frameProgress = anim.value
+            } else {
+                frameForeground = target ?: settled
+                frameBackground = background
+                framePhase = phase
+                frameProgress = if (frameForeground != null && phase == SlidePhase.Idle) 1f else anim.value
+            }
         }
     }
 
-    // key 相同时实时更新快照（不触发动画），保证退出瞬间拿到的是最后停留的那一帧状态
     if (target != null && targetKey == settledKey && phase == SlidePhase.Idle) {
         settled = target
     }
 
     LaunchedEffect(targetKey) {
-        val curKey = settled?.let(keyOf)
+        val cur = foregroundExiting ?: settled
+        val curKey = cur?.let(keyOf)
         when {
             curKey == null && target != null -> {
                 settled = target
                 background = null
+                foregroundExiting = null
                 phase = SlidePhase.Entering
                 withContext(FixedMotionScale) {
                     anim.snapTo(0f)
@@ -230,107 +262,138 @@ fun <T : Any> AppSlidePageHost(
                 phase = SlidePhase.Idle
             }
             curKey != null && target == null -> {
+                val startP = when (phase) {
+                    SlidePhase.Entering, SlidePhase.Exiting -> anim.value
+                    else -> 1f
+                }
+                settled = cur
                 background = null
+                foregroundExiting = cur
                 phase = SlidePhase.Exiting
                 withContext(FixedMotionScale) {
-                    anim.snapTo(1f)
+                    anim.snapTo(startP)
                     anim.animateTo(0f, tween(210, easing = FastOutSlowInEasing))
                 }
+                foregroundExiting = null
                 settled = null
                 phase = SlidePhase.Idle
             }
             curKey != null && target != null && curKey != targetKey -> {
-                background = settled
-                settled = target
-                phase = SlidePhase.Replacing
-                withContext(FixedMotionScale) {
-                    anim.snapTo(0f)
-                    anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
+                val isPop = rankOf(target) < rankOf(cur)
+                if (!isPop) {
+                    background = cur
+                    foregroundExiting = null
+                    settled = target
+                    phase = SlidePhase.Pushing
+                    withContext(FixedMotionScale) {
+                        anim.snapTo(0f)
+                        anim.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+                    }
+                    background = null
+                    phase = SlidePhase.Idle
+                } else {
+                    foregroundExiting = cur
+                    background = target
+                    settled = target
+                    phase = SlidePhase.Popping
+                    withContext(FixedMotionScale) {
+                        anim.snapTo(1f)
+                        anim.animateTo(0f, tween(215, easing = FastOutSlowInEasing))
+                    }
+                    foregroundExiting = null
+                    background = null
+                    phase = SlidePhase.Idle
                 }
-                background = null
-                phase = SlidePhase.Idle
             }
         }
     }
 
-    val fg = frameForeground ?: return
+    val fg = frameForeground
+    if (fg == null) {
+        SideEffect { onCoverProgress?.invoke(0f) }
+        return
+    }
     val p = frameProgress.coerceIn(0f, 1f)
+    val coverFraction = when (framePhase) {
+        SlidePhase.Entering, SlidePhase.Exiting -> p
+        SlidePhase.Pushing, SlidePhase.Popping, SlidePhase.Idle -> 1f
+    }
+    SideEffect { onCoverProgress?.invoke(coverFraction) }
 
-    BoxWithConstraints(modifier = modifier) {
+    val bg = frameBackground?.takeIf { keyOf(it) != keyOf(fg) }
+    val layers = if (bg != null) listOf(bg, fg) else listOf(fg)
+
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
 
-        // 底层压暗遮罩（无背景同级页时铺在主界面上方）
-        if (frameBackground == null) {
+        if (bg == null) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.32f * p)),
             )
-        } else {
-            // 同级切换（如详情 → 编辑）：背景页用独立 key 锁定槽位并做轻微左移视差
-            val bg = frameBackground
-            key(keyOf(bg)) {
+        }
+
+        layers.forEach { item ->
+            val itemKey = keyOf(item)
+            val isBg = bg != null && itemKey == keyOf(bg)
+            val isTargetLayer = targetKey != null && itemKey == targetKey
+            key(itemKey) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationX = -widthPx * 0.22f * p
+                            translationX = if (isBg) {
+                                -widthPx * 0.22f * p
+                            } else {
+                                widthPx * (1f - p)
+                            }
                         },
                 ) {
-                    content(bg)
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.24f * p)),
-                    )
-                }
-            }
-        }
-
-        // 前景页：用独立 key 锁定槽位，100% 不透明整屏滑移 + 左侧边缘柔和阴影
-        key(keyOf(fg)) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = widthPx * (1f - p)
-                    },
-            ) {
-                content(fg)
-                if (p < 0.999f) {
-                    Box(
-                        Modifier
-                            .width(12.dp)
-                            .fillMaxHeight()
-                            .offset(x = (-12).dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f * p))
-                                )
-                            ),
-                    )
-                }
-                // 退出滑出途中吞掉手势，防止快速连点已关闭页面里的按钮
-                if (framePhase == SlidePhase.Exiting) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                        ev.changes.forEach { it.consume() }
+                    CompositionLocalProvider(LocalPageActive provides isTargetLayer) {
+                        content(item)
+                    }
+                    if (isBg) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.24f * p)),
+                        )
+                    } else if (p < 0.999f) {
+                        Box(
+                            Modifier
+                                .width(12.dp)
+                                .fillMaxHeight()
+                                .offset(x = (-12).dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f * p))
+                                    )
+                                ),
+                        )
+                    }
+                    // 非栈顶目标页（滑出中或垫底视差中）统一吞掉触摸手势，防止连点穿透或误触已关闭控件
+                    if (!isTargetLayer) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                            ev.changes.forEach { it.consume() }
+                                        }
                                     }
-                                }
-                            },
-                    )
+                                },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 字符串路由便捷重载（供无附加参数的轻量二级页如设置子页使用） */
+/** 字符串路由便捷重载（供无附加参数的轻量二级页如设置子页、内联选择器使用） */
 @Composable
 fun AppSlidePageHost(
     activeKey: String?,
@@ -343,6 +406,210 @@ fun AppSlidePageHost(
         modifier = modifier,
         content = content,
     )
+}
+
+/**
+ * 分段子板块按序左右并排平移宿主（用于「分类」3 子板块、「账本」2 子板块）：
+ * - 按下标增减方向决定并排滑动方向（切右边板块整体左推，切左边板块整体右推），与弹簧滑块同向呼应；
+ * - 统一走 `key(page)` 单列表移动组，动画结束卸载旧板块时新板块零重建、滚动状态不跳变。
+ */
+@Composable
+fun AppDirectionalTabHost(
+    selectedIndex: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable (Int) -> Unit,
+) {
+    var settled by remember { mutableIntStateOf(selectedIndex) }
+    var outgoing by remember { mutableStateOf<Int?>(null) }
+    var dir by remember { mutableIntStateOf(1) }
+    val anim = remember { FloatAnimatable(1f) }
+
+    val frameIn: Int
+    val frameOut: Int?
+    val frameDir: Int
+    val frameP: Float
+
+    if (selectedIndex != settled) {
+        frameIn = selectedIndex
+        frameOut = outgoing ?: settled
+        frameDir = if (selectedIndex > settled) 1 else -1
+        frameP = 0f
+    } else {
+        frameIn = settled
+        frameOut = outgoing
+        frameDir = dir
+        frameP = if (outgoing != null) anim.value else 1f
+    }
+
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex != settled) {
+            val prev = outgoing ?: settled
+            dir = if (selectedIndex > settled) 1 else -1
+            outgoing = prev
+            settled = selectedIndex
+            withContext(FixedMotionScale) {
+                anim.snapTo(0f)
+                anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
+            }
+            outgoing = null
+        }
+    }
+
+    val p = frameP.coerceIn(0f, 1f)
+    val pages = if (frameOut != null && frameOut != frameIn) listOf(frameOut, frameIn) else listOf(frameIn)
+
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        pages.forEach { page ->
+            val isOut = frameOut != null && page == frameOut
+            key(page) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = if (isOut) {
+                                -frameDir * widthPx * p
+                            } else if (frameOut != null) {
+                                frameDir * widthPx * (1f - p)
+                            } else {
+                                0f
+                            }
+                        },
+                ) {
+                    content(page)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 底部主导航 4 Tab 按序左右并排过渡宿主（专为 2000+ 件稿库零卡顿保活定制）：
+ * - 第 0 页（`稿库` [homeContent]）永远常驻在组合树中不卸载，非激活态仅通过 GPU `graphicsLayer` 停靠在屏幕左侧外，
+ *   切回稿库第 0 帧直接丝滑拉回，零重组、零网格重测、完整保留滚动进度；
+ * - 其余 Tab（`分类 / 账本 / 我的`）按下标大小严丝合缝左右并排推拉，仅由底栏点击触发，不抢内容区横向手势。
+ */
+@Composable
+fun AppMainTabHost(
+    selectedTab: Int,
+    modifier: Modifier = Modifier,
+    homeContent: @Composable () -> Unit,
+    otherTabContent: @Composable (Int) -> Unit,
+) {
+    var settled by remember { mutableIntStateOf(selectedTab) }
+    var outgoing by remember { mutableStateOf<Int?>(null) }
+    var dir by remember { mutableIntStateOf(1) }
+    val anim = remember { FloatAnimatable(1f) }
+
+    val frameIn: Int
+    val frameOut: Int?
+    val frameDir: Int
+    val frameP: Float
+
+    if (selectedTab != settled) {
+        frameIn = selectedTab
+        frameOut = outgoing ?: settled
+        frameDir = if (selectedTab > settled) 1 else -1
+        frameP = 0f
+    } else {
+        frameIn = settled
+        frameOut = outgoing
+        frameDir = dir
+        frameP = if (outgoing != null) anim.value else 1f
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != settled) {
+            val prev = outgoing ?: settled
+            dir = if (selectedTab > settled) 1 else -1
+            outgoing = prev
+            settled = selectedTab
+            withContext(FixedMotionScale) {
+                anim.snapTo(0f)
+                anim.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+            }
+            outgoing = null
+        }
+    }
+
+    val p = frameP.coerceIn(0f, 1f)
+    val nonZeroPages = listOfNotNull(
+        frameOut?.takeIf { it != 0 },
+        frameIn.takeIf { it != 0 },
+    ).distinct()
+
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+
+        // 常驻稿库层（Tab 0）：纯 RenderNode 位移，永不销毁
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = when {
+                        frameIn == 0 && frameOut == null -> 0f
+                        frameOut == 0 -> -widthPx * p
+                        frameIn == 0 && frameOut != null -> -widthPx * (1f - p)
+                        else -> -widthPx * 1.05f
+                    }
+                },
+        ) {
+            homeContent()
+            if (selectedTab != 0) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                )
+            }
+        }
+
+        // 其余主 Tab（1 分类 / 2 账本 / 3 我的）：按需并排左右推拉
+        nonZeroPages.forEach { page ->
+            val isOut = frameOut != null && page == frameOut
+            val isActiveTarget = page == selectedTab
+            key(page) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = if (isOut) {
+                                -frameDir * widthPx * p
+                            } else if (frameOut != null) {
+                                frameDir * widthPx * (1f - p)
+                            } else {
+                                0f
+                            }
+                        },
+                ) {
+                    CompositionLocalProvider(LocalPageActive provides isActiveTarget) {
+                        otherTabContent(page)
+                    }
+                    if (!isActiveTarget) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                            ev.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

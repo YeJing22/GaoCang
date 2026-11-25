@@ -66,6 +66,23 @@ import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.RoundIconButton
 
+private sealed interface RoleInnerSnap {
+    val key: String
+    val rank: Int
+    data class Detail(val activeArtId: String) : RoleInnerSnap {
+        override val key = "roleDetail"
+        override val rank = 10
+    }
+    data object AvatarPick : RoleInnerSnap {
+        override val key = "roleAvatarPick"
+        override val rank = 20
+    }
+    data class AvatarCrop(val uri: android.net.Uri) : RoleInnerSnap {
+        override val key = "roleAvatarCrop"
+        override val rank = 30
+    }
+}
+
 /**
  * 单个角色的独立页面。
  *
@@ -177,73 +194,6 @@ fun RoleScreen(
     val target = tax.avatarTarget(role.id)
     val exclude = remember(tax) {
         tax.rootOf()?.let { Mirror.generatedDirs(it) } ?: emptyList()
-    }
-
-    // 头像流程也是本页的一部分：返回键先退回角色页，不能直接关掉整个角色
-    BackHandler(enabled = picking || cropUri != null) {
-        if (cropUri != null) cropUri = null else picking = false
-    }
-
-    if (cropUri != null && target != null) {
-        AvatarCropScreen(
-            uri = cropUri!!,
-            target = target,
-            onCancel = { cropUri = null },
-            onSaved = {
-                tax.setAvatar(role.id, "avatars/${it.name}")
-                onChanged()
-                cropUri = null
-            },
-        )
-        return
-    }
-    if (picking) {
-        AvatarSinglePicker(
-            excludeDirs = exclude,
-            onCancel = { picking = false },
-            onPick = { uri ->
-                picking = false
-                cropUri = uri
-            },
-        )
-        return
-    }
-
-    val open = openId?.let { id -> shown.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
-    if (open != null && shown.isNotEmpty()) {
-        DetailScreen(
-            arts = shown,
-            lib = lib,
-            tax = tax,
-            names = names,
-            root = root,
-            folders = folders,
-            rangeLabel = "角色: ${role?.name ?: "未知"}",
-            startIndex = open.coerceIn(0, shown.lastIndex),
-            onAddVersion = onAddVersion,
-            onEdit = onEdit,
-            onDelete = { a -> onDelete(listOf(a)) },
-            // 版本管理已经内嵌进详情页的 tab，这里只需在写完盘后重载
-            onChanged = onChanged,
-            onManageVersions = onManageVersions,
-            onPageChanged = onOpenId,
-            onClose = { onOpenId(null) },
-            allArts = arts,
-            onOpenArt = onOpenArt,
-            onAddDerived = onAddDerived,
-            onUnlink = onUnlink,
-            onPickSource = onPickSource,
-            onOpenLinksView = onOpenLinksView,
-            onRemoveLink = onRemoveLink,
-            onEditLinkLabel = onEditLinkLabel,
-            onOpenRole = onOpenRole,
-            onOpenArtist = onOpenArtist,
-            onFilterTag = onFilterTag,
-            onFilterWorld = onFilterWorld,
-            savedScrolls = savedScrolls,
-            onMoveVersionsToArt = onMoveVersionsToArt,
-        )
-        return
     }
 
     BackHandler(enabled = selecting) { drag.disableSelectionMode() }
@@ -708,6 +658,91 @@ fun RoleScreen(
             onExport = { onExport(selection) },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+    }
+
+    val roleInnerSnap: RoleInnerSnap? = when {
+        cropUri != null && target != null -> RoleInnerSnap.AvatarCrop(cropUri!!)
+        picking -> RoleInnerSnap.AvatarPick
+        openId != null && shown.any { it.id == openId } -> RoleInnerSnap.Detail(openId)
+        else -> null
+    }
+    AppSlidePageHost(
+        target = roleInnerSnap,
+        keyOf = { it.key },
+        rankOf = { it.rank },
+        modifier = Modifier.fillMaxSize(),
+    ) { inner ->
+        when (inner) {
+            is RoleInnerSnap.AvatarCrop -> {
+                if (target != null) {
+                    AvatarCropScreen(
+                        uri = inner.uri,
+                        target = target,
+                        onCancel = { cropUri = null },
+                        onSaved = {
+                            tax.setAvatar(role.id, "avatars/${it.name}")
+                            onChanged()
+                            cropUri = null
+                        },
+                    )
+                    if (LocalPageActive.current) {
+                        BackHandler { cropUri = null }
+                    }
+                }
+            }
+            RoleInnerSnap.AvatarPick -> {
+                AvatarSinglePicker(
+                    excludeDirs = exclude,
+                    onCancel = { picking = false },
+                    onPick = { uri ->
+                        picking = false
+                        cropUri = uri
+                    },
+                )
+                if (LocalPageActive.current) {
+                    BackHandler { picking = false }
+                }
+            }
+            is RoleInnerSnap.Detail -> {
+                val did = openId ?: inner.activeArtId
+                val openIdx = shown.indexOfFirst { it.id == did }
+                if (openIdx >= 0 && shown.isNotEmpty()) {
+                    DetailScreen(
+                        arts = shown,
+                        lib = lib,
+                        tax = tax,
+                        names = names,
+                        root = root,
+                        folders = folders,
+                        rangeLabel = "角色: ${role.name}",
+                        startIndex = openIdx.coerceIn(0, shown.lastIndex),
+                        onAddVersion = onAddVersion,
+                        onEdit = onEdit,
+                        onDelete = { a -> onDelete(listOf(a)) },
+                        onChanged = onChanged,
+                        onManageVersions = onManageVersions,
+                        onPageChanged = { if (openId != null) onOpenId(it) },
+                        onClose = { onOpenId(null) },
+                        allArts = arts,
+                        onOpenArt = onOpenArt,
+                        onAddDerived = onAddDerived,
+                        onUnlink = onUnlink,
+                        onPickSource = onPickSource,
+                        onOpenLinksView = onOpenLinksView,
+                        onRemoveLink = onRemoveLink,
+                        onEditLinkLabel = onEditLinkLabel,
+                        onOpenRole = onOpenRole,
+                        onOpenArtist = onOpenArtist,
+                        onFilterTag = onFilterTag,
+                        onFilterWorld = onFilterWorld,
+                        savedScrolls = savedScrolls,
+                        onMoveVersionsToArt = onMoveVersionsToArt,
+                    )
+                } else if (openId != null) {
+                    LaunchedEffect(openId) { onOpenId(null) }
+                }
+            }
+        }
     }
     }
 

@@ -677,7 +677,10 @@ fun CaptureScreen(
         )
     }
 
-    if (showLinkPicker) {
+    AppSlidePageHost(
+        activeKey = if (showLinkPicker) "captureLinkPicker" else null,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         val draftArt = Art(
             id = "__capture_draft__",
             title = title.ifBlank { "新建条目" },
@@ -715,6 +718,9 @@ fun CaptureScreen(
                 pendingLinks = merged.entries.map { (k, v) -> v to k.second }
             },
         )
+        if (showLinkPicker) {
+            androidx.activity.compose.BackHandler { showLinkPicker = false }
+        }
     }
 }
 

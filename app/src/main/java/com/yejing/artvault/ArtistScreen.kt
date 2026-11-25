@@ -139,43 +139,6 @@ fun ArtistScreen(
     var confirmDelete by remember(artistId) { mutableStateOf(false) }
     var demoLinkTip by remember(artistId) { mutableStateOf(false) }
 
-    val open = openId?.let { id -> mine.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
-    if (open != null && mine.isNotEmpty()) {
-        DetailScreen(
-            arts = mine,
-            lib = lib,
-            tax = tax,
-            names = names,
-            root = root,
-            folders = folders,
-            rangeLabel = "画师: ${entity?.name ?: "未知"}",
-            startIndex = open.coerceIn(0, mine.lastIndex),
-            onAddVersion = onAddVersion,
-            onEdit = onEdit,
-            onDelete = { a -> onDelete(listOf(a)) },
-            // 版本管理已经内嵌进详情页的 tab，这里只需在写完盘后重载
-            onChanged = onChanged,
-            onManageVersions = onManageVersions,
-            onPageChanged = onOpenId,
-            onClose = { onOpenId(null) },
-            allArts = arts,
-            onOpenArt = onOpenArt,
-            onAddDerived = onAddDerived,
-            onUnlink = onUnlink,
-            onPickSource = onPickSource,
-            onOpenLinksView = onOpenLinksView,
-            onRemoveLink = onRemoveLink,
-            onEditLinkLabel = onEditLinkLabel,
-            onOpenRole = onOpenRole,
-            onOpenArtist = onOpenArtist,
-            onFilterTag = onFilterTag,
-            onFilterWorld = onFilterWorld,
-            savedScrolls = savedScrolls,
-            onMoveVersionsToArt = onMoveVersionsToArt,
-        )
-        return
-    }
-
     BackHandler {
         android.util.Log.d("GaoCangBack", "artistList")
         onClose()
@@ -183,7 +146,8 @@ fun ArtistScreen(
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Column(Modifier.fillMaxSize().background(Ink)) {
+    Box(Modifier.fillMaxSize().background(Ink)) {
+    Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -336,6 +300,52 @@ fun ArtistScreen(
                 )
             }
         }
+    }
+
+    val artistDetailSnap = if (openId != null && mine.any { it.id == openId }) openId else null
+    AppSlidePageHost(
+        target = artistDetailSnap,
+        keyOf = { "artistDetail" },
+        modifier = Modifier.fillMaxSize(),
+    ) { snapArtId ->
+        val did = openId ?: snapArtId
+        val openIdx = mine.indexOfFirst { it.id == did }
+        if (openIdx >= 0 && mine.isNotEmpty()) {
+            DetailScreen(
+                arts = mine,
+                lib = lib,
+                tax = tax,
+                names = names,
+                root = root,
+                folders = folders,
+                rangeLabel = "画师: ${entity?.name ?: "未知"}",
+                startIndex = openIdx.coerceIn(0, mine.lastIndex),
+                onAddVersion = onAddVersion,
+                onEdit = onEdit,
+                onDelete = { a -> onDelete(listOf(a)) },
+                onChanged = onChanged,
+                onManageVersions = onManageVersions,
+                onPageChanged = { if (openId != null) onOpenId(it) },
+                onClose = { onOpenId(null) },
+                allArts = arts,
+                onOpenArt = onOpenArt,
+                onAddDerived = onAddDerived,
+                onUnlink = onUnlink,
+                onPickSource = onPickSource,
+                onOpenLinksView = onOpenLinksView,
+                onRemoveLink = onRemoveLink,
+                onEditLinkLabel = onEditLinkLabel,
+                onOpenRole = onOpenRole,
+                onOpenArtist = onOpenArtist,
+                onFilterTag = onFilterTag,
+                onFilterWorld = onFilterWorld,
+                savedScrolls = savedScrolls,
+                onMoveVersionsToArt = onMoveVersionsToArt,
+            )
+        } else if (openId != null) {
+            androidx.compose.runtime.LaunchedEffect(openId) { onOpenId(null) }
+        }
+    }
     }
 
     if (demoLinkTip) {

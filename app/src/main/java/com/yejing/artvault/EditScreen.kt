@@ -660,7 +660,10 @@ fun EditScreen(
         )
     }
 
-    if (showLinkPicker) {
+    AppSlidePageHost(
+        activeKey = if (showLinkPicker) "editLinkPicker" else null,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         ArtLinkPicker(
             sourceArts = listOf(art.copy(roleIds = roleIds)),
             allArts = arts,
@@ -725,6 +728,9 @@ fun EditScreen(
                 }
             },
         )
+        if (showLinkPicker) {
+            BackHandler { showLinkPicker = false }
+        }
     }
 }
 

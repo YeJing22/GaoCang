@@ -169,14 +169,12 @@ fun StatsScreen(
             Spacer(Modifier.height(Space.m))
         }
 
-        AppTransitionContainer(
-            key = tab,
+        AppDirectionalTabHost(
+            selectedIndex = tab,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            liftDp = 12.dp,
-            animateOnMount = false,
-        ) {
+        ) { page ->
             Column(Modifier.fillMaxSize()) {
-                if (tab == 0) {
+                if (page == 0) {
                     OverviewTab(arts = counted, tax = tax, navBottom = navBottom)
                 } else {
                     ArtistTab(

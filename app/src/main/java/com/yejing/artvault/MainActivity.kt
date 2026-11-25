@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -87,32 +88,83 @@ private data class UndoState(val opId: String, val label: String)
 
 private data class FolderSnap(val folderId: String?, val openArtId: String?)
 
-/** 全屏二级页不可变快照路由：保证退出滑出 210ms 期间原页面状态与布局 100% 稳定，且页内翻页不改变路由 key */
+/** 全屏二级/三级页不可变快照路由：携带层级深度 [rank]，保证任意跨级进出都是严丝合缝的双向推拉，且页内翻页不改变路由 key */
 private sealed interface OverlaySnap {
     val routeKey: String
-    data class LinkPicker(val srcIds: List<String>) : OverlaySnap { override val routeKey = "linkPicker" }
-    data class Version(val artId: String) : OverlaySnap { override val routeKey = "version:$artId" }
-    data object History : OverlaySnap { override val routeKey = "history" }
-    data object Trash : OverlaySnap { override val routeKey = "trash" }
-    data class Assign(val targets: List<Art>) : OverlaySnap { override val routeKey = "assign" }
-    data class Edit(val artId: String) : OverlaySnap { override val routeKey = "edit:$artId" }
+    val rank: Int
+    data class LinkPicker(val srcIds: List<String>) : OverlaySnap {
+        override val routeKey = "linkPicker"
+        override val rank = 170
+    }
+    data class Version(val artId: String) : OverlaySnap {
+        override val routeKey = "version:$artId"
+        override val rank = 160
+    }
+    data object History : OverlaySnap {
+        override val routeKey = "history"
+        override val rank = 150
+    }
+    data object Trash : OverlaySnap {
+        override val routeKey = "trash"
+        override val rank = 140
+    }
+    data class Assign(val targets: List<Art>) : OverlaySnap {
+        override val routeKey = "assign"
+        override val rank = 130
+    }
+    data class Edit(val artId: String) : OverlaySnap {
+        override val routeKey = "edit:$artId"
+        override val rank = 120
+    }
     data class Capture(val items: List<MediaItem>, val isNewDerived: Boolean, val sourceId: String?) : OverlaySnap {
         override val routeKey = "capture"
+        override val rank = 110
     }
-    data object Media : OverlaySnap { override val routeKey = "media" }
-    data class LinksTop(val artId: String) : OverlaySnap { override val routeKey = "linksTop:$artId" }
-    data class Linked(val artId: String) : OverlaySnap { override val routeKey = "linked:$artId" }
-    data class Links(val artId: String) : OverlaySnap { override val routeKey = "links:$artId" }
+    data object Media : OverlaySnap {
+        override val routeKey = "media"
+        override val rank = 100
+    }
+    data class LinksTop(val artId: String) : OverlaySnap {
+        override val routeKey = "linksTop:$artId"
+        override val rank = 90
+    }
+    data class Linked(val artId: String) : OverlaySnap {
+        override val routeKey = "linked:$artId"
+        override val rank = 80
+    }
+    data class Links(val artId: String) : OverlaySnap {
+        override val routeKey = "links:$artId"
+        override val rank = 70
+    }
     data class RoleGraph(val focusRoleId: String?, val initWorldId: String?) : OverlaySnap {
         override val routeKey = "roleGraph:${focusRoleId.orEmpty()}|${initWorldId.orEmpty()}"
+        override val rank = 60
     }
-    data class Role(val roleId: String, val openArtId: String?) : OverlaySnap { override val routeKey = "role:$roleId" }
-    data class World(val worldId: String?) : OverlaySnap { override val routeKey = "world:${worldId ?: "UNASSIGNED"}" }
-    data class Artist(val artistId: String, val openArtId: String?) : OverlaySnap { override val routeKey = "artist:$artistId" }
+    data class Role(val roleId: String, val openArtId: String?) : OverlaySnap {
+        override val routeKey = "role:$roleId"
+        override val rank = 50
+    }
+    data class World(val worldId: String?) : OverlaySnap {
+        override val routeKey = "world:${worldId ?: "UNASSIGNED"}"
+        override val rank = 40
+    }
+    data class Artist(val artistId: String, val openArtId: String?) : OverlaySnap {
+        override val routeKey = "artist:$artistId"
+        override val rank = 30
+    }
     /** 注意：routeKey 固定为 "detail"，绝不含 detailId —— 页内左右滑切上下张由 HorizontalPager 处理，不触发外层整屏转场 */
-    data class Detail(val activeArtId: String) : OverlaySnap { override val routeKey = "detail" }
-    data object Search : OverlaySnap { override val routeKey = "search" }
-    data object Similar : OverlaySnap { override val routeKey = "similar" }
+    data class Detail(val activeArtId: String) : OverlaySnap {
+        override val routeKey = "detail"
+        override val rank = 20
+    }
+    data object Search : OverlaySnap {
+        override val routeKey = "search"
+        override val rank = 10
+    }
+    data object Similar : OverlaySnap {
+        override val routeKey = "similar"
+        override val rank = 10
+    }
 }
 
 /** 打开媒体选择器的意图：合为单一状态，避免新旧状态漏复位 */
@@ -1026,6 +1078,9 @@ private fun Root() {
             }
         } else null
 
+        var folderCover by remember { mutableFloatStateOf(0f) }
+        var fullCover by remember { mutableFloatStateOf(0f) }
+
         if (s == null) {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center).size(28.dp),
@@ -1034,166 +1089,169 @@ private fun Root() {
         } else {
             ThemeAnimator()
             // 底栏仅在稿库自身进入多选态（切换成动作条）时收起；
-            // 打开任何二级全屏页时底栏都保留在底层主屏原地不动，由上层二级页自然滑入遮盖、滑出显露，消除「底栏先消失闪图」
+            // 打开任何二级全屏页时底栏与主界面一起做轻微左移视差并留在底层，由上层二级页自然滑入遮盖、滑出显露
             val barsVisible = !selecting
+            val homeShift = maxOf(folderCover, fullCover)
 
-            // 稿库 Tab 始终保活在底层：切到「分类 / 统计 / 我的」时由不透明 Ink 层覆盖并拦截触摸，
-            // 切回稿库 0ms 瞬切、不重建 2000 件月份分组与网格、完整保留滚动进度。
-            BrowseScreen(
-                arts = s.arts,
-                shown = shown,
-                lib = s.lib,
-                tax = s.tax,
-                demo = s.demo,
-                hasPerm = s.hasPerm,
-                filter = filter,
-                columns = columns,
-                onFilter = { filter = it },
-                onOpenFilter = { showFilter = true },
-                onOpenSearch = { searchOpen = true },
-                onGrant = { openAllFilesSettings(ctx) },
-                onPickRoot = { showDirPicker = true },
-                onOpen = {
-                    val id = shown[it].id
-                    if (pickArt != null) handlePickArt(id, s) else detailId = id
-                },
-                onAssign = { assignTargets = it },
-                onMerge = { mergeTargets = it },
-                onDelete = { deleteTargets = it },
-                onBatchLink = { list -> if (list.size == 2) linkTwoTargets = list[0] to list[1] },
-                onExport = { exportBatch(it, s) },
-                onSelectingChange = { selecting = it },
-                pickHint = pickHint,
-                onCancelPick = { cancelPick() },
-                lastCleanedId = lastCleanedId,
-                lastStarredId = lastStarredId,
-                isActiveTab = tab == 0,
-            )
-
-            if (tab != 0) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Ink)
-                        .pointerInput(Unit) { detectTapGestures {} },
-                ) {
-                    AppTransitionContainer(
-                        key = tab,
-                        modifier = Modifier.fillMaxSize(),
-                        liftDp = 12.dp,
-                        startScale = 0.985f,
-                        durationMillis = 210,
-                        backdropColor = Ink,
-                    ) {
-                    when (tab) {
-                        1 -> TaxonomyScreen(
-                    tax = s.tax,
-                    folders = s.folders,
-                    arts = s.arts,
-                    lib = s.lib,
-                    root = s.root,
-                    onChanged = { tick++ },
-                    onBack = { tab = 0 },
-                    onOpenRole = {
-                        roleOpenId = null
-                        roleViewId = it
-                    },
-                    onOpenWorld = { worldView = it },
-                    onOpenFolder = { f ->
-                        folderOpenId = null
-                        val isSys = f.folderId != null && s.folders.byId(f.folderId)?.system != null
-                        folderFilter = Filter(
-                            folderId = f.folderId ?: UNSORTED_FOLDER,
-                            kind = if (isSys) KindFilter.All else KindFilter.Artwork,
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (homeShift > 0.001f) {
+                            Modifier.graphicsLayer { translationX = -size.width * 0.18f * homeShift }
+                        } else {
+                            Modifier
+                        }
+                    ),
+            ) {
+                AppMainTabHost(
+                    selectedTab = tab,
+                    modifier = Modifier.fillMaxSize(),
+                    homeContent = {
+                        BrowseScreen(
+                            arts = s.arts,
+                            shown = shown,
+                            lib = s.lib,
+                            tax = s.tax,
+                            demo = s.demo,
+                            hasPerm = s.hasPerm,
+                            filter = filter,
+                            columns = columns,
+                            onFilter = { filter = it },
+                            onOpenFilter = { showFilter = true },
+                            onOpenSearch = { searchOpen = true },
+                            onGrant = { openAllFilesSettings(ctx) },
+                            onPickRoot = { showDirPicker = true },
+                            onOpen = {
+                                val id = shown[it].id
+                                if (pickArt != null) handlePickArt(id, s) else detailId = id
+                            },
+                            onAssign = { assignTargets = it },
+                            onMerge = { mergeTargets = it },
+                            onDelete = { deleteTargets = it },
+                            onBatchLink = { list -> if (list.size == 2) linkTwoTargets = list[0] to list[1] },
+                            onExport = { exportBatch(it, s) },
+                            onSelectingChange = { selecting = it },
+                            pickHint = pickHint,
+                            onCancelPick = { cancelPick() },
+                            lastCleanedId = lastCleanedId,
+                            lastStarredId = lastStarredId,
+                            isActiveTab = tab == 0,
                         )
-                        folderView = f
                     },
-                    onOpenArtist = { id ->
-                        artistOpenId = null
-                        artistView = id
-                    },
-                    onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
-                    artists = s.artists,
-                    tags = s.tags,
-                )
+                    otherTabContent = { page ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Ink)
+                                .pointerInput(Unit) { detectTapGestures {} },
+                        ) {
+                            when (page) {
+                                1 -> TaxonomyScreen(
+                                    tax = s.tax,
+                                    folders = s.folders,
+                                    arts = s.arts,
+                                    lib = s.lib,
+                                    root = s.root,
+                                    onChanged = { tick++ },
+                                    onBack = { tab = 0 },
+                                    onOpenRole = {
+                                        roleOpenId = null
+                                        roleViewId = it
+                                    },
+                                    onOpenWorld = { worldView = it },
+                                    onOpenFolder = { f ->
+                                        folderOpenId = null
+                                        val isSys = f.folderId != null && s.folders.byId(f.folderId)?.system != null
+                                        folderFilter = Filter(
+                                            folderId = f.folderId ?: UNSORTED_FOLDER,
+                                            kind = if (isSys) KindFilter.All else KindFilter.Artwork,
+                                        )
+                                        folderView = f
+                                    },
+                                    onOpenArtist = { id ->
+                                        artistOpenId = null
+                                        artistView = id
+                                    },
+                                    onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
+                                    artists = s.artists,
+                                    tags = s.tags,
+                                )
 
-                2 -> StatsScreen(
-                    arts = s.arts,
-                    tax = s.tax,
-                    lib = s.lib,
-                    artists = s.artists,
-                    names = names!!,
-                    onOpenArtist = {
-                        artistOpenId = null
-                        artistView = it
-                    },
-                )
+                                2 -> StatsScreen(
+                                    arts = s.arts,
+                                    tax = s.tax,
+                                    lib = s.lib,
+                                    artists = s.artists,
+                                    names = names!!,
+                                    onOpenArtist = {
+                                        artistOpenId = null
+                                        artistView = it
+                                    },
+                                )
 
-                else -> ProfileScreen(
-                    root = s.root,
-                    demo = s.demo,
-                    hasPerm = s.hasPerm,
-                    count = s.arts.countedOnly().size,
-                    onPickRoot = { showDirPicker = true },
-                    onGrant = { openAllFilesSettings(ctx) },
-                    mirrorBusy = mirrorBusy,
-                    mirrorCount = mirrorCount,
-                    mirrorDone = mirrorDone,
-                    mirrorTotal = mirrorTotal,
-                    nameFields = nameFields,
-                    onNameFields = {
-                        nameFields = it
-                        prefs.mirrorNameFields = it
-                    },
-                    trashSlots = trashSlots,
-                    trashVersions = trashVersions,
-                    onOpenTrash = { showTrash = true },
-                    onOpenHistory = { showHistory = true },
-                    onOpenDoctor = { showDoctor = true },
-                    onOpenSimilar = { showSimilar = true },
-                    lib = s.lib,
-                    arts = s.arts,
-                    tax = s.tax,
-                    folders = s.folders,
-                    names = names,
-                    petLabel = petLabel,
-                    onPetLabel = {
-                        petLabel = it
-                        prefs.petLabel = it
-                    },
-                    themePreset = ThemeState.preset,
-                    onThemePreset = {
-                        ThemeState.select(it)
-                        prefs.themePreset = it.id
-                    },
-                    onSyncMirror = {
-                        if (s.root != null && !mirrorBusy) {
-                            mirrorIncludeNonArt = false
-                            mirrorConfirm = true
+                                else -> ProfileScreen(
+                                    root = s.root,
+                                    demo = s.demo,
+                                    hasPerm = s.hasPerm,
+                                    count = s.arts.countedOnly().size,
+                                    onPickRoot = { showDirPicker = true },
+                                    onGrant = { openAllFilesSettings(ctx) },
+                                    mirrorBusy = mirrorBusy,
+                                    mirrorCount = mirrorCount,
+                                    mirrorDone = mirrorDone,
+                                    mirrorTotal = mirrorTotal,
+                                    nameFields = nameFields,
+                                    onNameFields = {
+                                        nameFields = it
+                                        prefs.mirrorNameFields = it
+                                    },
+                                    trashSlots = trashSlots,
+                                    trashVersions = trashVersions,
+                                    onOpenTrash = { showTrash = true },
+                                    onOpenHistory = { showHistory = true },
+                                    onOpenDoctor = { showDoctor = true },
+                                    onOpenSimilar = { showSimilar = true },
+                                    lib = s.lib,
+                                    arts = s.arts,
+                                    tax = s.tax,
+                                    folders = s.folders,
+                                    names = names,
+                                    petLabel = petLabel,
+                                    onPetLabel = {
+                                        petLabel = it
+                                        prefs.petLabel = it
+                                    },
+                                    themePreset = ThemeState.preset,
+                                    onThemePreset = {
+                                        ThemeState.select(it)
+                                        prefs.themePreset = it.id
+                                    },
+                                    onSyncMirror = {
+                                        if (s.root != null && !mirrorBusy) {
+                                            mirrorIncludeNonArt = false
+                                            mirrorConfirm = true
+                                        }
+                                    },
+                                )
+                            }
                         }
                     },
                 )
-                    }
-                    }
+
+                if (barsVisible) {
+                    GaoBottomBar(
+                        selected = tab,
+                        onSelect = { tab = it },
+                        onCapture = {
+                            if (s.demo) showDirPicker = true else {
+                                mediaMode = MediaMode.NewArtwork
+                                showMedia = true
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
-            }
-
-            // 不加淡变了：底栏和动作条的渐变遮罩带现在等高，硬切时遮罩是连续的，
-            // 反而是淡变会让遮罩变弱、露出底下网格（用户实测能看到下一行图闪一下）。
-            if (barsVisible) {
-                // 录入键从右下角的 FAB 挪到最中间（R2）：它以前一直盖着第三列卡片，
-                // 回顶按钮也被迫抬到 164dp 去躲它。现在底栏 5 格：稿库 / 分类 / ＋ / 账本 / 我的。
-                GaoBottomBar(
-                    selected = tab,
-                    onSelect = { tab = it },
-                    onCapture = {
-                        if (s.demo) showDirPicker = true else {
-                            mediaMode = MediaMode.NewArtwork
-                            showMedia = true
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
             }
         }
 
@@ -1208,14 +1266,23 @@ private fun Root() {
             )
         }
 
-        // 文件夹二级页放在「垫子之上、覆盖层之下」：使用快照式 AppSlidePageHost 保证进出双向不透明滑移
+        // 文件夹二级页放在「垫子之上、覆盖层之下」：上层再叠编辑/赋值/选关联时同步做 -22% 左移视差
         val folderSnap = if (folderView != null && s != null) {
             FolderSnap(folderView!!.folderId, folderOpenId)
         } else null
         AppSlidePageHost(
             target = folderSnap,
             keyOf = { "folder:${it.folderId ?: UNSORTED_FOLDER}" },
-            modifier = Modifier.fillMaxSize(),
+            onCoverProgress = { folderCover = it },
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (fullCover > 0.001f) {
+                        Modifier.graphicsLayer { translationX = -size.width * 0.22f * fullCover }
+                    } else {
+                        Modifier
+                    }
+                ),
         ) { fSnap ->
             val sc = s ?: return@AppSlidePageHost
             val fid = fSnap.folderId
@@ -1304,6 +1371,8 @@ private fun Root() {
         AppSlidePageHost(
             target = fullScreenSnap,
             keyOf = { it.routeKey },
+            rankOf = { it.rank },
+            onCoverProgress = { fullCover = it },
             modifier = Modifier.fillMaxSize(),
         ) { snap ->
         val sc = s ?: return@AppSlidePageHost
@@ -1921,8 +1990,8 @@ private fun Root() {
                 // 接线保留是为了 `versionOf` 分支还能当回退；等版本模式验过一轮，
                 // 本行 + 上面四个 `onManageVersions` 转发 + DetailScreen 的同名参数 + VersionScreen 一起删。
                 onManageVersions = { id -> versionOf = id },
-                // 翻页要回写到 detailId：否则从版本管理/编辑页回来会跳回最初那张
-                onPageChanged = { detailId = it },
+                // 翻页要回写到 detailId（仅当详情仍开着时回写，防止滑出期间惯性翻页把已关闭的详情重新拉起来）
+                onPageChanged = { if (detailId != null) detailId = it },
                 onClose = {
                     val prev = detailId
                     detailId = null

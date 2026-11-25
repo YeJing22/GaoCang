@@ -295,6 +295,10 @@ fun TaxonomyScreen(
             }
         }
 
+        AppDirectionalTabHost(
+            selectedIndex = tab,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) { page ->
             LazyColumn(
                 contentPadding = PaddingValues(
                     start = 16.dp,
@@ -303,9 +307,9 @@ fun TaxonomyScreen(
                     bottom = 118.dp + navBottom,
                 ),
                 verticalArrangement = Arrangement.spacedBy(Space.m),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
             ) {
-                when (tab) {
+                when (page) {
                     // ── 世界观·角色：一个世界一张大卡（R5） ────────────────
                     0 -> {
                         if (tax.worlds.isEmpty()) {
@@ -542,6 +546,7 @@ fun TaxonomyScreen(
                 }
             }
         }
+    }
 
 
     renamingArtist?.let { a ->
