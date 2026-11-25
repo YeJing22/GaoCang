@@ -3,6 +3,7 @@ package com.yejing.artvault
 import androidx.compose.animation.Animatable
 import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -141,50 +142,64 @@ fun Modifier.pressBounce(
     }
 }
 
+/** Material 3 Emphasized Decelerate 曲线（FlClash / M3 页面入场同款） */
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
 /**
- * 页面 / Tab 切换入场过渡容器（Shared Axis 轻淡入 + 微缩放 + 微上浮）：
- * - 不使用双分支同时驻留的 AnimatedContent，避免 BackHandler 顺序冲突与额外内存占用；
- * - 每次 [key] 变化时在 [FixedMotionScale] 下播放 190ms 丝滑入场动画。
+ * 页面 / Tab 切换入场过渡容器（Material 3 Shared Axis 轻淡入 + 微缩放 + 微上浮）：
+ * - [animateOnMount] = true 时首次进入组合即播放入场动效（用于二级页/覆盖层打开）；
+ * - [backdropColor] 非透明时在动画层背后铺实色底板，避免详情→编辑切换期间透出底下的稿库主屏；
+ * - 每次 [key] 变化时在 [FixedMotionScale] 下播放，无视系统动画关闭开关。
  */
 @Composable
 fun AppTransitionContainer(
     key: Any?,
     modifier: Modifier = Modifier,
-    liftDp: Dp = 8.dp,
-    startScale: Float = 0.985f,
-    durationMillis: Int = 190,
+    liftDp: Dp = 20.dp,
+    startScale: Float = 0.965f,
+    durationMillis: Int = 240,
+    animateOnMount: Boolean = true,
+    backdropColor: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val alpha = remember { FloatAnimatable(1f) }
-    val progress = remember { FloatAnimatable(1f) }
+    val alpha = remember { FloatAnimatable(if (animateOnMount) 0f else 1f) }
+    val progress = remember { FloatAnimatable(if (animateOnMount) 0f else 1f) }
     var initialized by remember { mutableStateOf(false) }
 
     LaunchedEffect(key) {
         if (!initialized) {
             initialized = true
-            return@LaunchedEffect
+            if (!animateOnMount) return@LaunchedEffect
         }
         withContext(FixedMotionScale) {
-            alpha.snapTo(0.15f)
+            alpha.snapTo(0f)
             progress.snapTo(0f)
-            launch { alpha.animateTo(1f, tween(durationMillis, easing = FastOutSlowInEasing)) }
-            launch { progress.animateTo(1f, tween(durationMillis + 30, easing = FastOutSlowInEasing)) }
+            launch { alpha.animateTo(1f, tween((durationMillis * 0.72f).roundToInt(), easing = FastOutSlowInEasing)) }
+            launch { progress.animateTo(1f, tween(durationMillis, easing = EmphasizedDecelerate)) }
         }
     }
 
     val liftPx = with(density) { liftDp.toPx() }
     Box(
-        modifier = modifier.graphicsLayer {
-            this.alpha = alpha.value
-            val p = progress.value
-            val s = startScale + (1f - startScale) * p
-            scaleX = s
-            scaleY = s
-            translationY = liftPx * (1f - p)
-        },
+        modifier = modifier.then(
+            if (backdropColor.alpha > 0f) Modifier.background(backdropColor) else Modifier
+        ),
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    this.alpha = alpha.value
+                    val p = progress.value
+                    val s = startScale + (1f - startScale) * p
+                    scaleX = s
+                    scaleY = s
+                    translationY = liftPx * (1f - p)
+                },
+        ) {
+            content()
+        }
     }
 }
 

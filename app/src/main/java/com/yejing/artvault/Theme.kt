@@ -273,6 +273,13 @@ object ThemeState {
     fun apply(id: String?) {
         preset = ThemePreset.fromId(id)
     }
+
+    /** 带平滑过渡的主题切换：同步锁住当前色板作为起点，消除切换首帧的 1 帧闪屏 */
+    fun select(next: ThemePreset) {
+        if (next == preset) return
+        transitionPalette = palette
+        preset = next
+    }
 }
 
 /**
@@ -293,7 +300,7 @@ fun ThemeAnimator() {
             progress.snapTo(0f)
             progress.animateTo(
                 1f,
-                tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                tween(durationMillis = 320, easing = FastOutSlowInEasing),
             ) {
                 val f = value
                 ThemeState.transitionPalette = to.copy(
@@ -309,9 +316,21 @@ fun ThemeAnimator() {
                     accentC = lerp(from.accentC, to.accentC, f),
                     accentC2 = lerp(from.accentC2, to.accentC2, f),
                     onAccent = lerp(from.onAccent, to.onAccent, f),
+                    lilac = lerp(from.lilac, to.lilac, f),
                     mint = lerp(from.mint, to.mint, f),
-                    amber = lerp(from.amber, to.amber, f),
+                    mintC = lerp(from.mintC, to.mintC, f),
                     warn = lerp(from.warn, to.warn, f),
+                    warnC = lerp(from.warnC, to.warnC, f),
+                    amber = lerp(from.amber, to.amber, f),
+                    amberC = lerp(from.amberC, to.amberC, f),
+                    ink60 = lerp(from.ink60, to.ink60, f),
+                    ink50 = lerp(from.ink50, to.ink50, f),
+                    grip = lerp(from.grip, to.grip, f),
+                    scrim = lerp(from.scrim, to.scrim, f),
+                    panelVeil = lerp(from.panelVeil, to.panelVeil, f),
+                    paper70 = lerp(from.paper70, to.paper70, f),
+                    checkerA = lerp(from.checkerA, to.checkerA, f),
+                    checkerB = lerp(from.checkerB, to.checkerB, f),
                 )
             }
         }

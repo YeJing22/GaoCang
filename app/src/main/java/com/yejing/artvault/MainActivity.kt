@@ -1045,7 +1045,14 @@ private fun Root() {
                         .background(Ink)
                         .pointerInput(Unit) { detectTapGestures {} },
                 ) {
-                    AppTransitionContainer(key = tab, modifier = Modifier.fillMaxSize(), liftDp = 6.dp) {
+                    AppTransitionContainer(
+                        key = tab,
+                        modifier = Modifier.fillMaxSize(),
+                        liftDp = 12.dp,
+                        startScale = 0.985f,
+                        durationMillis = 210,
+                        backdropColor = Ink,
+                    ) {
                     when (tab) {
                         1 -> TaxonomyScreen(
                     tax = s.tax,
@@ -1124,7 +1131,7 @@ private fun Root() {
                     },
                     themePreset = ThemeState.preset,
                     onThemePreset = {
-                        ThemeState.preset = it
+                        ThemeState.select(it)
                         prefs.themePreset = it.id
                     },
                     onSyncMirror = {
@@ -1176,7 +1183,11 @@ private fun Root() {
     if (folderView != null && s != null) folderView.let { fv ->
             val lockedFolder = fv!!.folderId ?: UNSORTED_FOLDER
             val lockedKind = if (fv.folderId != null && s.folders.byId(fv.folderId)?.system != null) KindFilter.All else null
-            AppTransitionContainer(key = fv.folderId ?: "unsorted", modifier = Modifier.fillMaxSize()) {
+            AppTransitionContainer(
+                key = fv.folderId ?: "unsorted",
+                modifier = Modifier.fillMaxSize(),
+                backdropColor = Ink,
+            ) {
             FolderScreen(
             folderId = fv.folderId,
             root = s.root,
@@ -1257,7 +1268,11 @@ private fun Root() {
             else -> null
         }
         if (overlayKey != null) {
-        AppTransitionContainer(key = overlayKey, modifier = Modifier.fillMaxSize()) {
+        AppTransitionContainer(
+            key = overlayKey,
+            modifier = Modifier.fillMaxSize(),
+            backdropColor = if (overlayKey == "merge") androidx.compose.ui.graphics.Color.Transparent else Ink,
+        ) {
         when {
             linkPickerSources != null && s != null -> {
                 val srcIds = linkPickerSources!!

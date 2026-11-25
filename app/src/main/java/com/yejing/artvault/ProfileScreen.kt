@@ -908,7 +908,11 @@ private fun ProfileSubPage(
 ) {
     BackHandler { onBack() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    AppTransitionContainer(key = title, modifier = Modifier.fillMaxSize()) {
+    AppTransitionContainer(
+        key = title,
+        modifier = Modifier.fillMaxSize(),
+        backdropColor = Ink,
+    ) {
     Column(
         Modifier
             .fillMaxSize()

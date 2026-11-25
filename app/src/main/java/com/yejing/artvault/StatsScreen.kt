@@ -172,7 +172,8 @@ fun StatsScreen(
         AppTransitionContainer(
             key = tab,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            liftDp = 6.dp,
+            liftDp = 12.dp,
+            animateOnMount = false,
         ) {
             Column(Modifier.fillMaxSize()) {
                 if (tab == 0) {
