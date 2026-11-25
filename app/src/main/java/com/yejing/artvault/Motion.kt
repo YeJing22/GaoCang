@@ -122,7 +122,7 @@ fun rememberAppColorAsState(
  */
 fun Modifier.pressBounce(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.92f,
     hapticOnPress: Boolean = false,
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
@@ -134,7 +134,7 @@ fun Modifier.pressBounce(
     }
     val scale by rememberAppFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 750f),
     )
     this.graphicsLayer {
         scaleX = scale
@@ -146,24 +146,110 @@ fun Modifier.pressBounce(
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 /**
- * 页面 / Tab 切换入场过渡容器（Material 3 Shared Axis 轻淡入 + 微缩放 + 微上浮）：
- * - [animateOnMount] = true 时首次进入组合即播放入场动效（用于二级页/覆盖层打开）；
- * - [backdropColor] 非透明时在动画层背后铺实色底板，避免详情→编辑切换期间透出底下的稿库主屏；
- * - 每次 [key] 变化时在 [FixedMotionScale] 下播放，无视系统动画关闭开关。
+ * 全屏二级页双向滑入/滑出过渡宿主（无首帧黑屏、进出皆有动画、无视系统动画关闭）：
+ * - 进入（null → key）：新页面从右侧顺滑切入（不铺黑底，底层页面保持可见并轻度压暗）；
+ * - 退出（key → null）：旧页面保留 200ms 向右滑出淡隐，顺滑露出底层页面；
+ * - 同级切换（A → B，如详情 → 编辑）：旧页面留在下方不动，新页面从右侧覆盖滑入，彻底杜绝闪回稿库主屏与黑屏。
+ */
+@Composable
+fun AppSlidePageHost(
+    activeKey: String?,
+    modifier: Modifier = Modifier,
+    content: @Composable (String) -> Unit,
+) {
+    val density = LocalDensity.current
+    var curKey by remember { mutableStateOf<String?>(activeKey) }
+    var prevKey by remember { mutableStateOf<String?>(null) }
+    var exiting by remember { mutableStateOf(false) }
+    val progress = remember { FloatAnimatable(if (activeKey != null) 1f else 0f) }
+
+    LaunchedEffect(activeKey) {
+        if (activeKey == curKey && !exiting) return@LaunchedEffect
+        val old = curKey
+        when {
+            // 进入：null → B
+            old == null && activeKey != null -> {
+                prevKey = null
+                curKey = activeKey
+                exiting = false
+                withContext(FixedMotionScale) {
+                    progress.snapTo(0f)
+                    progress.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
+                }
+            }
+            // 退出：B → null
+            old != null && activeKey == null -> {
+                prevKey = null
+                exiting = true
+                withContext(FixedMotionScale) {
+                    progress.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                }
+                curKey = null
+                exiting = false
+            }
+            // 同级切换：A → B（如详情 → 编辑 / 编辑 → 详情）
+            old != null && activeKey != null -> {
+                prevKey = old
+                curKey = activeKey
+                exiting = false
+                withContext(FixedMotionScale) {
+                    progress.snapTo(0f)
+                    progress.animateTo(1f, tween(230, easing = EmphasizedDecelerate))
+                }
+                prevKey = null
+            }
+        }
+    }
+
+    val slidePx = with(density) { 84.dp.toPx() }
+    val showing = curKey ?: return
+    val p = progress.value
+
+    Box(modifier = modifier) {
+        // 轻度压暗遮罩（绝不用 100% 纯黑底板，彻底消除首帧黑屏）
+        if (prevKey == null) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.26f * p)),
+            )
+        }
+        // 同级切换期间保留上一页在底层，防止详情→编辑时透出稿库主屏
+        prevKey?.let { pk ->
+            Box(Modifier.matchParentSize()) {
+                content(pk)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    translationX = slidePx * (1f - p)
+                    // 进入时从 0.72 开始淡入，避免首帧全透黑闪；退出时自然淡到 0
+                    alpha = if (exiting) p else (0.72f + 0.28f * p)
+                },
+        ) {
+            content(showing)
+        }
+    }
+}
+
+/**
+ * Tab 内容切换轻过渡（用于底栏 Tab / 统计子 Tab）：不铺黑底，仅轻柔上浮 + 淡入。
  */
 @Composable
 fun AppTransitionContainer(
     key: Any?,
     modifier: Modifier = Modifier,
-    liftDp: Dp = 20.dp,
-    startScale: Float = 0.965f,
-    durationMillis: Int = 240,
-    animateOnMount: Boolean = true,
+    liftDp: Dp = 10.dp,
+    startScale: Float = 0.985f,
+    durationMillis: Int = 200,
+    animateOnMount: Boolean = false,
     backdropColor: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val alpha = remember { FloatAnimatable(if (animateOnMount) 0f else 1f) }
+    val alpha = remember { FloatAnimatable(if (animateOnMount) 0.6f else 1f) }
     val progress = remember { FloatAnimatable(if (animateOnMount) 0f else 1f) }
     var initialized by remember { mutableStateOf(false) }
 
@@ -173,9 +259,9 @@ fun AppTransitionContainer(
             if (!animateOnMount) return@LaunchedEffect
         }
         withContext(FixedMotionScale) {
-            alpha.snapTo(0f)
+            alpha.snapTo(0.6f)
             progress.snapTo(0f)
-            launch { alpha.animateTo(1f, tween((durationMillis * 0.72f).roundToInt(), easing = FastOutSlowInEasing)) }
+            launch { alpha.animateTo(1f, tween(durationMillis, easing = FastOutSlowInEasing)) }
             launch { progress.animateTo(1f, tween(durationMillis, easing = EmphasizedDecelerate)) }
         }
     }

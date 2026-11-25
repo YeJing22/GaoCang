@@ -311,7 +311,8 @@ fun ProfileScreen(
     }
 
     // ── 可复用二级页面层：说明性文字全部收敛进对应二级页，保持「我的」主页干净清爽 ──
-    when (subPage) {
+    AppSlidePageHost(activeKey = subPage?.name, modifier = Modifier.fillMaxSize()) { subKey ->
+    when (runCatching { ProfileSub.valueOf(subKey) }.getOrNull()) {
         ProfileSub.AlbumExport -> ProfileSubPage(
             title = "相册与导出",
             subtitle = "系统相册镜像同步、文件命名与账单导出",
@@ -480,6 +481,7 @@ fun ProfileScreen(
         }
 
         null -> Unit
+    }
     }
     }
 
@@ -908,11 +910,6 @@ private fun ProfileSubPage(
 ) {
     BackHandler { onBack() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    AppTransitionContainer(
-        key = title,
-        modifier = Modifier.fillMaxSize(),
-        backdropColor = Ink,
-    ) {
     Column(
         Modifier
             .fillMaxSize()
@@ -943,7 +940,6 @@ private fun ProfileSubPage(
         ) {
             content()
         }
-    }
     }
 }
 

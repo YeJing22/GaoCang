@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,9 +55,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -675,22 +680,24 @@ private fun VersionStrip(
     onSelect: (Int) -> Unit,
     onAdd: () -> Unit,
 ) {
+    val density = LocalDensity.current
+    val pillBounds = remember(versions.size) { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val activeBounds = pillBounds[current]
+    val animX by rememberAppFloatAsState(activeBounds?.first ?: 0f, GlideSpring)
+    val animW by rememberAppFloatAsState(activeBounds?.second ?: 0f, GlideSpring)
+
     Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        Box(
             Modifier
                 .weight(1f)
-                // 容器外观：只在链头加背景，nestedScroll / horizontalScroll 原样在后面
                 .clip(RoundedCornerShape(12.dp))
                 .background(CardBg)
                 .padding(4.dp)
-                // nestedScroll 放在 horizontalScroll **外层**，才能收到它在边界之后剩下的位移。
-                // 不加这层：chip 滑到头，剩余的横向位移会冒泡给外层 HorizontalPager，
-                // 于是变成「切上一张/下一张稿件」——版本条滑到底就翻页。
                 .nestedScroll(
                     remember {
                         object : NestedScrollConnection {
@@ -699,41 +706,54 @@ private fun VersionStrip(
                                 available: Offset,
                                 source: NestedScrollSource,
                             ): Offset =
-                                // 横向剩多少就吃多少；纵向一律放行，别影响整页上下滚
                                 if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
                         }
                     },
                 )
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            versions.forEachIndexed { i, v ->
-                val on = i == current
-                Row(
+            // 与底栏同款物理弹簧滑块（支持不等宽版本胶囊，无视系统动画关闭）
+            if (activeBounds != null && animW > 0f) {
+                Box(
                     Modifier
+                        .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
+                        .width(with(density) { animW.toDp() })
+                        .matchParentSize()
                         .clip(RoundedCornerShape(50))
-                        .background(if (on) AccentC else CardBg)
-                        .then(
-                            if (on) Modifier.border(1.dp, Accent.copy(alpha = 0.3f), RoundedCornerShape(50))
-                            else Modifier,
+                        .background(AccentC)
+                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                versions.forEachIndexed { i, v ->
+                    val on = i == current
+                    val txtColor by rememberAppColorAsState(if (on) Accent else OnMid, 180)
+                    Row(
+                        Modifier
+                            .onGloballyPositioned { coords ->
+                                val x = coords.positionInParent().x
+                                val w = coords.size.width.toFloat()
+                                if (pillBounds[i] != (x to w)) pillBounds[i] = x to w
+                            }
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                            ) { onSelect(i) }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (v.isPrimary) {
+                            Text("★", style = T.label, color = if (on) Accent else Muted)
+                        }
+                        Text(
+                            v.label.ifBlank { "版本 ${i + 1}" },
+                            style = T.label,
+                            color = txtColor,
+                            maxLines = 1,
                         )
-                        .clickable { onSelect(i) }
-                        // 27dp 高的 chip 太窄：横滑版本时手指很容易点到相邻那颗（2026-11-21 用户反馈）。
-                        // 字号升一档、内边距加大到 35dp 高，间距也拉开到 8dp。
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    // ★ = 主图。主图是卡片上显示的那张，值得标出来
-                    if (v.isPrimary) {
-                        Text("★", style = T.label, color = if (on) Accent else Muted)
                     }
-                    Text(
-                        v.label.ifBlank { "版本 ${i + 1}" },
-                        style = T.label,
-                        color = if (on) Accent else OnMid,
-                        maxLines = 1,
-                    )
                 }
             }
         }

@@ -141,7 +141,7 @@ fun GaoBottomBar(
                     .offset { IntOffset(xPx, 0) }
                     .align(Alignment.CenterStart)
                     .width(pillW)
-                    .height(46.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(CHigh),
             )
@@ -163,27 +163,28 @@ fun GaoBottomBar(
 @Composable
 private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Unit) {
     val tint by rememberAppColorAsState(if (selected) Paper else Muted, 180)
-    val iconScale by rememberAppFloatAsState(if (selected) 1.08f else 1f)
+    val iconScale by rememberAppFloatAsState(if (selected) 1.06f else 1f)
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .weight(1f)
             .height(BarHeight)
-            .pressBounce(interaction, pressedScale = 0.94f)
+            .pressBounce(interaction, pressedScale = 0.90f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            Modifier.padding(top = 3.dp, bottom = 1.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
                 GIcon(dest.icon, tint, size = 20.dp)
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(1.dp))
             Text(
                 dest.label,
                 fontSize = 10.sp,
+                lineHeight = 12.sp,
                 color = tint,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             )

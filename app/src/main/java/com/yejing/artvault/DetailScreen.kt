@@ -371,6 +371,9 @@ fun DetailScreen(
             }
             Spacer(Modifier.weight(1f))
             val cur = arts.getOrNull(pager.currentPage)
+            var optimisticStar by remember(cur?.id, cur?.starred) { mutableStateOf(cur?.starred == true) }
+            val starTint by rememberAppColorAsState(if (optimisticStar) Amber else barInk, 160)
+            val starBg by rememberAppColorAsState(if (optimisticStar) Amber.copy(alpha = 0.22f) else barVeil, 160)
             RoundIconButton(
                 icon = GI.Star,
                 onClick = {
@@ -380,6 +383,8 @@ fun DetailScreen(
                     if (r == null) {
                         toast(ctx, "演示库不能星标")
                     } else {
+                        val nextStar = !optimisticStar
+                        optimisticStar = nextStar
                         starring = true
                         scope.launch {
                             val ok = try {
@@ -389,21 +394,24 @@ fun DetailScreen(
                                     // **不包 OperationJournal**：星标不进撤销历史，也不算「上次修改」
                                     // （2026-11-24 用户要求）。
                                     runCatching {
-                                        ArtworkCommands.setStarred(r, a.id, !a.starred)
+                                        ArtworkCommands.setStarred(r, a.id, nextStar)
                                     }.getOrDefault(false)
                                 }
                             } finally {
                                 starring = false
                             }
-                            if (ok) onChanged() else toast(ctx, "写入失败")
+                            if (ok) onChanged() else {
+                                optimisticStar = !nextStar
+                                toast(ctx, "写入失败")
+                            }
                         }
                     }
                 },
-                background = if (cur?.starred == true) Amber.copy(alpha = 0.22f) else barVeil,
-                tint = if (cur?.starred == true) Amber else barInk,
+                background = starBg,
+                tint = starTint,
                 size = 36.dp,
                 iconSize = 17.dp,
-                filled = cur?.starred == true,
+                filled = optimisticStar,
             )
             Spacer(Modifier.width(8.dp))
             RoundIconButton(

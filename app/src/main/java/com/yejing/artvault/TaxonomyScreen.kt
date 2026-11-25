@@ -204,19 +204,20 @@ fun TaxonomyScreen(
         groupByInitial(tags.all) { it.name }
     }
 
-    // 角色格的占位图（V2）：没有头像的角色，用他最近一张有版本图的稿件缩略图。
-    // 数据全是现成的，不新增字段 —— 只为把「8/9 格是琥珀色块 + 一个字」那个满屏噪点消掉。
-    val roleThumb = remember(arts, lib) {
-        val need = tax.roles.mapTo(HashSet()) { it.id }
-        val m = HashMap<String, File>()
-        for (a in arts.sortedByDescending { Dates.sortKey(it.receivedAt) }) {
-            if (need.isEmpty()) break
-            val v = a.primary ?: continue
-            val f = lib.thumb(v)
-            if (!f.isFile) continue   // 缩略图还没生成，别塞一个空框进去
-            for (id in a.roleIds) if (need.remove(id)) m[id] = f
+    // 角色格的占位图（V2）：放进 IO 协程异步解析，避免切到「分类」tab 时主线程同步 stat() 造成停顿
+    val roleThumb by androidx.compose.runtime.produceState<Map<String, File>>(emptyMap(), arts, lib, tax.roles) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val need = tax.roles.mapTo(HashSet()) { it.id }
+            val m = HashMap<String, File>()
+            for (a in arts.sortedByDescending { Dates.sortKey(it.receivedAt) }) {
+                if (need.isEmpty()) break
+                val v = a.primary ?: continue
+                val f = lib.thumb(v)
+                if (!f.isFile) continue
+                for (id in a.roleIds) if (need.remove(id)) m[id] = f
+            }
+            m
         }
-        m
     }
 
     // 每个角色名下的稿件数（世界观卡片上「N 件」用它，只算普通稿）

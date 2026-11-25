@@ -1176,25 +1176,22 @@ private fun Root() {
             )
         }
 
-        // 文件夹二级页放在「垫子之上、覆盖层之下」：
-        // 以前它和赋值/合并/删除那些卡片是同一个 when 的兄弟分支，一开卡片整个页面就离开组合，
-        // 滚动位置和多选态全丢（表现为「跳回顶部」，且卡片背后的背景闪回一级页）。
-        // 放成独立的一层之后，卡片盖在它上面，它原地不动。
-    if (folderView != null && s != null) folderView.let { fv ->
-            val lockedFolder = fv!!.folderId ?: UNSORTED_FOLDER
-            val lockedKind = if (fv.folderId != null && s.folders.byId(fv.folderId)?.system != null) KindFilter.All else null
-            AppTransitionContainer(
-                key = fv.folderId ?: "unsorted",
-                modifier = Modifier.fillMaxSize(),
-                backdropColor = Ink,
-            ) {
+        // 文件夹二级页放在「垫子之上、覆盖层之下」：使用 AppSlidePageHost 实现进出双向滑移（退出时保留内容 200ms 滑出）
+        AppSlidePageHost(
+            activeKey = if (folderView != null && s != null) (folderView!!.folderId ?: UNSORTED_FOLDER) else null,
+            modifier = Modifier.fillMaxSize(),
+        ) { fKey ->
+            val sc = s ?: return@AppSlidePageHost
+            val fid = if (fKey == UNSORTED_FOLDER) null else fKey
+            val lockedFolder = fid ?: UNSORTED_FOLDER
+            val lockedKind = if (fid != null && sc.folders.byId(fid)?.system != null) KindFilter.All else null
             FolderScreen(
-            folderId = fv.folderId,
-            root = s.root,
-            folders = s.folders,
-            arts = s.arts,
-            lib = s.lib,
-            tax = s.tax,
+            folderId = fid,
+            root = sc.root,
+            folders = sc.folders,
+            arts = sc.arts,
+            lib = sc.lib,
+            tax = sc.tax,
             names = names!!,
             columns = columns,
             filter = folderFilter ?: Filter(folderId = lockedFolder, kind = lockedKind ?: KindFilter.Artwork),
@@ -1217,7 +1214,7 @@ private fun Root() {
             onAssign = { assignTargets = it },
             onMerge = { mergeTargets = it },
             onDelete = { deleteTargets = it },
-            onExport = { exportBatch(it, s) },
+            onExport = { exportBatch(it, sc) },
             onAddVersion = { id ->
                 mediaMode = MediaMode.AddVersion(id)
                 showMedia = true
@@ -1226,14 +1223,14 @@ private fun Root() {
             onEdit = { a -> editId = a.id },
             onOpenArt = ::openArtFromDetail,
             onAddDerived = { id -> addDerivedAsk = id },
-            onUnlink = { id -> unlinkArt(id, s) },
+            onUnlink = { id -> unlinkArt(id, sc) },
             onPickSource = { id -> linkPickerSources = listOf(id) },
             onOpenLinksView = { id ->
                 linksViewArtId = id
                 linksViewOnTop = true
             },
-            onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-            onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
+            onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, sc) },
+            onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, sc) },
             onOpenRole = ::openRoleFromDetail,
             onOpenArtist = ::openArtistFromDetail,
             onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1241,40 +1238,36 @@ private fun Root() {
             savedScrolls = detailScrolls,
             onMoveVersionsToArt = ::enterMoveVersions,
             )
-            }
         }
 
-        val overlayKey: String? = when {
+        val fullScreenKey: String? = when {
             linkPickerSources != null && s != null -> "linkPicker"
             versionOf != null && s != null -> "version:$versionOf"
             showTrash && s != null -> "trash"
             showHistory && s != null -> "history"
             showDirPicker -> "dirPicker"
-            showMedia -> "media"
             assignTargets != null && s != null -> "assign"
-            mergeTargets != null && s != null -> "merge"
             editId != null && s?.root != null -> "edit:$editId"
             picked != null && s != null -> "capture"
-            roleGraphTarget != null && s != null -> "roleGraph:$roleGraphTarget"
+            showMedia && s != null -> "media"
             linksViewOnTop && linksViewArtId != null && s != null -> "linksTop:$linksViewArtId"
             linkedArtId != null && s != null -> "linked:$linkedArtId"
             linksViewArtId != null && s != null -> "links:$linksViewArtId"
+            roleGraphTarget != null && s != null -> "roleGraph:${roleGraphTarget!!.first.orEmpty()}|${roleGraphTarget!!.second.orEmpty()}"
             roleViewId != null && s != null -> "role:$roleViewId"
-            worldView != null && s != null -> "world:$worldView"
+            worldView != null && s != null -> "world:${worldView!!.worldId ?: "UNASSIGNED"}"
             artistView != null && s != null -> "artist:$artistView"
-            detailOpen && s != null -> "detail"
+            detailOpen && s != null -> "detail:${detailId.orEmpty()}"
             searchOpen && s != null -> "search"
             showSimilar && s != null -> "similar"
             else -> null
         }
-        if (overlayKey != null) {
-        AppTransitionContainer(
-            key = overlayKey,
+        AppSlidePageHost(
+            activeKey = fullScreenKey,
             modifier = Modifier.fillMaxSize(),
-            backdropColor = if (overlayKey == "merge") androidx.compose.ui.graphics.Color.Transparent else Ink,
-        ) {
+        ) { pageKey ->
         when {
-            linkPickerSources != null && s != null -> {
+            pageKey == "linkPicker" && linkPickerSources != null && s != null -> {
                 val srcIds = linkPickerSources!!
                 val sources = srcIds.mapNotNull { id -> s.arts.firstOrNull { it.id == id } }
                 if (sources.isEmpty()) {
@@ -1357,8 +1350,9 @@ private fun Root() {
                 }
             }
 
-            versionOf != null && s != null -> {
-                val target = s.arts.firstOrNull { it.id == versionOf }
+            pageKey.startsWith("version:") && s != null -> {
+                val vid = pageKey.removePrefix("version:")
+                val target = s.arts.firstOrNull { it.id == vid }
                 if (target == null) {
                     // 稿件被删/合并掉了：不能在这里直接写 state（组合期间赋值会抖），走副作用
                     LaunchedEffect(versionOf) { versionOf = null }
@@ -1390,7 +1384,7 @@ private fun Root() {
                 }
             }
 
-            showHistory && s?.root != null -> HistoryScreen(
+            pageKey == "history" && s?.root != null -> HistoryScreen(
                 root = s.root,
                 onClose = { showHistory = false },
                 onChanged = { tick++ },
@@ -1400,7 +1394,7 @@ private fun Root() {
                 },
             )
 
-            showTrash && s?.root != null -> TrashScreen(
+            pageKey == "trash" && s?.root != null -> TrashScreen(
                 root = s.root,
                 lib = s.lib,
                 names = VaultNames(s.artists, s.tags),
@@ -1408,138 +1402,7 @@ private fun Root() {
                 onChanged = { tick++ },
             )
 
-            mirrorConfirm && s != null -> {
-                val r = s.root
-                val incNonArt = mirrorIncludeNonArt
-                val syncCount = s.arts.count {
-                    when (it.kind) {
-                        ArtKind.Artwork -> true
-                        ArtKind.NonArt -> incNonArt
-                    }
-                }
-                ExportConfirmDialog(
-                    title = "同步 $syncCount 件到相册？",
-                    detail = "按归档与非稿件二级分类分文件夹、每个版本导一张到「相册」。首次会复制几 GB，手机上要留出空间；过程中可以取消。",
-                    extra = {
-                        Column {
-                            MirrorToggleRow("同时导出非稿件（按制品 / 捏人 / 表格等二级分类建文件夹）", incNonArt) {
-                                mirrorIncludeNonArt = !mirrorIncludeNonArt
-                            }
-                        }
-                    },
-                    onCancel = { mirrorConfirm = false },
-                    onConfirm = {
-                        mirrorConfirm = false
-                        if (r == null) {
-                            toast(ctx, "演示库不能同步")
-                        } else {
-                            mirrorStop.set(false)
-                            mirrorBusy = true
-                            mirrorDone = 0
-                            mirrorTotal = 0
-                            busy = Busy("正在同步到相册", 0, 0)
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    Mirror.sync(
-                                        ctx = ctx,
-                                        root = r,
-                                        lib = s.lib,
-                                        arts = s.arts,
-                                        tax = s.tax,
-                                        folders = s.folders,
-                                        fields = Mirror.fieldsOf(nameFields),
-                                        includeNonArt = incNonArt,
-                                        onProgress = { d, t ->
-                                            mirrorDone = d
-                                            mirrorTotal = t
-                                            scope.launch { busy = Busy("正在同步到相册", d, t) }
-                                        },
-                                        shouldStop = { mirrorStop.get() },
-                                    )
-                                }
-                                mirrorBusy = false
-                                busy = null
-                                mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) }
-                                when {
-                                    res.cancelled -> {
-                                        if (res.writtenPaths.isEmpty()) toast(ctx, "已取消")
-                                        else mirrorOrphans = res.writtenPaths
-                                    }
-                                    !res.ok -> toast(ctx, "同步失败：${res.error ?: "未知原因"}")
-                                    else -> toast(
-                                        ctx,
-                                        "已同步 ${res.written} 件 · 跳过 ${res.skipped} · 清理 ${res.removed}" +
-                                            if (res.failed > 0) " · ${res.failed} 个写入失败" else "",
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
-            }
-
-            mirrorOrphans != null -> {
-                val paths = mirrorOrphans!!
-                MirrorCancelDialog(
-                    count = paths.size,
-                    onKeep = {
-                        mirrorOrphans = null
-                        toast(ctx, "已保留 ${paths.size} 个文件，下次同步会跳过")
-                    },
-                    onDelete = {
-                        mirrorOrphans = null
-                        val r = screen?.root
-                        scope.launch {
-                            val n = withContext(Dispatchers.IO) {
-                                val ok = paths.count { p -> runCatching { File(p).delete() }.getOrDefault(false) }
-                                // 文件删了，manifest 里的记录也摘掉，否则「已同步 N 件」会虚高
-                                if (r != null) runCatching { Mirror.forget(r, paths) }
-                                ok
-                            }
-                            mirrorCount = if (r == null) 0 else withContext(Dispatchers.IO) { Mirror.lastCount(r) }
-                            toast(ctx, "已删除 $n 个文件")
-                        }
-                    },
-                )
-            }
-
-            showFilter && s != null -> {
-                val fv = folderView
-                val lockedKind = if (fv?.folderId != null && s.folders.byId(fv.folderId)?.system != null) {
-                    KindFilter.All
-                } else null
-                FilterSheet(
-                    arts = s.arts,
-                    tax = s.tax,
-                    names = names!!,
-                    tags = s.tags,
-                    folders = s.folders,
-                    prefs = prefs,
-                    // 从文件夹页打开时，归档维度锁死（那页的稿件本来就同属一个文件夹）
-                    lockFolder = fv != null,
-                    lockedKind = lockedKind,
-                    // 归档页里「类型」没有意义：制品/制图只住在系统归档，普通归档切过去必然 0 件
-                    hideKind = fv != null,
-                    init = if (fv != null) {
-                        val locked = fv.folderId ?: UNSORTED_FOLDER
-                        folderFilter ?: Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork)
-                    } else {
-                        filter
-                    },
-                    onApply = { f ->
-                        if (fv != null) {
-                            val locked = fv.folderId ?: UNSORTED_FOLDER
-                            folderFilter = f.copy(folderId = locked, kind = lockedKind ?: f.kind)
-                        } else {
-                            filter = f
-                        }
-                        showFilter = false
-                    },
-                    onDismiss = { showFilter = false },
-                )
-            }
-
-            assignTargets != null && s != null -> {
+            pageKey == "assign" && assignTargets != null && s != null -> {
                 val tg = assignTargets!!
                 val root = s.root
                 AssignScreen(
@@ -1599,49 +1462,9 @@ private fun Root() {
                 )
             }
 
-            mergeTargets != null && s != null -> {
-                val tg = mergeTargets!!
-                val root = s.root
-                MergeSheet(
-                    targets = tg,
-                    lib = s.lib,
-                    onConfirm = { pid ->
-                        mergeTargets = null
-                        if (root == null) {
-                            toast(ctx, "演示库不能改")
-                        } else {
-                            scope.launch {
-                                val total = tg.size
-                                busy = Busy("正在合并", 0, total)
-                                // 合并也不记历史：被并掉的槽在回收站里（带「合并」标签），
-                                // 想把它们放回来就去那儿；历史只负责"内容改错了"
-                                val r = try {
-                                    withContext(Dispatchers.IO) {
-                                        mergeArts(root, tg.map { it.id }, pid, s.tax) { done, t ->
-                                            val step = if (t <= 30) 1 else 5
-                                            if (done % step == 0 || done == t) {
-                                                scope.launch { busy = Busy("正在合并", done, t) }
-                                            }
-                                        }
-                                    }
-                                } finally {
-                                    busy = null
-                                }
-                                toast(
-                                    ctx,
-                                    if (r.ok) "已合并成 ${r.versions} 个版本"
-                                    else "合并失败：${r.error ?: "未知原因"}"
-                                )
-                                tick++
-                            }
-                        }
-                    },
-                    onDismiss = { mergeTargets = null },
-                )
-            }
-
-            editId != null && s?.root != null -> {
-                val target = s.arts.firstOrNull { it.id == editId }
+            pageKey.startsWith("edit:") && s?.root != null -> {
+                val eid = pageKey.removePrefix("edit:")
+                val target = s.arts.firstOrNull { it.id == eid }
                 if (target == null) {
                     editId = null
                 } else {
@@ -1718,7 +1541,7 @@ private fun Root() {
                 )
             }
 
-            showMedia && s != null -> {
+            pageKey == "media" && s != null -> {
             MediaPickerScreen(
                 // 库内自产目录不进选择器：镜像刚写完就是最新的 DATE_ADDED，
                 // 不排除会整屏堆在最前面（用户实际踩到）
@@ -1777,8 +1600,8 @@ private fun Root() {
             }
             }
 
-            linksViewOnTop && linksViewArtId != null && s != null -> {
-                val anchor = s.arts.firstOrNull { it.id == linksViewArtId }
+            pageKey.startsWith("linksTop:") && s != null -> {
+                val anchor = s.arts.firstOrNull { it.id == pageKey.removePrefix("linksTop:") }
                 if (anchor == null) {
                     LaunchedEffect(linksViewArtId) {
                         linksViewArtId = null
@@ -1809,8 +1632,8 @@ private fun Root() {
                 }
             }
 
-            linkedArtId != null && s != null -> {
-                val target = s.arts.firstOrNull { it.id == linkedArtId }
+            pageKey.startsWith("linked:") && s != null -> {
+                val target = s.arts.firstOrNull { it.id == pageKey.removePrefix("linked:") }
                 if (target == null) {
                     LaunchedEffect(linkedArtId) { linkedArtId = null }
                 } else {
@@ -1858,8 +1681,8 @@ private fun Root() {
                 }
             }
 
-            linksViewArtId != null && s != null -> {
-                val anchor = s.arts.firstOrNull { it.id == linksViewArtId }
+            pageKey.startsWith("links:") && s != null -> {
+                val anchor = s.arts.firstOrNull { it.id == pageKey.removePrefix("links:") }
                 if (anchor == null) {
                     LaunchedEffect(linksViewArtId) { linksViewArtId = null }
                 } else {
@@ -1887,8 +1710,10 @@ private fun Root() {
                 }
             }
 
-            roleGraphTarget != null && s != null -> {
-                val (focusRoleId, initWorldId) = roleGraphTarget!!
+            pageKey.startsWith("roleGraph:") && s != null -> {
+                val parts = pageKey.removePrefix("roleGraph:").split("|", limit = 2)
+                val focusRoleId = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
+                val initWorldId = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
                 RoleGraphScreen(
                     root = s.root,
                     lib = s.lib,
@@ -1911,8 +1736,8 @@ private fun Root() {
                 )
             }
 
-            roleViewId != null && s != null -> RoleScreen(
-                roleId = roleViewId!!,
+            pageKey.startsWith("role:") && s != null -> RoleScreen(
+                roleId = pageKey.removePrefix("role:"),
                 root = s.root,
                 folders = s.folders,
                 arts = s.arts,
@@ -1966,8 +1791,8 @@ private fun Root() {
                 },
             )
 
-            worldView != null && s != null -> WorldScreen(
-                worldId = worldView!!.worldId,
+            pageKey.startsWith("world:") && s != null -> WorldScreen(
+                worldId = pageKey.removePrefix("world:").takeIf { it != "UNASSIGNED" },
                 root = s.root,
                 arts = s.arts,
                 tax = s.tax,
@@ -1980,9 +1805,9 @@ private fun Root() {
                 onOpenRoleGraph = { roleGraphTarget = null to worldView!!.worldId },
             )
 
-            artistView != null && s != null -> ArtistScreen(
+            pageKey.startsWith("artist:") && s != null -> ArtistScreen(
                 // artistView 存的是画师实体 id：改名只动实体，这个 id 永远不变
-                artistId = artistView!!,
+                artistId = pageKey.removePrefix("artist:"),
                 root = s.root,
                 folders = s.folders,
                 arts = s.arts,
@@ -2029,16 +1854,21 @@ private fun Root() {
             onMoveVersionsToArt = ::enterMoveVersions,
             )
 
-            detailOpen && s != null -> DetailScreen(
-                arts = if (di >= 0) shown else listOf(soloArt!!),
+            pageKey.startsWith("detail:") && s != null -> {
+                val did = pageKey.removePrefix("detail:")
+                val dIdx = shown.indexOfFirst { it.id == did }
+                val dSolo = if (dIdx < 0) s.arts.firstOrNull { it.id == did } else null
+                if (dIdx >= 0 || dSolo != null) {
+                DetailScreen(
+                arts = if (dIdx >= 0) shown else listOf(dSolo!!),
                 lib = s.lib,
                 tax = s.tax,
                 names = names!!,
                 root = s.root,
                 folders = s.folders,
                 filter = filter,
-                rangeLabel = if (di >= 0) null else "关联查看",
-                startIndex = if (di >= 0) di else 0,
+                rangeLabel = if (dIdx >= 0) null else "关联查看",
+                startIndex = if (dIdx >= 0) dIdx else 0,
                 onAddVersion = { id ->
                     mediaMode = MediaMode.AddVersion(id)
                     showMedia = true
@@ -2076,10 +1906,12 @@ private fun Root() {
                 savedScrolls = detailScrolls,
             onMoveVersionsToArt = ::enterMoveVersions,
             )
+            }
+            }
 
             // 搜索页放在详情之后：从搜索结果进详情时，详情盖在上面；
             // 从详情返回，searchOpen 仍为 true，自然回到搜索结果。
-            searchOpen && s != null -> {
+            pageKey == "search" && s != null -> {
                 var searchHistory by remember { mutableStateOf(prefs.searchHistory) }
                 SearchScreen(
                     query = filter.query,
@@ -2104,7 +1936,7 @@ private fun Root() {
             }
 
             // 相似/重复图二级页放在详情之后：点卡片进详情整理，返回后自动回到本页并实时刷新结果。
-            showSimilar && s != null -> SimilarScreen(
+            pageKey == "similar" && s != null -> SimilarScreen(
                 arts = s.arts,
                 lib = s.lib,
                 folders = s.folders,
@@ -2150,6 +1982,173 @@ private fun Root() {
             )
         }
         }
+
+        // 浮层底抽屉（筛选 / 合并）独立放在全屏过渡宿主之外，确保随时能盖在任何页面之上、绝不卡死
+        if (showFilter && s != null) {
+            val fv = folderView
+            val lockedKind = if (fv?.folderId != null && s.folders.byId(fv.folderId)?.system != null) {
+                KindFilter.All
+            } else null
+            FilterSheet(
+                arts = s.arts,
+                tax = s.tax,
+                names = names!!,
+                tags = s.tags,
+                folders = s.folders,
+                prefs = prefs,
+                lockFolder = fv != null,
+                lockedKind = lockedKind,
+                hideKind = fv != null,
+                init = if (fv != null) {
+                    val locked = fv.folderId ?: UNSORTED_FOLDER
+                    folderFilter ?: Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork)
+                } else {
+                    filter
+                },
+                onApply = { f ->
+                    if (fv != null) {
+                        val locked = fv.folderId ?: UNSORTED_FOLDER
+                        folderFilter = f.copy(folderId = locked, kind = lockedKind ?: f.kind)
+                    } else {
+                        filter = f
+                    }
+                    showFilter = false
+                },
+                onDismiss = { showFilter = false },
+            )
+        }
+
+        if (mergeTargets != null && s != null) {
+            val tg = mergeTargets!!
+            val root = s.root
+            MergeSheet(
+                targets = tg,
+                lib = s.lib,
+                onConfirm = { pid ->
+                    mergeTargets = null
+                    if (root == null) {
+                        toast(ctx, "演示库不能改")
+                    } else {
+                        scope.launch {
+                            val total = tg.size
+                            busy = Busy("正在合并", 0, total)
+                            val r = try {
+                                withContext(Dispatchers.IO) {
+                                    mergeArts(root, tg.map { it.id }, pid, s.tax) { done, t ->
+                                        val step = if (t <= 30) 1 else 5
+                                        if (done % step == 0 || done == t) {
+                                            scope.launch { busy = Busy("正在合并", done, t) }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                busy = null
+                            }
+                            toast(
+                                ctx,
+                                if (r.ok) "已合并成 ${r.versions} 个版本"
+                                else "合并失败：${r.error ?: "未知原因"}"
+                            )
+                            tick++
+                        }
+                    }
+                },
+                onDismiss = { mergeTargets = null },
+            )
+        }
+
+        if (mirrorConfirm && s != null) {
+            val r = s.root
+            val incNonArt = mirrorIncludeNonArt
+            val syncCount = s.arts.count {
+                when (it.kind) {
+                    ArtKind.Artwork -> true
+                    ArtKind.NonArt -> incNonArt
+                }
+            }
+            ExportConfirmDialog(
+                title = "同步 $syncCount 件到相册？",
+                detail = "按归档与非稿件二级分类分文件夹、每个版本导一张到「相册」。首次会复制几 GB，手机上要留出空间；过程中可以取消。",
+                extra = {
+                    Column {
+                        MirrorToggleRow("同时导出非稿件（按制品 / 捏人 / 表格等二级分类建文件夹）", incNonArt) {
+                            mirrorIncludeNonArt = !mirrorIncludeNonArt
+                        }
+                    }
+                },
+                onCancel = { mirrorConfirm = false },
+                onConfirm = {
+                    mirrorConfirm = false
+                    if (r == null) {
+                        toast(ctx, "演示库不能同步")
+                    } else {
+                        mirrorStop.set(false)
+                        mirrorBusy = true
+                        mirrorDone = 0
+                        mirrorTotal = 0
+                        busy = Busy("正在同步到相册", 0, 0)
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                Mirror.sync(
+                                    ctx = ctx,
+                                    root = r,
+                                    lib = s.lib,
+                                    arts = s.arts,
+                                    tax = s.tax,
+                                    folders = s.folders,
+                                    fields = Mirror.fieldsOf(nameFields),
+                                    includeNonArt = incNonArt,
+                                    onProgress = { d, t ->
+                                        mirrorDone = d
+                                        mirrorTotal = t
+                                        scope.launch { busy = Busy("正在同步到相册", d, t) }
+                                    },
+                                    shouldStop = { mirrorStop.get() },
+                                )
+                            }
+                            mirrorBusy = false
+                            busy = null
+                            mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) }
+                            when {
+                                res.cancelled -> {
+                                    if (res.writtenPaths.isEmpty()) toast(ctx, "已取消同步")
+                                    else mirrorOrphans = res.writtenPaths
+                                }
+                                !res.ok -> toast(ctx, "同步失败：${res.error ?: "未知原因"}")
+                                else -> toast(
+                                    ctx,
+                                    "已同步 ${res.written} 件 · 跳过 ${res.skipped} · 清理 ${res.removed}" +
+                                        if (res.failed > 0) " · ${res.failed} 个写入失败" else "",
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        if (mirrorOrphans != null) {
+            val paths = mirrorOrphans!!
+            MirrorCancelDialog(
+                count = paths.size,
+                onKeep = {
+                    mirrorOrphans = null
+                    toast(ctx, "已保留 ${paths.size} 个文件，下次同步会跳过")
+                },
+                onDelete = {
+                    mirrorOrphans = null
+                    val r = screen?.root
+                    scope.launch {
+                        val n = withContext(Dispatchers.IO) {
+                            val ok = paths.count { p -> runCatching { File(p).delete() }.getOrDefault(false) }
+                            if (r != null) runCatching { Mirror.forget(r, paths) }
+                            ok
+                        }
+                        mirrorCount = if (r == null) 0 else withContext(Dispatchers.IO) { Mirror.lastCount(r) }
+                        toast(ctx, "已删除 $n 个文件")
+                    }
+                },
+            )
         }
 
         // 屏幕取字：识别完先问一句。很多图早就导入过了，默认走"新建"会让人卡在选图那一步
