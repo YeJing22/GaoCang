@@ -77,9 +77,23 @@ import java.io.File
 data class ResolvedLink(
     val art: Art,
     val label: String,
-    /** true = 当前条目主动指向它（出链）；false = 它主动指向当前条目（反向链接） */
+    /** true = 当前条目主动指向它（出链）；false = 它主动指向当前条目（单向反链） */
     val outgoing: Boolean,
 )
+
+/**
+ * 站在当前条目视角，按对方 id 合并去重所有关联条目（每张对方稿件永远只出现 1 次）：
+ * - 若当前条目已主动指向对方（出链），优先展示出链标签，不再因双向链接重复显示；
+ * - 否则展示对方指向当前条目的单向标签。
+ */
+internal fun mergeResolvedLinks(
+    outgoing: List<ResolvedLink>,
+    backlinks: List<ResolvedLink>,
+): List<ResolvedLink> {
+    val outIds = outgoing.mapTo(HashSet()) { it.art.id }
+    val uniqueBack = backlinks.filter { it.art.id !in outIds }
+    return (outgoing + uniqueBack).sortedByDescending { Dates.sortKey(it.art.receivedAt) }
+}
 
 /** 从全库汇总历史用过的自定义关系标签（按频次倒序，排除默认内置词） */
 internal fun customLinkLabelPool(arts: List<Art>, exclude: Set<String>): List<String> =
@@ -374,9 +388,9 @@ fun ArtLinkPicker(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("关联方向", style = T.micro, color = Muted)
-                        ChipPill("本稿 → 所选", selected = !reverseDirection) { reverseDirection = false }
-                        ChipPill("所选 → 本稿", selected = reverseDirection) { reverseDirection = true }
+                        Text("关系方向", style = T.micro, color = Muted)
+                        ChipPill("所选是本稿的…", selected = !reverseDirection) { reverseDirection = false }
+                        ChipPill("本稿是所选的…", selected = reverseDirection) { reverseDirection = true }
                     }
                     Spacer(Modifier.height(7.dp))
                 }
@@ -751,28 +765,20 @@ fun LinksScreen(
             if (hit != null) ResolvedLink(a, hit.label, outgoing = false) else null
         }
     }
-    val allResolved = remember(outgoing, backlinks) {
-        (outgoing + backlinks).sortedByDescending { Dates.sortKey(it.art.receivedAt) }
+    val mergedLinks = remember(outgoing, backlinks) {
+        mergeResolvedLinks(outgoing, backlinks)
     }
 
-    // 方向筛选：0 = 全部，1 = 出链，2 = 反向链接；类型筛选：全部 / 稿件 / 非稿件；排序：0 = 最新，1 = 最早，2 = 画师
-    var dirTab by remember(anchorArt.id) { mutableIntStateOf(0) }
+    // 类型筛选：全部 / 稿件 / 非稿件；排序：0 = 最新，1 = 最早，2 = 画师
     var kindTab by remember(anchorArt.id) { mutableStateOf(KindFilter.All) }
     var sortMode by remember(anchorArt.id) { mutableIntStateOf(0) }
     var selectedLabel by remember(anchorArt.id) { mutableStateOf<String?>(null) }
 
-    val dirFiltered = remember(allResolved, outgoing, backlinks, dirTab) {
-        when (dirTab) {
-            1 -> outgoing
-            2 -> backlinks
-            else -> allResolved
-        }
-    }
-    val kindFiltered = remember(dirFiltered, kindTab) {
+    val kindFiltered = remember(mergedLinks, kindTab) {
         when (kindTab) {
-            KindFilter.All -> dirFiltered
-            KindFilter.Artwork -> dirFiltered.filter { it.art.kind == ArtKind.Artwork }
-            KindFilter.NonArt -> dirFiltered.filter { it.art.kind == ArtKind.NonArt }
+            KindFilter.All -> mergedLinks
+            KindFilter.Artwork -> mergedLinks.filter { it.art.kind == ArtKind.Artwork }
+            KindFilter.NonArt -> mergedLinks.filter { it.art.kind == ArtKind.NonArt }
         }
     }
     val labelCounts = remember(kindFiltered) {
@@ -795,7 +801,7 @@ fun LinksScreen(
     }
 
     val gridState = rememberLazyGridState()
-    LaunchedEffect(dirTab, kindTab, selectedLabel, sortMode) { gridState.scrollToItem(0) }
+    LaunchedEffect(kindTab, selectedLabel, sortMode) { gridState.scrollToItem(0) }
 
     Column(
         Modifier
@@ -880,49 +886,12 @@ fun LinksScreen(
                 val kindTag = if (anchorArt.kind == ArtKind.NonArt) {
                     folders.byId(anchorArt.folderId)?.name ?: "非稿件"
                 } else "稿件"
-                val artworkCount = remember(allResolved) { allResolved.count { it.art.kind == ArtKind.Artwork } }
+                val artworkCount = remember(mergedLinks) { mergedLinks.count { it.art.kind == ArtKind.Artwork } }
                 Text(
-                    "$kindTag · 正稿 $artworkCount · 出链 ${outgoing.size} · 反向 ${backlinks.size}",
+                    "$kindTag · 共 ${mergedLinks.size} 条关联 · 正稿 $artworkCount",
                     style = T.micro,
                     color = Muted,
                 )
-            }
-        }
-
-        // 方向分段控件
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(50))
-                .background(CardBg)
-                .border(1.dp, OutlineSoft, RoundedCornerShape(50))
-                .padding(3.dp),
-        ) {
-            listOf(
-                "全部 ${allResolved.size}",
-                "出链 ${outgoing.size}",
-                "反向链接 ${backlinks.size}",
-            ).forEachIndexed { idx, label ->
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (dirTab == idx) AccentC else Color.Transparent)
-                        .clickable {
-                            dirTab = idx
-                            selectedLabel = null
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        style = T.micro,
-                        color = if (dirTab == idx) Accent else Muted,
-                        fontWeight = if (dirTab == idx) FontWeight.Medium else FontWeight.Normal,
-                    )
-                }
             }
         }
 
@@ -990,10 +959,9 @@ fun LinksScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(shown, key = { "${it.outgoing}_${it.art.id}" }) { item ->
+                    items(shown, key = { it.art.id }) { item ->
                         val a = item.art
                         val pv = a.primary
-                        val dirArrow = if (item.outgoing) "→" else "←"
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -1019,29 +987,31 @@ fun LinksScreen(
                                     )
                                 }
                                 val badgeDisplay = when {
-                                    item.label.isNotBlank() -> "$dirArrow ${item.label}"
-                                    root != null -> "$dirArrow 设标签"
-                                    else -> dirArrow
+                                    item.label.isNotBlank() -> item.label
+                                    root != null -> "设标签"
+                                    else -> ""
                                 }
-                                Text(
-                                    badgeDisplay,
-                                    style = T.micro,
-                                    color = if (item.outgoing) Accent else Mint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(5.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
-                                        .then(
-                                            if (root != null) {
-                                                Modifier.clickable { editingLabelTarget = item }
-                                            } else Modifier
-                                        )
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                                if (item.outgoing && root != null) {
+                                if (badgeDisplay.isNotBlank()) {
+                                    Text(
+                                        badgeDisplay,
+                                        style = T.micro,
+                                        color = if (item.outgoing) Accent else Mint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(5.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                            .then(
+                                                if (root != null) {
+                                                    Modifier.clickable { editingLabelTarget = item }
+                                                } else Modifier
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (root != null) {
                                     Box(
                                         Modifier
                                             .align(Alignment.TopEnd)

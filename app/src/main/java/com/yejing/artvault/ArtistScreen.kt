@@ -438,8 +438,10 @@ fun ArtistScreen(
                 }
                 scope.launch {
                     try {
-                        val n = OperationJournal.run(r, "entity", "删除画师「${entity.name}」") {
-                            EntityCommands.deleteArtist(r, artists, entity.id)
+                        val n = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            OperationJournal.run(r, "entity", "删除画师「${entity.name}」") {
+                                EntityCommands.deleteArtist(r, artists, entity.id)
+                            }
                         }
                         if (artists.byId(entity.id) != null) {
                             toast(ctx, "删除失败，检查库目录是否可写")

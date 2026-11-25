@@ -107,7 +107,7 @@ object OperationJournal {
                 result
             } catch (t: Throwable) {
                 stopRecording()
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                     // 回滚用内存里的快照（比读 journal 更准：journal 可能少最后一条）
                     applyAll(root, changes, useBefore = true)
                     journalFile(root, id).delete()

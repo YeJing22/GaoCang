@@ -908,8 +908,11 @@ private fun Root() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        OperationJournal.run(r, "link", "解除单条关联") {
-                            ArtworkCommands.removeLink(r, artId, targetId, sc.tax)
+                        OperationJournal.run(r, "link", "解除关联") {
+                            // 双向一并清除，避免删了一边另一边还残留幽灵卡片
+                            val a = ArtworkCommands.removeLink(r, artId, targetId, sc.tax)
+                            val b = ArtworkCommands.removeLink(r, targetId, artId, sc.tax)
+                            a || b
                         }
                     }.getOrElse { false }
                 }

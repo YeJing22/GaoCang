@@ -116,10 +116,12 @@ fun RoleScreen(
     onOpenRoleGraph: (String) -> Unit = {},
     onFilterCoRoles: (Set<String>) -> Unit = {},
 ) {
+    var deleting by remember(roleId) { mutableStateOf(false) }
     val role = tax.roles.firstOrNull { it.id == roleId }
     if (role == null) {
-        // 角色被删掉/合并后不能留在一个空页面
-        LaunchedEffect(roleId) { onClose() }
+        // 角色被删掉/合并后不能留在一个空页面；但正在执行本页删除事务期间不要提前卸载，
+        // 否则会取消 rememberCoroutineScope 导致 OperationJournal 回滚、重启后角色「复活」。
+        if (!deleting) LaunchedEffect(roleId) { onClose() }
         return
     }
 
@@ -871,18 +873,28 @@ fun RoleScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
+                    deleting = true
                     val r = root
                     scope.launch {
-                        // 实体 + 稿件引用一次做完：只删实体的话，稿件上的 character_ids 会悬空
-                        val n = if (r != null) {
-                            OperationJournal.run(r, "entity", "删除角色「${role.name}」") {
-                                EntityCommands.deleteRole(r, tax, role.id)
+                        // 实体 + 稿件引用一次做完：NonCancellable 保护，防止页面重组/返回打断事务触发回滚
+                        val n = try {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                if (r != null) {
+                                    OperationJournal.run(r, "entity", "删除角色「${role.name}」") {
+                                        EntityCommands.deleteRole(r, tax, role.id)
+                                    }
+                                } else {
+                                    tax.deleteRoleEntity(role.id)
+                                    0
+                                }
                             }
-                        } else {
-                            tax.deleteRoleEntity(role.id)
-                            0
+                        } catch (t: Throwable) {
+                            deleting = false
+                            toast(ctx, "删除失败：${t.message ?: t.javaClass.simpleName}")
+                            return@launch
                         }
                         if (tax.roles.any { it.id == role.id }) {
+                            deleting = false
                             toast(ctx, "删除失败，检查库目录是否可写")
                             return@launch
                         }

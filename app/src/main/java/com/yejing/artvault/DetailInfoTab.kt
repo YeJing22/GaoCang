@@ -671,8 +671,11 @@ internal fun InfoTab(
             }
         }
 
-        // ── 双向关联卡片（Obsidian 出链 + 反向链接 + 一键展开正式「关联视图」） ──
-        val totalLinks = outgoingLinks.size + backlinks.size
+        // ── 关联条目卡片（按对方条目合并去重，消除「出链 / 反向链接」双重展示冗余） ──
+        val mergedLinks = remember(outgoingLinks, backlinks) {
+            mergeResolvedLinks(outgoingLinks, backlinks)
+        }
+        val totalLinks = mergedLinks.size
         Spacer(Modifier.height(Space.l))
         Column(
             Modifier
@@ -722,13 +725,10 @@ internal fun InfoTab(
                     style = T.micro,
                     color = Muted,
                 )
-            }
-            if (outgoingLinks.isNotEmpty()) {
+            } else {
                 Spacer(Modifier.height(10.dp))
-                Text("出链（已关联 ${outgoingLinks.size}）", style = T.micro, color = Muted)
-                Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    items(outgoingLinks, key = { "out_${it.art.id}" }) { link ->
+                    items(mergedLinks, key = { it.art.id }) { link ->
                         val d = link.art
                         val pv = d.primary
                         Box(
@@ -755,7 +755,7 @@ internal fun InfoTab(
                                 Text(
                                     lblText,
                                     style = T.micro,
-                                    color = Accent,
+                                    color = if (link.outgoing) Accent else Mint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
@@ -783,69 +783,6 @@ internal fun InfoTab(
                                 ) {
                                     GIcon(GI.Close, Paper, size = 10.dp, strokeWidth = 2.2f)
                                 }
-                            }
-                            Text(
-                                d.title.ifBlank { "未命名" },
-                                style = T.micro,
-                                color = Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(Ink60)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            if (backlinks.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text("反向链接（被关联 ${backlinks.size}）", style = T.micro, color = Muted)
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    items(backlinks, key = { "back_${it.art.id}" }) { link ->
-                        val d = link.art
-                        val pv = d.primary
-                        Box(
-                            Modifier
-                                .size(width = 72.dp, height = 88.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(CHigh)
-                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                .combinedClickable(
-                                    onClick = { onOpenArt(d.id) },
-                                    onLongClick = if (root != null) ({ editingLink = link }) else null,
-                                ),
-                        ) {
-                            if (pv != null) {
-                                AsyncImage(
-                                    model = lib.thumb(pv),
-                                    contentDescription = d.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                            val backLbl = link.label.ifBlank { if (root != null) "设标签" else "" }
-                            if (backLbl.isNotBlank()) {
-                                Text(
-                                    backLbl,
-                                    style = T.micro,
-                                    color = Mint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(4.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
-                                        .then(
-                                            if (root != null) Modifier.clickable { editingLink = link }
-                                            else Modifier
-                                        )
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
                             }
                             Text(
                                 d.title.ifBlank { "未命名" },

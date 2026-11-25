@@ -292,15 +292,17 @@ fun WorldScreen(
                         "deleteWorld click id=${world.id} name=${world.name} root=${r?.absolutePath ?: "NULL"}",
                     )
                     scope.launch {
-                        // 实体 + 稿件引用一次做完：只删实体的话，稿件上的 world_id 会悬空
+                        // 实体 + 稿件引用一次做完：NonCancellable 保护，防止删实体触发重组取消事务导致回滚
                         try {
-                            val n = if (r != null) {
-                                OperationJournal.run(r, "entity", "删除世界观「${world.name}」") {
-                                    EntityCommands.deleteWorld(r, tax, world.id)
+                            val n = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                if (r != null) {
+                                    OperationJournal.run(r, "entity", "删除世界观「${world.name}」") {
+                                        EntityCommands.deleteWorld(r, tax, world.id)
+                                    }
+                                } else {
+                                    tax.deleteWorldEntity(world.id)
+                                    0
                                 }
-                            } else {
-                                tax.deleteWorldEntity(world.id)
-                                0
                             }
                             android.util.Log.d("GaoCangTax", "deleteWorld done n=$n")
                             toast(ctx, if (n > 0) "已删除，$n 件稿件变成未归类" else "已删除")
