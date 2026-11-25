@@ -279,28 +279,31 @@ fun VersionEditor(
         val newTitle = "${art.title.ifBlank { "未命名" }} · 拆出"
         splitting = true
         scope.launch {
-            try {
-                val res = withContext(Dispatchers.IO) {
-                    runCatching {
-                        OperationJournal.run(r, "art", "拆出 ${verIds.size} 个版本") {
-                            ArtworkCommands.splitVersions(r, art.id, verIds, tax)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                try {
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching {
+                            OperationJournal.run(r, "art", "拆出 ${verIds.size} 个版本") {
+                                ArtworkCommands.splitVersions(r, art.id, verIds, tax)
+                            }
                         }
                     }
+                    val newId = res.getOrNull()
+                    withContext(Dispatchers.Main.immediate) {
+                        if (newId == null) {
+                            val why = res.exceptionOrNull()?.message
+                            Toast.makeText(ctx, why ?: "拆分失败", Toast.LENGTH_SHORT).show()
+                        } else {
+                            items = items.filterNot { it.uid in pickedUids }
+                            selecting = false
+                            selected = emptySet()
+                            Toast.makeText(ctx, "已拆出 ${verIds.size} 个版本，新稿「$newTitle」", Toast.LENGTH_SHORT).show()
+                            onChanged()
+                        }
+                    }
+                } finally {
+                    withContext(Dispatchers.Main.immediate) { splitting = false }
                 }
-                val newId = res.getOrNull()
-                if (newId == null) {
-                    // 错误信息分两种：「参数不合法」（返回 null）与「写盘失败」（抛出来，已由 journal 回滚）
-                    val why = res.exceptionOrNull()?.message
-                    Toast.makeText(ctx, why ?: "拆分失败", Toast.LENGTH_SHORT).show()
-                } else {
-                    items = items.filterNot { it.uid in pickedUids }
-                    selecting = false
-                    selected = emptySet()
-                    Toast.makeText(ctx, "已拆出 ${verIds.size} 个版本，新稿「$newTitle」", Toast.LENGTH_SHORT).show()
-                    onChanged()
-                }
-            } finally {
-                splitting = false
             }
         }
     }
@@ -380,28 +383,32 @@ fun VersionEditor(
             return
         }
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                // 一次改动 = 一条历史（改名 / 设主图 / 排序各自算一次），
-                // 撤销就退回改动前那一版；主图也在快照里，所以「撤销后主图还是原来那张」
-                runCatching {
-                    if (journal) {
-                        OperationJournal.run(r, "version", "版本 · $artLabel · $action") {
-                            // 主图永远在 0 号位，所以主图下标恒为 0
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val ok = withContext(Dispatchers.IO) {
+                    // 一次改动 = 一条历史（改名 / 设主图 / 排序各自算一次），
+                    // 撤销就退回改动前那一版；主图也在快照里，所以「撤销后主图还是原来那张」
+                    runCatching {
+                        if (journal) {
+                            OperationJournal.run(r, "version", "版本 · $artLabel · $action") {
+                                // 主图永远在 0 号位，所以主图下标恒为 0
+                                applyVersionEdits(r, art.id, next, 0)
+                            }
+                        } else {
                             applyVersionEdits(r, art.id, next, 0)
                         }
-                    } else {
-                        applyVersionEdits(r, art.id, next, 0)
-                    }
-                }.getOrElse { false }
-            }
-            when {
-                !ok -> Toast.makeText(ctx, "写入失败", Toast.LENGTH_SHORT).show()
-                // 删除不弹撤销条，至少要告诉人「去哪找」
-                !journal -> {
-                    Toast.makeText(ctx, "已删除，可在「我的 → 回收站」找回", Toast.LENGTH_SHORT).show()
-                    onChanged()
+                    }.getOrElse { false }
                 }
-                else -> onChanged()
+                withContext(Dispatchers.Main.immediate) {
+                    when {
+                        !ok -> Toast.makeText(ctx, "写入失败", Toast.LENGTH_SHORT).show()
+                        // 删除不弹撤销条，至少要告诉人「去哪找」
+                        !journal -> {
+                            Toast.makeText(ctx, "已删除，可在「我的 → 回收站」找回", Toast.LENGTH_SHORT).show()
+                            onChanged()
+                        }
+                        else -> onChanged()
+                    }
+                }
             }
         }
     }

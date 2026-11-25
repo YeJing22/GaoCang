@@ -94,7 +94,7 @@ fun TrashScreen(
         items = withContext(Dispatchers.IO) { Trash(root).list() }
     }
 
-    BackHandler { onClose() }
+    BackHandler { if (!busy) onClose() }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val loadedItems = items
@@ -112,15 +112,19 @@ fun TrashScreen(
         if (busy) return
         busy = true
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { Trash(root).restore(t) }
-            busy = false
-            toast(
-                ctx,
-                if (ok) "已恢复" else "恢复失败：库里已有同 id 的稿件（可能刚从别的设备同步回来）",
-            )
-            if (ok) {
-                refresh++
-                onChanged()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val ok = withContext(Dispatchers.IO) { Trash(root).restore(t) }
+                withContext(Dispatchers.Main.immediate) {
+                    busy = false
+                    toast(
+                        ctx,
+                        if (ok) "已恢复" else "恢复失败：库里已有同 id 的稿件（可能刚从别的设备同步回来）",
+                    )
+                    if (ok) {
+                        refresh++
+                        onChanged()
+                    }
+                }
             }
         }
     }
@@ -129,15 +133,19 @@ fun TrashScreen(
         if (busy) return
         busy = true
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { Trash(root).restore(v) }
-            busy = false
-            toast(
-                ctx,
-                if (ok) "已加回「${v.artTitleNow ?: v.artTitle}」" else "恢复失败：所属槽已不在库里",
-            )
-            if (ok) {
-                refresh++
-                onChanged()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val ok = withContext(Dispatchers.IO) { Trash(root).restore(v) }
+                withContext(Dispatchers.Main.immediate) {
+                    busy = false
+                    toast(
+                        ctx,
+                        if (ok) "已加回「${v.artTitleNow ?: v.artTitle}」" else "恢复失败：所属槽已不在库里",
+                    )
+                    if (ok) {
+                        refresh++
+                        onChanged()
+                    }
+                }
             }
         }
     }
@@ -150,7 +158,7 @@ fun TrashScreen(
                 .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
+            RoundIconButton(GI.Back, onClick = { if (!busy) onClose() }, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
             Column(Modifier.weight(1f)) {
                 Text("回收站", style = T.titleSm, color = Paper)
@@ -378,12 +386,16 @@ fun TrashScreen(
                     confirmOne = null
                     busy = true
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { Trash(root).purge(e) }
-                        busy = false
-                        toast(ctx, if (ok) "已彻底删除" else "删除失败")
-                        if (ok) {
-                            refresh++
-                            onChanged()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            val ok = withContext(Dispatchers.IO) { Trash(root).purge(e) }
+                            withContext(Dispatchers.Main.immediate) {
+                                busy = false
+                                toast(ctx, if (ok) "已彻底删除" else "删除失败")
+                                if (ok) {
+                                    refresh++
+                                    onChanged()
+                                }
+                            }
                         }
                     }
                 }) { Text("彻底删除", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
@@ -414,11 +426,15 @@ fun TrashScreen(
                     confirmEmpty = false
                     busy = true
                     scope.launch {
-                        val n = withContext(Dispatchers.IO) { Trash(root).purgeAll() }
-                        busy = false
-                        toast(ctx, "已清空 $n 条记录")
-                        refresh++
-                        onChanged()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            val n = withContext(Dispatchers.IO) { Trash(root).purgeAll() }
+                            withContext(Dispatchers.Main.immediate) {
+                                busy = false
+                                toast(ctx, "已清空 $n 条记录")
+                                refresh++
+                                onChanged()
+                            }
+                        }
                     }
                 }) { Text("清空", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
             },

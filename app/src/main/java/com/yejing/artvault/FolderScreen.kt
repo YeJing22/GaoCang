@@ -434,18 +434,22 @@ fun FolderScreen(
                 TextButton(onClick = {
                     confirmDelete = false
                     scope.launch {
-                        // 实体 + 稿件引用一次做完（见 EntityCommands）
-                        val n = if (root != null) {
-                            OperationJournal.run(root, "entity", "删除文件夹「${folder.name}」") {
-                                EntityCommands.deleteFolder(root, folders, folder.id)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            // 实体 + 稿件引用一次做完（见 EntityCommands）
+                            val n = if (root != null) {
+                                OperationJournal.run(root, "entity", "删除文件夹「${folder.name}」") {
+                                    EntityCommands.deleteFolder(root, folders, folder.id)
+                                }
+                            } else {
+                                folders.delete(folder.id)
+                                0
                             }
-                        } else {
-                            folders.delete(folder.id)
-                            0
+                            withContext(Dispatchers.Main.immediate) {
+                                toast(ctx, if (root == null) "已删除" else "已删除，$n 件回到未分类")
+                                onChanged()
+                                onClose()
+                            }
                         }
-                        toast(ctx, if (root == null) "已删除" else "已删除，$n 件回到未分类")
-                        onChanged()
-                        onClose()
                     }
                 }) { Text("删除", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
             },

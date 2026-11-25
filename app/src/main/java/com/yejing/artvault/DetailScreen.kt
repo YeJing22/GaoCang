@@ -389,22 +389,22 @@ fun DetailScreen(
                         optimisticStar = nextStar
                         starring = true
                         scope.launch {
-                            val ok = try {
-                                withContext(Dispatchers.IO) {
-                                    // 用 getOrDefault(false) 取回 Boolean 本身；
-                                    // 别写 .isSuccess（setStarred 写盘失败时正常返回 false）。
-                                    // **不包 OperationJournal**：星标不进撤销历史，也不算「上次修改」
-                                    // （2026-11-24 用户要求）。
-                                    runCatching {
-                                        ArtworkCommands.setStarred(r, a.id, nextStar)
-                                    }.getOrDefault(false)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                val ok = try {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            ArtworkCommands.setStarred(r, a.id, nextStar)
+                                        }.getOrDefault(false)
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main.immediate) { starring = false }
                                 }
-                            } finally {
-                                starring = false
-                            }
-                            if (ok) onChanged() else {
-                                optimisticStar = !nextStar
-                                toast(ctx, "写入失败")
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (ok) onChanged() else {
+                                        optimisticStar = !nextStar
+                                        toast(ctx, "写入失败")
+                                    }
+                                }
                             }
                         }
                     }

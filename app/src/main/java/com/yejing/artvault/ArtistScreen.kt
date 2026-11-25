@@ -420,14 +420,16 @@ fun ArtistScreen(
                     return@EntityMergeDialog
                 }
                 scope.launch {
-                    try {
-                        val n = OperationJournal.run(r, "entity", "合并画师") {
-                            EntityCommands.mergeArtist(r, artists, from.id, entity.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        try {
+                            val n = OperationJournal.run(r, "entity", "合并画师") {
+                                EntityCommands.mergeArtist(r, artists, from.id, entity.id)
+                            }
+                            toast(ctx, "已把「${from.name}」合并进来（$n 件）")
+                            onChanged()
+                        } catch (t: Throwable) {
+                            toast(ctx, "合并失败：${t.message ?: t.javaClass.simpleName}")
                         }
-                        toast(ctx, "已把「${from.name}」合并进来（$n 件）")
-                        onChanged()
-                    } catch (t: Throwable) {
-                        toast(ctx, "合并失败：${t.message ?: t.javaClass.simpleName}")
                     }
                 }
             },

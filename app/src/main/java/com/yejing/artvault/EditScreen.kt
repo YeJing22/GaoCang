@@ -179,7 +179,9 @@ fun EditScreen(
     // 有改动才接管返回键。**必须放进 if 重新注册**（AGENTS 铁律）：
     // BackHandler 内部的 DisposableEffect key 不含 enabled，常驻注册 + 改 enabled 的写法
     // 会让回调永远停在首次组合时的位置。
-    if (dirty) {
+    if (busy) {
+        BackHandler { }
+    } else if (dirty) {
         BackHandler { askDiscard = true }
     }
 
@@ -209,7 +211,7 @@ fun EditScreen(
             ) {
                 RoundIconButton(
                     GI.Close,
-                    onClick = { if (dirty) askDiscard = true else onBack() },
+                    onClick = { if (!busy) { if (dirty) askDiscard = true else onBack() } },
                     background = Color.Transparent,
                 )
                 Spacer(Modifier.width(Space.xxs))
@@ -677,53 +679,57 @@ fun EditScreen(
             onConfirm = { links, reverse, revLbl ->
                 showLinkPicker = false
                 scope.launch {
-                    val done = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val opTitle = when {
-                                revLbl != null -> "双向关联 ${links.size} 项"
-                                reverse -> "反向关联 ${links.size} 项"
-                                else -> "添加 ${links.size} 条关联"
-                            }
-                            OperationJournal.run(root, "link", opTitle) {
-                                if (revLbl != null) {
-                                    var okCount = 0
-                                    val fwdLinks = links.map { l ->
-                                        ArtLink(l.targetId, if (reverse) revLbl else l.label)
-                                    }
-                                    if (ArtworkCommands.addLinks(root, art.id, fwdLinks, tax)) okCount++
-                                    links.forEach { l ->
-                                        val backLbl = if (reverse) l.label else revLbl
-                                        if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, backLbl)), tax)) {
-                                            okCount++
-                                        }
-                                    }
-                                    okCount
-                                } else if (reverse) {
-                                    var okCount = 0
-                                    links.forEach { l ->
-                                        if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, l.label)), tax)) {
-                                            okCount++
-                                        }
-                                    }
-                                    okCount
-                                } else {
-                                    ArtworkCommands.batchAddLinks(root, listOf(art.id), links, tax)
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val done = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val opTitle = when {
+                                    revLbl != null -> "双向关联 ${links.size} 项"
+                                    reverse -> "反向关联 ${links.size} 项"
+                                    else -> "添加 ${links.size} 条关联"
                                 }
+                                OperationJournal.run(root, "link", opTitle) {
+                                    if (revLbl != null) {
+                                        var okCount = 0
+                                        val fwdLinks = links.map { l ->
+                                            ArtLink(l.targetId, if (reverse) revLbl else l.label)
+                                        }
+                                        if (ArtworkCommands.addLinks(root, art.id, fwdLinks, tax)) okCount++
+                                        links.forEach { l ->
+                                            val backLbl = if (reverse) l.label else revLbl
+                                            if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, backLbl)), tax)) {
+                                                okCount++
+                                            }
+                                        }
+                                        okCount
+                                    } else if (reverse) {
+                                        var okCount = 0
+                                        links.forEach { l ->
+                                            if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, l.label)), tax)) {
+                                                okCount++
+                                            }
+                                        }
+                                        okCount
+                                    } else {
+                                        ArtworkCommands.batchAddLinks(root, listOf(art.id), links, tax)
+                                    }
+                                }
+                            }.getOrDefault(0)
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            if (done > 0) {
+                                toast(
+                                    ctx,
+                                    when {
+                                        revLbl != null -> "已双向关联 ${links.size} 项"
+                                        reverse -> "已反向关联 $done 项到本稿"
+                                        else -> "已关联 ${links.size} 项"
+                                    },
+                                )
+                                onLinksChanged()
+                            } else {
+                                toast(ctx, "关联失败")
                             }
-                        }.getOrDefault(0)
-                    }
-                    if (done > 0) {
-                        toast(
-                            ctx,
-                            when {
-                                revLbl != null -> "已双向关联 ${links.size} 项"
-                                reverse -> "已反向关联 $done 项到本稿"
-                                else -> "已关联 ${links.size} 项"
-                            },
-                        )
-                        onLinksChanged()
-                    } else {
-                        toast(ctx, "关联失败")
+                        }
                     }
                 }
             },

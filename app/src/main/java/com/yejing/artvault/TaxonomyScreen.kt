@@ -589,14 +589,16 @@ fun TaxonomyScreen(
                     return@EntityMergeDialog
                 }
                 scope.launch {
-                    try {
-                        val n = OperationJournal.run(r, "entity", "合并画师") {
-                            EntityCommands.mergeArtist(r, artists, from.id, a.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        try {
+                            val n = OperationJournal.run(r, "entity", "合并画师") {
+                                EntityCommands.mergeArtist(r, artists, from.id, a.id)
+                            }
+                            toast(ctx, "已把「${from.name}」合并进来（$n 件）")
+                            onChanged()
+                        } catch (t: Throwable) {
+                            toast(ctx, "合并失败：${t.message ?: t.javaClass.simpleName}")
                         }
-                        toast(ctx, "已把「${from.name}」合并进来（$n 件）")
-                        onChanged()
-                    } catch (t: Throwable) {
-                        toast(ctx, "合并失败：${t.message ?: t.javaClass.simpleName}")
                     }
                 }
             },
@@ -617,18 +619,20 @@ fun TaxonomyScreen(
                     return@EntityDeleteDialog
                 }
                 scope.launch {
-                    try {
-                        val n = OperationJournal.run(r, "entity", "删除画师「${a.name}」") {
-                            EntityCommands.deleteArtist(r, artists, a.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        try {
+                            val n = OperationJournal.run(r, "entity", "删除画师「${a.name}」") {
+                                EntityCommands.deleteArtist(r, artists, a.id)
+                            }
+                            if (artists.byId(a.id) != null) {
+                                toast(ctx, "删除失败，检查库目录是否可写")
+                                return@withContext
+                            }
+                            toast(ctx, if (n > 0) "已删除，$n 件稿的画师已变成未填" else "已删除")
+                            onChanged()
+                        } catch (t: Throwable) {
+                            toast(ctx, "删除失败：${t.message ?: t.javaClass.simpleName}")
                         }
-                        if (artists.byId(a.id) != null) {
-                            toast(ctx, "删除失败，检查库目录是否可写")
-                            return@launch
-                        }
-                        toast(ctx, if (n > 0) "已删除，$n 件稿的画师已变成未填" else "已删除")
-                        onChanged()
-                    } catch (t: Throwable) {
-                        toast(ctx, "删除失败：${t.message ?: t.javaClass.simpleName}")
                     }
                 }
             },
@@ -671,14 +675,16 @@ fun TaxonomyScreen(
                     return@EntityMergeDialog
                 }
                 scope.launch {
-                    try {
-                        val n = OperationJournal.run(r, "entity", "合并标签") {
-                            EntityCommands.mergeTag(r, tags, from.id, t.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        try {
+                            val n = OperationJournal.run(r, "entity", "合并标签") {
+                                EntityCommands.mergeTag(r, tags, from.id, t.id)
+                            }
+                            toast(ctx, "已把「${from.name}」合并进来（$n 件）")
+                            onChanged()
+                        } catch (err: Throwable) {
+                            toast(ctx, "合并失败：${err.message ?: err.javaClass.simpleName}")
                         }
-                        toast(ctx, "已把「${from.name}」合并进来（$n 件）")
-                        onChanged()
-                    } catch (err: Throwable) {
-                        toast(ctx, "合并失败：${err.message ?: err.javaClass.simpleName}")
                     }
                 }
             },
@@ -699,18 +705,20 @@ fun TaxonomyScreen(
                     return@EntityDeleteDialog
                 }
                 scope.launch {
-                    try {
-                        val n = OperationJournal.run(r, "entity", "删除标签「${t.name}」") {
-                            EntityCommands.deleteTag(r, tags, t.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        try {
+                            val n = OperationJournal.run(r, "entity", "删除标签「${t.name}」") {
+                                EntityCommands.deleteTag(r, tags, t.id)
+                            }
+                            if (tags.byId(t.id) != null) {
+                                toast(ctx, "删除失败，检查库目录是否可写")
+                                return@withContext
+                            }
+                            toast(ctx, if (n > 0) "已删除，$n 件稿的标签已移除" else "已删除")
+                            onChanged()
+                        } catch (err: Throwable) {
+                            toast(ctx, "删除失败：${err.message ?: err.javaClass.simpleName}")
                         }
-                        if (tags.byId(t.id) != null) {
-                            toast(ctx, "删除失败，检查库目录是否可写")
-                            return@launch
-                        }
-                        toast(ctx, if (n > 0) "已删除，$n 件稿的标签已移除" else "已删除")
-                        onChanged()
-                    } catch (err: Throwable) {
-                        toast(ctx, "删除失败：${err.message ?: err.javaClass.simpleName}")
                     }
                 }
             },

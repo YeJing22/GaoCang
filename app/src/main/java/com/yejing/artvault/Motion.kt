@@ -821,7 +821,7 @@ private fun <T : Any> BottomSheetLayerContent(
                 } else {
                     scope.launch {
                         withContext(FixedMotionScale) {
-                            dragPx.animateTo(0f, MotionSpring)
+                            dragPx.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
                         }
                     }
                 }
@@ -829,7 +829,7 @@ private fun <T : Any> BottomSheetLayerContent(
             onDragCancel = {
                 scope.launch {
                     withContext(FixedMotionScale) {
-                        dragPx.animateTo(0f, MotionSpring)
+                        dragPx.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
                     }
                 }
             },
@@ -942,11 +942,11 @@ fun <T : Any> AppBottomSheetHost(
             settled = target
             withContext(FixedMotionScale) {
                 dragPx.snapTo(0f)
-                anim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 430f))
+                anim.animateTo(1f, tween(220, easing = EmphasizedDecelerate))
             }
         } else if (settled != null) {
             withContext(FixedMotionScale) {
-                anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                anim.animateTo(0f, tween(175, easing = FastOutSlowInEasing))
                 dragPx.snapTo(0f)
             }
             settled = null
@@ -1024,11 +1024,11 @@ fun <T : Any> AppModalSheetHost(
             settled = target
             withContext(FixedMotionScale) {
                 dragPx.snapTo(0f)
-                anim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 430f))
+                anim.animateTo(1f, tween(220, easing = EmphasizedDecelerate))
             }
         } else if (settled != null) {
             withContext(FixedMotionScale) {
-                anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                anim.animateTo(0f, tween(175, easing = FastOutSlowInEasing))
                 dragPx.snapTo(0f)
             }
             settled = null

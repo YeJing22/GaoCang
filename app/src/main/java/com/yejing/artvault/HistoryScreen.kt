@@ -75,7 +75,7 @@ fun HistoryScreen(
         list = withContext(Dispatchers.IO) { OperationJournal.history(root) }
     }
 
-    BackHandler { onClose() }
+    BackHandler { if (!busy) onClose() }
 
     val loaded = list
     val latestDone = loaded?.firstOrNull { it.done }
@@ -87,12 +87,16 @@ fun HistoryScreen(
         if (busy || !canUndo) return
         busy = true
         scope.launch {
-            val r = withContext(Dispatchers.IO) { OperationJournal.undoLatest(root) }
-            busy = false
-            toast(ctx, if (r == null) "没有可撤销的操作" else "已撤销：${r.label}")
-            if (r != null) {
-                refresh++
-                onUndo()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val r = withContext(Dispatchers.IO) { OperationJournal.undoLatest(root) }
+                withContext(Dispatchers.Main.immediate) {
+                    busy = false
+                    toast(ctx, if (r == null) "没有可撤销的操作" else "已撤销：${r.label}")
+                    if (r != null) {
+                        refresh++
+                        onUndo()
+                    }
+                }
             }
         }
     }
@@ -101,12 +105,16 @@ fun HistoryScreen(
         if (busy || !canRedo) return
         busy = true
         scope.launch {
-            val r = withContext(Dispatchers.IO) { OperationJournal.redoLatest(root) }
-            busy = false
-            toast(ctx, if (r == null) "没有可重做的操作" else "已重做：${r.label}")
-            if (r != null) {
-                refresh++
-                onChanged()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val r = withContext(Dispatchers.IO) { OperationJournal.redoLatest(root) }
+                withContext(Dispatchers.Main.immediate) {
+                    busy = false
+                    toast(ctx, if (r == null) "没有可重做的操作" else "已重做：${r.label}")
+                    if (r != null) {
+                        refresh++
+                        onChanged()
+                    }
+                }
             }
         }
     }
@@ -121,7 +129,7 @@ fun HistoryScreen(
                 .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
+            RoundIconButton(GI.Back, onClick = { if (!busy) onClose() }, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
             Text("操作历史", style = T.label, color = Muted)
         }

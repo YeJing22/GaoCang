@@ -158,7 +158,7 @@ fun CaptureScreen(
         busy = true
         err = null
         scope.launch {
-            val r = withContext(Dispatchers.IO) {
+            val r = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 if (!deleteHits.isNullOrEmpty()) {
                     removeDuplicateMatches(r0, deleteHits, tax)
                 }
@@ -248,6 +248,10 @@ fun CaptureScreen(
         }
     }
 
+    if (busy) {
+        androidx.activity.compose.BackHandler { }
+    }
+
     Box(Modifier.fillMaxSize().background(Ink)) {
         Column(Modifier.fillMaxSize().imePadding()) {
             // ── 顶栏 ──
@@ -258,7 +262,7 @@ fun CaptureScreen(
                     .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundIconButton(GI.Close, onClick = onBack, background = Color.Transparent)
+                RoundIconButton(GI.Close, onClick = { if (!busy) onBack() }, background = Color.Transparent)
                 Spacer(Modifier.width(Space.xxs))
                 Column(Modifier.weight(1f)) {
                     Text("建档 · $n 张", style = T.titleSm, color = Paper)

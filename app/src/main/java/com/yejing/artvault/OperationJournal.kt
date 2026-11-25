@@ -91,28 +91,30 @@ object OperationJournal {
      * 抛异常时用已记录的 before 回滚，然后把异常抛给调用方去提示用户。
      */
     suspend fun <T> run(root: File, kind: String, label: String, block: suspend () -> T): T =
-        mutex.withLock {
-            val id = newId()
-            val changes = mutableListOf<FileChange>()
-            recording = changes
-            recordingRoot = root
-            opId = id
-            opKind = kind
-            opLabel = label
-            opAt = System.currentTimeMillis()
-            try {
-                val result = block()
-                stopRecording()
-                withContext(Dispatchers.IO) { commitJournal(root, id, kind, label, changes) }
-                result
-            } catch (t: Throwable) {
-                stopRecording()
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    // 回滚用内存里的快照（比读 journal 更准：journal 可能少最后一条）
-                    applyAll(root, changes, useBefore = true)
-                    journalFile(root, id).delete()
+        withContext(kotlinx.coroutines.NonCancellable) {
+            mutex.withLock {
+                val id = newId()
+                val changes = mutableListOf<FileChange>()
+                recording = changes
+                recordingRoot = root
+                opId = id
+                opKind = kind
+                opLabel = label
+                opAt = System.currentTimeMillis()
+                try {
+                    val result = block()
+                    stopRecording()
+                    withContext(Dispatchers.IO) { commitJournal(root, id, kind, label, changes) }
+                    result
+                } catch (t: Throwable) {
+                    stopRecording()
+                    withContext(Dispatchers.IO) {
+                        // 回滚用内存里的快照（比读 journal 更准：journal 可能少最后一条）
+                        applyAll(root, changes, useBefore = true)
+                        journalFile(root, id).delete()
+                    }
+                    throw t
                 }
-                throw t
             }
         }
 
@@ -231,25 +233,29 @@ object OperationJournal {
      * 只允许撤最新的一条（标准栈语义）：允许跳着撤会让「重做」失去意义，
      * 也容易把两次操作的中间态当成可回退的状态。
      */
-    suspend fun undoLatest(root: File): OpRecord? = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val target = history(root).firstOrNull { it.done } ?: return@withContext null
-            applyAll(root, target.changes, useBefore = true)
-            save(root, target.copy(done = false))
-            target
+    suspend fun undoLatest(root: File): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val target = history(root).firstOrNull { it.done } ?: return@withContext null
+                applyAll(root, target.changes, useBefore = true)
+                save(root, target.copy(done = false))
+                target
+            }
         }
     }
 
     /** 重做最近一次被撤销的操作 */
-    suspend fun redoLatest(root: File): OpRecord? = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val all = history(root)
-            val latestDone = all.firstOrNull { it.done }
-            val target = all.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
-                ?: return@withContext null
-            applyAll(root, target.changes, useBefore = false)
-            save(root, target.copy(done = true))
-            target
+    suspend fun redoLatest(root: File): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val all = history(root)
+                val latestDone = all.firstOrNull { it.done }
+                val target = all.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
+                    ?: return@withContext null
+                applyAll(root, target.changes, useBefore = false)
+                save(root, target.copy(done = true))
+                target
+            }
         }
     }
 
@@ -263,15 +269,17 @@ object OperationJournal {
      * 返回 null = **没撤**：它已经不 done（撤过了），或者它不是最新那条（被更新的操作压过去了）。
      * 两种情况对调用方是同一件事：这条不能再撤。
      */
-    suspend fun undoIfLatest(root: File, id: String): OpRecord? = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            if (id.isBlank()) return@withContext null
-            val latestDone = history(root).firstOrNull { it.done } ?: return@withContext null
-            // 注意不能写成 firstOrNull { it.done && it.id == id }：那会跳过更新的一条去撤旧的
-            if (latestDone.id != id) return@withContext null
-            applyAll(root, latestDone.changes, useBefore = true)
-            save(root, latestDone.copy(done = false))
-            latestDone
+    suspend fun undoIfLatest(root: File, id: String): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (id.isBlank()) return@withContext null
+                val latestDone = history(root).firstOrNull { it.done } ?: return@withContext null
+                // 注意不能写成 firstOrNull { it.done && it.id == id }：那会跳过更新的一条去撤旧的
+                if (latestDone.id != id) return@withContext null
+                applyAll(root, latestDone.changes, useBefore = true)
+                save(root, latestDone.copy(done = false))
+                latestDone
+            }
         }
     }
 
