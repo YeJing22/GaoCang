@@ -38,9 +38,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -168,6 +170,7 @@ fun RoleRelationEditDialog(
     initialTargetId: String? = null,
     editing: RoleRelation? = null,
     rolePool: List<Role> = tax.roles,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (fromId: String, toId: String, label: String, directed: Boolean, note: String, lineStyle: String) -> Unit,
 ) {
@@ -211,7 +214,10 @@ fun RoleRelationEditDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (editing == null && fixedFromId == null) {
                     Text("角色 A（发起方）", style = T.micro, color = Muted)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -255,8 +261,8 @@ fun RoleRelationEditDialog(
                         }
                     }
                 } else {
-                    val aName = tax.roleName(editing.fromId) ?: "未知角色"
-                    val bName = tax.roleName(editing.toId) ?: "未知角色"
+                    val aName = tax.roleName(if (directed && reversed) editing.toId else editing.fromId) ?: "未知角色"
+                    val bName = tax.roleName(if (directed && reversed) editing.fromId else editing.toId) ?: "未知角色"
                     Text(
                         "$aName ${if (directed) "→" else "↔"} $bName",
                         style = T.bodySm,
@@ -318,15 +324,16 @@ fun RoleRelationEditDialog(
                         reversed = false
                     }
                     ChipPill("单向箭头", selected = directed) { directed = true }
-                    if (directed && editing == null && fromId.isNotBlank() && toId.isNotBlank()) {
+                    if (directed && fromId.isNotBlank() && toId.isNotBlank()) {
                         ChipPill("互换方向", selected = reversed) { reversed = !reversed }
                     }
                 }
-                if (directed && editing == null && fromId.isNotBlank() && toId.isNotBlank()) {
+                if (directed && fromId.isNotBlank() && toId.isNotBlank()) {
                     val fName = tax.roleName(if (reversed) toId else fromId) ?: "A"
                     val tName = tax.roleName(if (reversed) fromId else toId) ?: "B"
                     Text(
-                        "方向：$fName → $tName（可再添加一条反向单向关系）",
+                        if (editing == null) "方向：$fName → $tName（可再添加一条反向单向关系）"
+                        else "方向：$fName → $tName",
                         style = T.micro,
                         color = Amber,
                     )
@@ -367,8 +374,8 @@ fun RoleRelationEditDialog(
             TextButton(
                 enabled = canSave,
                 onClick = {
-                    val actualFrom = if (directed && reversed && editing == null) toId else fromId
-                    val actualTo = if (directed && reversed && editing == null) fromId else toId
+                    val actualFrom = if (directed && reversed) toId else fromId
+                    val actualTo = if (directed && reversed) fromId else toId
                     onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim(), lineStyle)
                 },
             ) {
@@ -376,8 +383,15 @@ fun RoleRelationEditDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", style = T.body, color = Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (editing != null && onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("删除", style = T.body, color = Warn)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("取消", style = T.body, color = Muted)
+                }
             }
         },
     )
@@ -1443,10 +1457,19 @@ fun RoleGraphScreen(
         RoleRelationEditDialog(
             tax = tax,
             editing = rel,
-            onDismiss = { editingRel = null },
-            onConfirm = { _, _, lbl, dir, nt, style ->
+            onDelete = {
                 editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt, style)) {
+                if (tax.deleteRelation(rel.id)) {
+                    toast(ctx, "已删除关系")
+                    onChanged()
+                } else {
+                    toast(ctx, "删除失败")
+                }
+            },
+            onDismiss = { editingRel = null },
+            onConfirm = { fId, tId, lbl, dir, nt, style ->
+                editingRel = null
+                if (tax.updateRelation(rel.id, lbl, dir, nt, style, fId, tId)) {
                     toast(ctx, "已更新关系")
                     onChanged()
                 } else {

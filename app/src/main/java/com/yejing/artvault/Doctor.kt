@@ -213,6 +213,10 @@ suspend fun inspectVault(
     }
 
     val artIds = arts.mapTo(HashSet()) { it.id }
+    val trashedArtIds = File(artworkDir, ".trash")
+        .listFiles { f -> f.isFile && f.extension == "json" }
+        ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
+        ?: emptySet()
 
     arts.forEach { a ->
         // 定位用「标题 + 日期 + id 前 8 位」：只给 id 时人根本对不上是哪一件
@@ -237,10 +241,14 @@ suspend fun inspectVault(
             }
             if (a.priceTotal != null) add("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
         }
-        // 关联目标缺失（不能以「引用悬空」结尾，避免误触发自动清空 —— 目标可能在回收站里）
+        // 关联目标缺失：回收站里的仅提示不自动清；彻底删除的标为「关联引用悬空」支持一键清理
         a.links.forEach { l ->
             if (l.targetId !in artIds) {
-                add("关联目标缺失", "稿件 $label → target_id=${l.targetId} 不存在")
+                if (l.targetId in trashedArtIds) {
+                    add("关联目标在回收站", "稿件 $label → target_id=${l.targetId}（恢复后自动生效）")
+                } else {
+                    add("关联引用悬空", "稿件 $label → target_id=${l.targetId} 已永久不存在")
+                }
             }
         }
 
@@ -327,6 +335,12 @@ suspend fun purgeDanglingRefs(
     val artistIds = artists.all.mapTo(HashSet()) { it.id }
     val tagIds = tags.all.mapTo(HashSet()) { it.id }
     val folderIds = folders.all.mapTo(HashSet()) { it.id }
+    val validArtIds = arts.mapTo(HashSet()) { it.id }
+    val trashedArtIds = File(root, "meta/artworks/.trash")
+        .listFiles { f -> f.isFile && f.extension == "json" }
+        ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
+        ?: emptySet()
+    val keepLinkTargets = validArtIds + trashedArtIds
     val dir = File(root, "meta/artworks")
     var n = 0
 
@@ -353,6 +367,21 @@ suspend fun purgeDanglingRefs(
                 val next = (0 until arr.length()).mapNotNull { arr.optString(it) }.filter { it in valid }
                 if (next.size != arr.length()) {
                     o.put(key, JSONArray().also { out -> next.forEach { out.put(it) } })
+                    changed = true
+                }
+            }
+
+            // 清理彻底删除（既不在活库也不在回收站）的悬空关联目标
+            o.optJSONArray("links")?.let { arr ->
+                val kept = ArrayList<JSONObject>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val tid = item.strOrNull("target_id") ?: continue
+                    if (tid in keepLinkTargets) kept += item
+                }
+                if (kept.size != arr.length()) {
+                    if (kept.isEmpty()) o.remove("links")
+                    else o.put("links", JSONArray().also { out -> kept.forEach { out.put(it) } })
                     changed = true
                 }
             }

@@ -582,6 +582,19 @@ object ArtworkCommands {
             if (!hasPrimary) merged.first().put("is_primary", true)
 
             target.put("versions", JSONArray().also { a -> merged.forEach { a.put(it) } })
+            // 合并所有被并入槽自身的出链到主槽（去重且剔除指向本批合并槽的自链），防止合并后丢失服设等关联
+            val mergedIdSet = ids.toSet()
+            val mergedLinksMap = LinkedHashMap<String, ArtLink>()
+            (listOf(primary) + ids.filter { it != primary }).forEach { id ->
+                readLinksFromJson(objs.getValue(id)).forEach { l ->
+                    if (l.targetId !in mergedIdSet && l.targetId !in mergedLinksMap) {
+                        mergedLinksMap[l.targetId] = l
+                    }
+                }
+            }
+            if (mergedLinksMap.isNotEmpty()) {
+                writeLinksToJson(target, primary, mergedLinksMap.values.toList())
+            }
             // 价格取合计，不再清空：统计是逐槽累加的，清空等于让花过的钱凭空消失。
             // 如果这次合并其实是「同一笔付款被误拆成两个槽」，合计会翻倍——在详情里改一下即可，
             // 这比清空后可恢复（清空的信息是找不回来的）。
@@ -827,7 +840,9 @@ object ArtworkCommands {
     ): Boolean = withContext(Dispatchers.IO) {
         val o = read(root, artId) ?: return@withContext false
         runCatching {
-            val next = readLinksFromJson(o).filterNot { it.targetId == targetId }
+            val cur = readLinksFromJson(o)
+            val next = cur.filterNot { it.targetId == targetId }
+            if (next.size == cur.size) return@withContext false
             writeLinksToJson(o, artId, next)
             commit(root, artId, o, tax)
         }.getOrDefault(false)

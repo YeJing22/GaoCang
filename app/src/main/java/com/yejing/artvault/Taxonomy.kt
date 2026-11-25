@@ -294,6 +294,15 @@ class Taxonomy(private val file: File?) {
         val lbl = label.trim()
         if (fromId.isBlank() || toId.isBlank() || fromId == toId || lbl.isEmpty()) return null
         val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
+        // 防呆：拦截完全相同的重复边（有向看同方向同标签，无向看同角色对同标签）
+        val dup = relations.firstOrNull { r ->
+            r.directed == directed && r.label == lbl && if (directed) {
+                r.fromId == fromId && r.toId == toId
+            } else {
+                (r.fromId == fromId && r.toId == toId) || (r.fromId == toId && r.toId == fromId)
+            }
+        }
+        if (dup != null) return dup
         val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim(), style)
         val before = relations
         relations = relations + rel
@@ -310,14 +319,26 @@ class Taxonomy(private val file: File?) {
         directed: Boolean,
         note: String,
         lineStyle: String = "solid",
+        fromId: String? = null,
+        toId: String? = null,
     ): Boolean {
         val lbl = label.trim()
         if (lbl.isEmpty()) return false
         val before = relations
         if (before.none { it.id == id }) return false
         val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
+        val canSwap = !fromId.isNullOrBlank() && !toId.isNullOrBlank() && fromId != toId
         relations = before.map {
-            if (it.id == id) it.copy(label = lbl, directed = directed, note = note.trim(), lineStyle = style) else it
+            if (it.id == id) {
+                it.copy(
+                    fromId = if (canSwap) fromId!! else it.fromId,
+                    toId = if (canSwap) toId!! else it.toId,
+                    label = lbl,
+                    directed = directed,
+                    note = note.trim(),
+                    lineStyle = style,
+                )
+            } else it
         }
         if (!persist()) {
             relations = before

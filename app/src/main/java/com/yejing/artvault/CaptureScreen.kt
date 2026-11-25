@@ -168,13 +168,17 @@ fun CaptureScreen(
                 else importMedia(ctx, r0, items, form, artists, tags, known, tax)
                 val reversePending = pendingLinks.filter { it.second }.map { it.first }
                 if (res.createdIds.isNotEmpty() && reversePending.isNotEmpty()) {
-                    reversePending.forEach { l ->
-                        ArtworkCommands.addLinks(
-                            r0,
-                            l.targetId,
-                            res.createdIds.map { ArtLink(it, l.label) },
-                            tax,
-                        )
+                    runCatching {
+                        OperationJournal.run(r0, "link", "建档反向关联") {
+                            reversePending.forEach { l ->
+                                ArtworkCommands.addLinks(
+                                    r0,
+                                    l.targetId,
+                                    res.createdIds.map { ArtLink(it, l.label) },
+                                    tax,
+                                )
+                            }
+                        }
                     }
                 }
                 res

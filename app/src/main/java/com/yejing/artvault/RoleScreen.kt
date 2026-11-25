@@ -828,10 +828,19 @@ fun RoleScreen(
         RoleRelationEditDialog(
             tax = tax,
             editing = rel,
-            onDismiss = { editingRel = null },
-            onConfirm = { _, _, lbl, dir, nt, style ->
+            onDelete = {
                 editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt, style)) {
+                if (tax.deleteRelation(rel.id)) {
+                    toast(ctx, "已删除关系")
+                    onChanged()
+                } else {
+                    toast(ctx, "删除失败")
+                }
+            },
+            onDismiss = { editingRel = null },
+            onConfirm = { fId, tId, lbl, dir, nt, style ->
+                editingRel = null
+                if (tax.updateRelation(rel.id, lbl, dir, nt, style, fId, tId)) {
                     toast(ctx, "已更新关系")
                     onChanged()
                 } else {
