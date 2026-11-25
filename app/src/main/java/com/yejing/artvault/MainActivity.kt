@@ -852,6 +852,7 @@ private fun Root() {
             origToId: String,
             newLabel: String,
             swapDirection: Boolean,
+            reverseLabel: String?,
             sc: Screen,
         ) {
             val r = sc.root
@@ -862,20 +863,29 @@ private fun Root() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        val opTitle = if (swapDirection) "修改关联方向与标签" else "修改关系标签"
+                        val opTitle = when {
+                            reverseLabel != null -> "修改双向关联标签"
+                            swapDirection -> "修改关联方向与标签"
+                            else -> "修改关系标签"
+                        }
+                        val finalFrom = if (swapDirection) origToId else origFromId
+                        val finalTo = if (swapDirection) origFromId else origToId
                         OperationJournal.run(r, "link", opTitle) {
-                            if (swapDirection) {
-                                val removed = ArtworkCommands.removeLink(r, origFromId, origToId, sc.tax)
-                                val added = ArtworkCommands.addLinks(r, origToId, listOf(ArtLink(origFromId, newLabel)), sc.tax)
-                                removed || added
+                            if (reverseLabel != null) {
+                                val a = ArtworkCommands.addLinks(r, finalFrom, listOf(ArtLink(finalTo, newLabel)), sc.tax)
+                                val b = ArtworkCommands.addLinks(r, finalTo, listOf(ArtLink(finalFrom, reverseLabel)), sc.tax)
+                                a || b
                             } else {
-                                ArtworkCommands.addLinks(r, origFromId, listOf(ArtLink(origToId, newLabel)), sc.tax)
+                                val removedRev = ArtworkCommands.removeLink(r, finalTo, finalFrom, sc.tax)
+                                val added = ArtworkCommands.addLinks(r, finalFrom, listOf(ArtLink(finalTo, newLabel)), sc.tax)
+                                removedRev || added
                             }
                         }
                     }.getOrElse { false }
                 }
                 if (ok) {
                     val msg = when {
+                        reverseLabel != null -> "已更新双向关系标签"
                         swapDirection && newLabel.isBlank() -> "已互换方向并清除标签"
                         swapDirection -> "已互换方向并改为「$newLabel」"
                         newLabel.isBlank() -> "已清除关系标签"
@@ -1205,7 +1215,7 @@ private fun Root() {
                 linksViewOnTop = true
             },
             onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-            onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+            onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
             onOpenRole = ::openRoleFromDetail,
             onOpenArtist = ::openArtistFromDetail,
             onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1621,6 +1631,8 @@ private fun Root() {
                     artists = s.artists,
                     tags = s.tags,
                     folders = s.folders,
+                    names = names!!,
+                    prefs = prefs,
                     draft = senseCaptureDraft,
                     kind = if (isNewDerived) ArtKind.NonArt else ArtKind.Artwork,
                     sourceArt = derivedSource,
@@ -1727,7 +1739,7 @@ private fun Root() {
                         },
                         onAddLinks = { id -> linkPickerSources = listOf(id) },
                         onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
-                        onEditLink = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                        onEditLink = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                         onExport = { list -> exportBatch(list, s) },
                     )
                 }
@@ -1771,7 +1783,7 @@ private fun Root() {
                             linksViewOnTop = true
                         },
                         onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                        onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                        onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                         onOpenRole = ::openRoleFromDetail,
                         onOpenArtist = ::openArtistFromDetail,
                         onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1805,7 +1817,7 @@ private fun Root() {
                         },
                         onAddLinks = { id -> linkPickerSources = listOf(id) },
                         onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
-                        onEditLink = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                        onEditLink = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                         onExport = { list -> exportBatch(list, s) },
                     )
                 }
@@ -1876,7 +1888,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1944,7 +1956,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1992,7 +2004,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap, rev -> updateLinkLabel(origFrom, origTo, lbl, swap, rev, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -2249,7 +2261,7 @@ private fun Root() {
                     lib = sc.lib,
                     allArts = sc.arts,
                     onDismiss = { linkTwoTargets = null },
-                    onConfirm = { fromId, toId, lbl ->
+                    onConfirm = { fromId, toId, lbl, revLbl ->
                         linkTwoTargets = null
                         val r = sc.root
                         if (r == null) {
@@ -2259,13 +2271,24 @@ private fun Root() {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    OperationJournal.run(r, "link", "互相关联") {
-                                        ArtworkCommands.addLinks(r, fromId, listOf(ArtLink(toId, lbl)), sc.tax)
+                                    OperationJournal.run(r, "link", if (revLbl != null) "建立双向关联" else "互相关联") {
+                                        val ok1 = ArtworkCommands.addLinks(r, fromId, listOf(ArtLink(toId, lbl)), sc.tax)
+                                        val ok2 = if (revLbl != null) {
+                                            ArtworkCommands.addLinks(r, toId, listOf(ArtLink(fromId, revLbl)), sc.tax)
+                                        } else true
+                                        ok1 && ok2
                                     }
                                 }.getOrElse { false }
                             }
                             if (ok) {
-                                toast(ctx, if (lbl.isBlank()) "已建立关联" else "已建立「$lbl」关联")
+                                toast(
+                                    ctx,
+                                    when {
+                                        revLbl != null -> "已建立双向关联"
+                                        lbl.isBlank() -> "已建立关联"
+                                        else -> "已建立「$lbl」关联"
+                                    },
+                                )
                                 tick++
                             } else {
                                 toast(ctx, "关联失败")

@@ -104,7 +104,7 @@ fun FolderScreen(
     onPickSource: (String) -> Unit = {},
     onOpenLinksView: (String) -> Unit = {},
     onRemoveLink: (String, String) -> Unit = { _, _ -> },
-    onEditLinkLabel: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onEditLinkLabel: (String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},

@@ -86,7 +86,7 @@ internal fun InfoTab(
     onPickSource: (String) -> Unit = {},
     onOpenLinksView: (String) -> Unit = {},
     onRemoveLink: (String, String) -> Unit = { _, _ -> },
-    onEditLinkLabel: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onEditLinkLabel: (String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -870,18 +870,20 @@ internal fun InfoTab(
     editingLink?.let { link ->
         val origFrom = if (link.outgoing) art else link.art
         val origTo = if (link.outgoing) link.art else art
+        val existingRev = origTo.links.firstOrNull { it.targetId == origFrom.id }
         LinkTwoArtsDialog(
             artA = origFrom,
             artB = origTo,
             lib = lib,
             allArts = allArts,
             initialLabel = link.label,
+            initialReverseLabel = existingRev?.label,
             title = "修改关系",
             confirmText = "保存",
             onDismiss = { editingLink = null },
-            onConfirm = { newFromId, _, newLabel ->
+            onConfirm = { newFromId, _, newLabel, revLabel ->
                 editingLink = null
-                onEditLinkLabel(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id)
+                onEditLinkLabel(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id, revLabel)
             },
         )
     }

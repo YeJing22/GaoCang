@@ -78,6 +78,8 @@ fun CaptureScreen(
     artists: ArtistBook,
     tags: TagBook,
     folders: FolderBook,
+    names: VaultNames,
+    prefs: Prefs,
     /**
      * 屏幕取字的结果（来自无障碍服务）。非空时预填标题 / 画师 / 价格 / 日期 / 平台。
      *
@@ -126,6 +128,8 @@ fun CaptureScreen(
     var artist by remember { mutableStateOf(if (kind == ArtKind.Artwork) draft?.artist.orEmpty() else "") }
     var selfMade by remember { mutableStateOf(false) }
     var showArtistPicker by remember { mutableStateOf(false) }
+    var showLinkPicker by remember { mutableStateOf(false) }
+    var pendingLinks by remember { mutableStateOf<List<Pair<ArtLink, Boolean>>>(emptyList()) }
     var platform by remember { mutableStateOf(if (kind == ArtKind.Artwork) draft?.platform.orEmpty() else "") }
     var price by remember { mutableStateOf(if (kind == ArtKind.Artwork) (draft?.price?.toString() ?: "") else "") }
     val guessedDate = remember(items) { guessDate(items) }
@@ -160,8 +164,20 @@ fun CaptureScreen(
                 }
                 val known = if (ignoreKnown) emptySet()
                 else arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
-                if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
+                val res = if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
                 else importMedia(ctx, r0, items, form, artists, tags, known, tax)
+                val reversePending = pendingLinks.filter { it.second }.map { it.first }
+                if (res.createdIds.isNotEmpty() && reversePending.isNotEmpty()) {
+                    reversePending.forEach { l ->
+                        ArtworkCommands.addLinks(
+                            r0,
+                            l.targetId,
+                            res.createdIds.map { ArtLink(it, l.label) },
+                            tax,
+                        )
+                    }
+                }
+                res
             }
             busy = false
             if (r.done > 0) {
@@ -210,7 +226,10 @@ fun CaptureScreen(
             dateGuessed = !dateTouched,
             tags = tagList(tagStr).distinct(),
             kind = curKind,
-            links = sourceArt?.let { listOf(ArtLink(it.id, linkLabel)) } ?: emptyList(),
+            links = buildList {
+                sourceArt?.let { add(ArtLink(it.id, linkLabel)) }
+                pendingLinks.filter { !it.second }.forEach { (l, _) -> add(l) }
+            }.associateBy { it.targetId }.values.toList(),
         )
         scope.launch {
             val hits = withContext(Dispatchers.IO) {
@@ -488,6 +507,42 @@ fun CaptureScreen(
                     maxLength = 500,
                 )
 
+                Spacer(Modifier.height(Space.l))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy) { showLinkPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("关联设定图 / 条目", style = T.bodySm, color = Paper)
+                        Text(
+                            if (pendingLinks.isEmpty()) "顺手关联设定图、公式立绘或制品（保存时自动写入）"
+                            else "已待关联 ${pendingLinks.size} 项，点击继续添加",
+                            style = T.micro,
+                            color = if (pendingLinks.isEmpty()) Muted else Accent,
+                        )
+                    }
+                    if (pendingLinks.isNotEmpty()) {
+                        Text(
+                            "清空",
+                            style = T.micro,
+                            color = Muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(CHigh)
+                                .clickable { pendingLinks = emptyList() }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("＋关联 ›", style = T.label, color = Accent)
+                }
+
                 err?.let {
                     Spacer(Modifier.height(Space.m))
                     Text(
@@ -615,6 +670,37 @@ fun CaptureScreen(
                 runImport(form, oneSlot, ignoreKnown = true, deleteHits = hits)
             },
             onCancel = { dupConflicts = null },
+        )
+    }
+
+    if (showLinkPicker) {
+        val draftArt = Art(
+            id = "__capture_draft__",
+            title = title.ifBlank { "新建条目" },
+            kind = curKind,
+            roleIds = roleIds,
+            receivedAt = date.trim().ifBlank { Dates.now() },
+            priceTotal = null,
+            platform = "",
+            versions = emptyList(),
+        )
+        ArtLinkPicker(
+            sourceArts = listOf(draftArt),
+            allArts = arts,
+            lib = lib,
+            tax = tax,
+            names = names,
+            tags = tags,
+            folders = folders,
+            prefs = prefs,
+            onClose = { showLinkPicker = false },
+            onConfirm = { links, reverse ->
+                showLinkPicker = false
+                val merged = LinkedHashMap<Pair<String, Boolean>, ArtLink>()
+                pendingLinks.forEach { (l, rev) -> merged[l.targetId to rev] = l }
+                links.forEach { l -> merged[l.targetId to reverse] = l }
+                pendingLinks = merged.entries.map { (k, v) -> v to k.second }
+            },
         )
     }
 }

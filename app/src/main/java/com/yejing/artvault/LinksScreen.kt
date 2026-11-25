@@ -34,9 +34,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -255,20 +257,14 @@ fun ArtLinkPicker(
         ) {
             RoundIconButton(GI.Close, onClick = onClose, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (sourceArts.size > 1) "批量关联 · ${sourceArts.size} 件" else "关联条目",
-                    style = T.titleSm,
-                    color = Paper,
-                )
-                Text(
-                    "稿件与非稿件任意互通，可一次勾选多张",
-                    style = T.micro,
-                    color = Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                if (sourceArts.size > 1) "批量关联 · ${sourceArts.size} 件" else "关联条目",
+                style = T.titleSm,
+                color = Paper,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
@@ -734,7 +730,7 @@ fun LinksScreen(
     onOpenArt: (String) -> Unit,
     onAddLinks: (String) -> Unit,
     onRemoveOutgoing: (anchorId: String, targetId: String) -> Unit,
-    onEditLink: (origFromId: String, origToId: String, newLabel: String, swapDirection: Boolean) -> Unit = { _, _, _, _ -> },
+    onEditLink: (origFromId: String, origToId: String, newLabel: String, swapDirection: Boolean, reverseLabel: String?) -> Unit = { _, _, _, _, _ -> },
     onExport: (List<Art>) -> Unit = {},
 ) {
     BackHandler { onClose() }
@@ -1083,18 +1079,20 @@ fun LinksScreen(
     editingLabelTarget?.let { link ->
         val origFrom = if (link.outgoing) anchorArt else link.art
         val origTo = if (link.outgoing) link.art else anchorArt
+        val existingRev = origTo.links.firstOrNull { it.targetId == origFrom.id }
         LinkTwoArtsDialog(
             artA = origFrom,
             artB = origTo,
             lib = lib,
             allArts = allArts,
             initialLabel = link.label,
+            initialReverseLabel = existingRev?.label,
             title = "修改关系",
             confirmText = "保存",
             onDismiss = { editingLabelTarget = null },
-            onConfirm = { newFromId, _, newLabel ->
+            onConfirm = { newFromId, _, newLabel, revLabel ->
                 editingLabelTarget = null
-                onEditLink(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id)
+                onEditLink(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id, revLabel)
             },
         )
     }
@@ -1148,7 +1146,7 @@ fun ConfirmUnlinkDialog(
     )
 }
 
-/** 双缩略图 + 方向互换 + 关系标签弹窗（新建双稿互链 & 修改已有正/反向关联共用） */
+/** 双缩略图 + 方向说明 + 双向不同标签弹窗（新建双稿互链 & 修改已有正/反向关联共用） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LinkTwoArtsDialog(
@@ -1157,18 +1155,34 @@ fun LinkTwoArtsDialog(
     lib: Library,
     allArts: List<Art>,
     initialLabel: String = "",
+    /** 非 null 表示默认开启双向模式并回填反向（artB → artA）标签 */
+    initialReverseLabel: String? = null,
     title: String = "关联这两件条目",
     confirmText: String = "建立关联",
     onDismiss: () -> Unit,
-    onConfirm: (fromId: String, toId: String, label: String) -> Unit,
+    onConfirm: (fromId: String, toId: String, label: String, reverseLabel: String?) -> Unit,
 ) {
     val ctx = LocalContext.current
     var swapped by remember(artA.id, artB.id) { mutableStateOf(false) }
     val from = if (swapped) artB else artA
     val to = if (swapped) artA else artB
     var label by remember(artA.id, artB.id, initialLabel) { mutableStateOf(initialLabel) }
+    var bidirectional by remember(artA.id, artB.id, initialReverseLabel) {
+        mutableStateOf(initialReverseLabel != null)
+    }
+    var reverseLabel by remember(artA.id, artB.id, initialReverseLabel) {
+        mutableStateOf(initialReverseLabel.orEmpty())
+    }
     val builtins = remember(from.kind, to.kind) { defaultLinkLabels(from.kind, to.kind) }
     val customPool = remember(allArts, builtins) { customLinkLabelPool(allArts, builtins.toSet()) }
+    val revBuiltins = remember(to.kind, from.kind, label) {
+        val base = defaultLinkLabels(to.kind, from.kind)
+        if (label.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
+        else base
+    }
+    val revCustomPool = remember(allArts, revBuiltins) { customLinkLabelPool(allArts, revBuiltins.toSet()) }
+    val fromName = from.title.ifBlank { "未命名" }
+    val toName = to.title.ifBlank { "未命名" }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1176,7 +1190,10 @@ fun LinkTwoArtsDialog(
         shape = RoundedCornerShape(24.dp),
         title = { Text(title, style = T.titleSm, color = Paper) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1199,10 +1216,10 @@ fun LinkTwoArtsDialog(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(from.title.ifBlank { "未命名" }, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fromName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("→", style = T.titleSm, color = Accent)
+                        Text(if (bidirectional) "⇄" else "→", style = T.titleSm, color = Accent)
                         Text(
                             "互换",
                             style = T.micro,
@@ -1211,7 +1228,14 @@ fun LinkTwoArtsDialog(
                                 .clip(RoundedCornerShape(50))
                                 .background(CHigh)
                                 .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                .clickable { swapped = !swapped }
+                                .clickable {
+                                    swapped = !swapped
+                                    if (bidirectional) {
+                                        val tmp = label
+                                        label = reverseLabel
+                                        reverseLabel = tmp
+                                    }
+                                }
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
@@ -1232,11 +1256,51 @@ fun LinkTwoArtsDialog(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(to.title.ifBlank { "未命名" }, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(toName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
-                Text("关系标签（选填）", style = T.micro, color = Muted)
+                // 方向含义明文说明，消除「谁是谁的设定图」歧义
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink)
+                        .border(0.8.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    val fwdText = if (label.trim().isNotBlank()) {
+                        "→ 「$toName」是「$fromName」的「${label.trim()}」"
+                    } else {
+                        "→ 「$fromName」指向「$toName」（普通关联）"
+                    }
+                    Text(fwdText, style = T.micro, color = Accent)
+                    if (bidirectional) {
+                        val revText = if (reverseLabel.trim().isNotBlank()) {
+                            "← 「$fromName」是「$toName」的「${reverseLabel.trim()}」"
+                        } else {
+                            "← 「$toName」指向「$fromName」（普通关联）"
+                        }
+                        Text(revText, style = T.micro, color = Mint)
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (bidirectional) "正向标签（$fromName → $toName）" else "关系标签（选填）",
+                        style = T.micro,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1277,10 +1341,69 @@ fun LinkTwoArtsDialog(
                         }
                     }
                 }
+
+                if (bidirectional) {
+                    Text(
+                        "反向标签（$toName → $fromName）",
+                        style = T.micro,
+                        color = Mint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Ink)
+                            .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                    ) {
+                        if (reverseLabel.isEmpty()) Text("例如：正稿 / 衍生 / 对应立绘", style = T.micro, color = Muted)
+                        BasicTextField(
+                            value = reverseLabel,
+                            onValueChange = { reverseLabel = it.take(16) },
+                            singleLine = true,
+                            textStyle = T.bodySm.copy(color = Paper),
+                            cursorBrush = SolidColor(Mint),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val revChips = revBuiltins + revCustomPool
+                    if (revChips.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            revChips.forEach { tag ->
+                                val sel = reverseLabel.trim() == tag
+                                Text(
+                                    tag,
+                                    style = T.micro,
+                                    color = if (sel) OnAccent else OnMid,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (sel) Mint else CHigh)
+                                        .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
+                                        .clickable { reverseLabel = if (sel) "" else tag }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(from.id, to.id, label.trim()) }) {
+            TextButton(
+                onClick = {
+                    onConfirm(
+                        from.id,
+                        to.id,
+                        label.trim(),
+                        if (bidirectional) reverseLabel.trim() else null,
+                    )
+                },
+            ) {
                 Text(confirmText, style = T.body, color = Accent)
             }
         },

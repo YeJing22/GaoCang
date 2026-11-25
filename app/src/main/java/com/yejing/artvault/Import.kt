@@ -52,6 +52,8 @@ data class ImportResult(
      * 别的路径留 0 —— 别拿它当"张数"用。
      */
     val versions: Int = 0,
+    /** 本次实际新建的稿件 id 列表（供建档页写反向关联用） */
+    val createdIds: List<String> = emptyList(),
 )
 
 private fun extOf(mime: String, name: String): String {
@@ -319,6 +321,7 @@ suspend fun importMedia(
     val total = form.priceTotal
     val per = if (total != null) total / m else null
     var done = 0
+    val createdIds = ArrayList<String>(m)
 
     uniq.forEachIndexed { idx, s ->
         val price = when {
@@ -340,13 +343,14 @@ suspend fun importMedia(
             )
             // 唯一写盘点：归一（一主图 / 版本 id / 角色属于世界观）后再落盘
             if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
+            createdIds += id
             done++
         }.onFailure {
             failed++
             if (firstErr == null) firstErr = it.message ?: it::class.simpleName
         }
     }
-    return ImportResult(done, failed, firstErr, skipped)
+    return ImportResult(done, failed, firstErr, skipped, createdIds = createdIds)
 }
 
 /**
@@ -422,7 +426,7 @@ suspend fun importVersions(
     }.exceptionOrNull()
     if (fail != null) return ImportResult(0, failed, "写入失败：${fail.message}", skipped)
 
-    return ImportResult(done = 1, failed = failed, firstError = firstErr, skipped = skipped, versions = uniq.size)
+    return ImportResult(done = 1, failed = failed, firstError = firstErr, skipped = skipped, versions = uniq.size, createdIds = listOf(id))
 }
 
 /** 版本名：文件名含中文才用（`带背景.png` → `带背景`），否则交给默认的「透明底 / 带背景」 */
