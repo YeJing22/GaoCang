@@ -1246,7 +1246,7 @@ private fun Root() {
                         folders = s.folders,
                         prefs = prefs,
                         onClose = { linkPickerSources = null },
-                        onConfirm = { links, reverse ->
+                        onConfirm = { links, reverse, revLbl ->
                             val r = s.root
                             if (r == null) {
                                 toast(ctx, "演示库不能改")
@@ -1257,12 +1257,28 @@ private fun Root() {
                                 val done = withContext(Dispatchers.IO) {
                                     runCatching {
                                         val opTitle = when {
+                                            revLbl != null -> "双向关联 ${links.size} 项"
                                             reverse && srcIds.size == 1 -> "反向关联 ${links.size} 项"
                                             sources.size > 1 -> "批量关联 ${sources.size} 件"
                                             else -> "添加 ${links.size} 条关联"
                                         }
                                         OperationJournal.run(r, "link", opTitle) {
-                                            if (reverse && srcIds.size == 1) {
+                                            if (revLbl != null) {
+                                                var okCount = 0
+                                                srcIds.forEach { srcId ->
+                                                    val fwdLinks = links.map { l ->
+                                                        ArtLink(l.targetId, if (reverse) revLbl else l.label)
+                                                    }
+                                                    if (ArtworkCommands.addLinks(r, srcId, fwdLinks, s.tax)) okCount++
+                                                    links.forEach { l ->
+                                                        val backLbl = if (reverse) l.label else revLbl
+                                                        if (ArtworkCommands.addLinks(r, l.targetId, listOf(ArtLink(srcId, backLbl)), s.tax)) {
+                                                            okCount++
+                                                        }
+                                                    }
+                                                }
+                                                okCount
+                                            } else if (reverse && srcIds.size == 1) {
                                                 val anchorId = srcIds.first()
                                                 var okCount = 0
                                                 links.forEach { l ->
@@ -1281,6 +1297,7 @@ private fun Root() {
                                     toast(
                                         ctx,
                                         when {
+                                            revLbl != null -> "已双向关联 ${links.size} 项"
                                             reverse -> "已反向关联 $done 项到本稿"
                                             sources.size > 1 -> "已为 $done 件关联 ${links.size} 项"
                                             else -> "已关联 ${links.size} 项"

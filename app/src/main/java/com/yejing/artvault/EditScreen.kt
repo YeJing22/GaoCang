@@ -671,14 +671,31 @@ fun EditScreen(
             folders = folders,
             prefs = prefs,
             onClose = { showLinkPicker = false },
-            onConfirm = { links, reverse ->
+            onConfirm = { links, reverse, revLbl ->
                 showLinkPicker = false
                 scope.launch {
                     val done = withContext(Dispatchers.IO) {
                         runCatching {
-                            val opTitle = if (reverse) "反向关联 ${links.size} 项" else "添加 ${links.size} 条关联"
+                            val opTitle = when {
+                                revLbl != null -> "双向关联 ${links.size} 项"
+                                reverse -> "反向关联 ${links.size} 项"
+                                else -> "添加 ${links.size} 条关联"
+                            }
                             OperationJournal.run(root, "link", opTitle) {
-                                if (reverse) {
+                                if (revLbl != null) {
+                                    var okCount = 0
+                                    val fwdLinks = links.map { l ->
+                                        ArtLink(l.targetId, if (reverse) revLbl else l.label)
+                                    }
+                                    if (ArtworkCommands.addLinks(root, art.id, fwdLinks, tax)) okCount++
+                                    links.forEach { l ->
+                                        val backLbl = if (reverse) l.label else revLbl
+                                        if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, backLbl)), tax)) {
+                                            okCount++
+                                        }
+                                    }
+                                    okCount
+                                } else if (reverse) {
                                     var okCount = 0
                                     links.forEach { l ->
                                         if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, l.label)), tax)) {
@@ -693,7 +710,14 @@ fun EditScreen(
                         }.getOrDefault(0)
                     }
                     if (done > 0) {
-                        toast(ctx, if (reverse) "已反向关联 $done 项到本稿" else "已关联 ${links.size} 项")
+                        toast(
+                            ctx,
+                            when {
+                                revLbl != null -> "已双向关联 ${links.size} 项"
+                                reverse -> "已反向关联 $done 项到本稿"
+                                else -> "已关联 ${links.size} 项"
+                            },
+                        )
                         onLinksChanged()
                     } else {
                         toast(ctx, "关联失败")

@@ -127,6 +127,7 @@ fun TaxonomyScreen(
     var addFolder by remember { mutableStateOf(false) }
     var addNonArtFolder by remember { mutableStateOf(false) }
     var orderingFolders by remember { mutableStateOf(false) }
+    var orderingNonArtFolders by remember { mutableStateOf(false) }
     /** 画师段内部的子段：0 = 画师，1 = 标签 */
     var entityTab by remember { mutableIntStateOf(0) }
     /** 正在改名的画师（null = 没有弹窗） */
@@ -514,7 +515,21 @@ fun TaxonomyScreen(
                                         .height(1.dp)
                                         .background(OutlineSoft),
                                 )
-                                Spacer(Modifier.width(Space.s))
+                                if (nonArtFolders.size > 1 && folders.writable) {
+                                    Spacer(Modifier.width(Space.s))
+                                    Text(
+                                        "排序",
+                                        style = T.micro,
+                                        color = OnMid,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(CardBg)
+                                            .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                            .clickable { orderingNonArtFolders = true }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(Space.xs))
                                 Text(
                                     "＋自定义分类",
                                     style = T.micro,
@@ -754,6 +769,27 @@ fun TaxonomyScreen(
             onSave = { ordered ->
                 orderingFolders = false
                 folders.reorder(ordered)
+                onChanged()
+            },
+        )
+    }
+
+    if (orderingNonArtFolders) {
+        val items = remember(nonArtFolders, arts) {
+            nonArtFolders.map { f ->
+                val wc = arts.count { it.folderId == f.id }
+                OrderSheetItem(f.id, f.name, "$wc 件")
+            }
+        }
+        EntityOrderSheet(
+            title = "排序 · 非稿件分类",
+            subtitle = "长按拖动调整顺序",
+            items = items,
+            showAvatar = false,
+            onDismiss = { orderingNonArtFolders = false },
+            onSave = { ordered ->
+                orderingNonArtFolders = false
+                folders.reorderNonArt(ordered)
                 onChanged()
             },
         )

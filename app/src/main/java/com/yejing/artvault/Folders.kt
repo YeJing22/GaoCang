@@ -202,6 +202,23 @@ class FolderBook private constructor(
         return persist()
     }
 
+    /** 按给定 id 顺序重排非稿件二级分类；普通文件夹与未列出的项保持原相对顺序不丢失 */
+    @Synchronized
+    fun reorderNonArt(orderedIds: List<String>): Boolean {
+        val user = list.filter { !it.isNonArt }
+        val nonArt = list.filter { it.isNonArt }
+        val byId = nonArt.associateBy { it.id }
+        val seen = HashSet<String>()
+        val nextNonArt = ArrayList<FolderEntity>(nonArt.size)
+        orderedIds.forEach { id ->
+            val e = byId[id]
+            if (e != null && seen.add(id)) nextNonArt += e
+        }
+        nonArt.forEach { if (seen.add(it.id)) nextNonArt += it }
+        list = user + nextNonArt
+        return persist()
+    }
+
     private fun persist(): Boolean {
         val f = file ?: return false
         if (readOnly) return false

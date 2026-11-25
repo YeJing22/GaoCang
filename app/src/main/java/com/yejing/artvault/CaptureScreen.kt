@@ -694,11 +694,20 @@ fun CaptureScreen(
             folders = folders,
             prefs = prefs,
             onClose = { showLinkPicker = false },
-            onConfirm = { links, reverse ->
+            onConfirm = { links, reverse, revLbl ->
                 showLinkPicker = false
                 val merged = LinkedHashMap<Pair<String, Boolean>, ArtLink>()
                 pendingLinks.forEach { (l, rev) -> merged[l.targetId to rev] = l }
-                links.forEach { l -> merged[l.targetId to reverse] = l }
+                if (revLbl != null) {
+                    links.forEach { l ->
+                        val fwdLbl = if (reverse) revLbl else l.label
+                        val backLbl = if (reverse) l.label else revLbl
+                        merged[l.targetId to false] = ArtLink(l.targetId, fwdLbl)
+                        merged[l.targetId to true] = ArtLink(l.targetId, backLbl)
+                    }
+                } else {
+                    links.forEach { l -> merged[l.targetId to reverse] = l }
+                }
                 pendingLinks = merged.entries.map { (k, v) -> v to k.second }
             },
         )

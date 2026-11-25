@@ -7,7 +7,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import com.dragselectcompose.core.gridDragSelect
+import com.dragselectcompose.core.rememberDragSelectState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -127,7 +132,7 @@ fun ArtLinkPicker(
     folders: FolderBook,
     prefs: Prefs,
     onClose: () -> Unit,
-    onConfirm: (List<ArtLink>, Boolean) -> Unit,
+    onConfirm: (links: List<ArtLink>, reverse: Boolean, reverseLabel: String?) -> Unit,
 ) {
     BackHandler { onClose() }
     val ctx = LocalContext.current
@@ -139,6 +144,7 @@ fun ArtLinkPicker(
         if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
     }
     var reverseDirection by remember(sourceArts) { mutableStateOf(false) }
+    var bidirectional by remember(sourceArts) { mutableStateOf(false) }
     // 已有出链/反链（单条模式时标出「已关联」，随方向切换同步刷新）
     val existingTargetIds = remember(sourceArts, allArts, reverseDirection) {
         if (sourceArts.size == 1) {
@@ -155,8 +161,11 @@ fun ArtLinkPicker(
     var showFilterSheet by remember { mutableStateOf(false) }
     var headerCollapsed by remember { mutableStateOf(false) }
     var refOnly by remember { mutableStateOf(false) }
-    var pickedIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
+    val pickedArts = drag.selected
+    val pickedIds = remember(pickedArts) { pickedArts.mapTo(HashSet()) { it.id } }
     var labelInput by remember { mutableStateOf("") }
+    var reverseLabelInput by remember { mutableStateOf("") }
 
     val query = pickerFilter.query
     val kindTab = pickerFilter.kind
@@ -174,8 +183,6 @@ fun ArtLinkPicker(
         ).count { it }
     }
 
-    val allById = remember(allArts) { allArts.associateBy { it.id } }
-    val pickedArts = remember(pickedIds, allById) { pickedIds.mapNotNull { allById[it] } }
     val poolWithoutSelf = remember(allArts, sourceIds) { allArts.filter { it.id !in sourceIds } }
     // 全库已被当作「设定图 / 公式立绘」关联指向的母图集合，用于推荐置顶与「仅设定图」一键筛选
     val refSheetIds = remember(allArts) {
@@ -213,6 +220,14 @@ fun ArtLinkPicker(
     val customHistory = remember(allArts, builtinLabels) {
         customLinkLabelPool(allArts, builtinLabels.toSet())
     }
+    val revBuiltinLabels = remember(inferredTargetKind, primarySourceKind, labelInput) {
+        val base = defaultLinkLabels(inferredTargetKind, primarySourceKind)
+        if (labelInput.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
+        else base
+    }
+    val revCustomHistory = remember(allArts, revBuiltinLabels) {
+        customLinkLabelPool(allArts, revBuiltinLabels.toSet())
+    }
 
     // 候选列表：走统一的 Filter.apply（搜索 + 类型 + 筛选抽屉条件 + 排序），支持「仅设定图」快捷过滤
     val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, refOnly, refSheetIds) {
@@ -229,7 +244,7 @@ fun ArtLinkPicker(
             .take(16)
     }
 
-    val gridState = rememberLazyGridState()
+    val gridState = drag.gridState
     var initialLocated by remember { mutableStateOf(false) }
     // 首次进入自动定位到当前稿件所在的时间位置（而不是从稿库顶部慢慢翻）；后续改筛选/搜索才回顶
     LaunchedEffect(candidates, pickerFilter, refOnly) {
@@ -250,8 +265,11 @@ fun ArtLinkPicker(
         }
     }
 
-    fun togglePick(id: String) {
-        pickedIds = if (id in pickedIds) pickedIds - id else pickedIds + id
+    fun togglePick(art: Art) {
+        if (drag.isSelected(art)) drag.removeSelected(art) else drag.addSelected(art)
+    }
+    val allCandidatesPicked = remember(candidates, pickedIds) {
+        candidates.isNotEmpty() && candidates.all { it.id in pickedIds }
     }
 
     Column(
@@ -279,13 +297,37 @@ fun ArtLinkPicker(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (candidates.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (allCandidatesPicked) AccentC else CardBg)
+                        .border(0.8.dp, if (allCandidatesPicked) AccentC2 else Outline, RoundedCornerShape(50))
+                        .clickable {
+                            if (allCandidatesPicked) {
+                                val cIds = candidates.mapTo(HashSet()) { it.id }
+                                drag.updateSelected(pickedArts.filter { it.id !in cIds })
+                            } else {
+                                drag.updateSelected((pickedArts + candidates).distinctBy { it.id })
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        if (allCandidatesPicked) "取消全选" else "全选",
+                        style = T.micro,
+                        color = if (allCandidatesPicked) Accent else OnMid,
+                    )
+                }
+                Spacer(Modifier.width(5.dp))
+            }
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
                     .background(CardBg)
                     .border(0.8.dp, Outline, RoundedCornerShape(50))
                     .clickable { headerCollapsed = !headerCollapsed }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
             ) {
                 Text(
                     if (headerCollapsed) "展开 ▼" else "收起 ▲",
@@ -293,20 +335,21 @@ fun ArtLinkPicker(
                     color = OnMid,
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            val canConfirm = pickedIds.isNotEmpty()
+            Spacer(Modifier.width(5.dp))
+            val canConfirm = pickedArts.isNotEmpty()
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
                     .background(if (canConfirm) Accent else CHigh)
                     .clickable(enabled = canConfirm) {
                         val lbl = labelInput.trim()
-                        onConfirm(pickedIds.map { ArtLink(it, lbl) }, reverseDirection)
+                        val revLbl = if (bidirectional) reverseLabelInput.trim() else null
+                        onConfirm(pickedArts.map { ArtLink(it.id, lbl) }, reverseDirection, revLbl)
                     }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
-                    if (canConfirm) "确定 (${pickedIds.size})" else "确定",
+                    if (canConfirm) "确定 (${pickedArts.size})" else "确定",
                     style = T.label,
                     color = if (canConfirm) OnAccent else Muted,
                     fontWeight = FontWeight.Medium,
@@ -386,11 +429,21 @@ fun ArtLinkPicker(
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text("关系方向", style = T.micro, color = Muted)
                         ChipPill("所选是本稿的…", selected = !reverseDirection) { reverseDirection = false }
                         ChipPill("本稿是所选的…", selected = reverseDirection) { reverseDirection = true }
+                        Spacer(Modifier.weight(1f))
+                        ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
+                    }
+                    Spacer(Modifier.height(7.dp))
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("批量关联", style = T.micro, color = Muted, modifier = Modifier.weight(1f))
+                        ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
                     }
                     Spacer(Modifier.height(7.dp))
                 }
@@ -458,6 +511,76 @@ fun ArtLinkPicker(
                         }
                     }
                 }
+                if (bidirectional) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (reverseDirection) "对方视角" else "反向标签",
+                            style = T.micro,
+                            color = Mint,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Ink)
+                                .border(0.8.dp, Outline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        ) {
+                            if (reverseLabelInput.isEmpty()) {
+                                Text(
+                                    if (reverseDirection) "所选是本稿的…（如：正稿）" else "本稿是所选的…（如：正稿）",
+                                    style = T.micro,
+                                    color = Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = reverseLabelInput,
+                                onValueChange = { reverseLabelInput = it.take(16) },
+                                singleLine = true,
+                                textStyle = T.micro.copy(color = Paper),
+                                cursorBrush = SolidColor(Mint),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (reverseLabelInput.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "清除",
+                                style = T.micro,
+                                color = Muted,
+                                modifier = Modifier.clickable { reverseLabelInput = "" },
+                            )
+                        }
+                    }
+                    val revChips = revBuiltinLabels + revCustomHistory
+                    if (revChips.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            revChips.forEach { tag ->
+                                val sel = reverseLabelInput.trim() == tag
+                                Text(
+                                    tag,
+                                    style = T.micro,
+                                    color = if (sel) OnAccent else OnMid,
+                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (sel) Mint else CHigh)
+                                        .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
+                                        .clickable { reverseLabelInput = if (sel) "" else tag }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -494,7 +617,7 @@ fun ArtLinkPicker(
                                 color = if (picked) Accent else Outline,
                                 shape = RoundedCornerShape(10.dp),
                             )
-                            .clickable { togglePick(a.id) },
+                            .clickable { togglePick(a) },
                     ) {
                         if (pv != null) {
                             AsyncImage(
@@ -563,7 +686,9 @@ fun ArtLinkPicker(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     state = gridState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .gridDragSelect(items = candidates, state = drag),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -581,7 +706,28 @@ fun ArtLinkPicker(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { togglePick(a.id) },
+                                .clickable { togglePick(a) }
+                                .pointerInput(Unit) {
+                                    // 长按拖选抬手时消费 up，避免把刚拖选中的那张又点取消
+                                    awaitEachGesture {
+                                        var down: PointerInputChange? = null
+                                        while (down == null) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                            down = ev.changes.firstOrNull { it.pressed && !it.previousPressed }
+                                        }
+                                        val t0 = android.os.SystemClock.uptimeMillis()
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) {
+                                                if (android.os.SystemClock.uptimeMillis() - t0 >= viewConfiguration.longPressTimeoutMillis) {
+                                                    ch.consume()
+                                                }
+                                                break
+                                            }
+                                        }
+                                    }
+                                },
                         ) {
                             Box(
                                 Modifier
@@ -669,8 +815,13 @@ fun ArtLinkPicker(
             ) {
                 Column {
                     Text("已选 ${pickedArts.size}", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
+                    val bottomSummary = if (bidirectional) {
+                        "${labelInput.trim().ifBlank { "关联" }} ⇄ ${reverseLabelInput.trim().ifBlank { "关联" }}"
+                    } else {
+                        labelInput.trim().ifBlank { "普通关联" }
+                    }
                     Text(
-                        labelInput.trim().ifBlank { "普通关联" },
+                        bottomSummary,
                         style = T.micro,
                         color = Accent,
                         maxLines = 1,
@@ -689,7 +840,7 @@ fun ArtLinkPicker(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(CHigh)
                                 .border(1.dp, Accent, RoundedCornerShape(8.dp))
-                                .clickable { togglePick(a.id) },
+                                .clickable { togglePick(a) },
                         ) {
                             if (pv != null) {
                                 AsyncImage(
