@@ -126,6 +126,7 @@ fun BrowseScreen(
     onAssign: (List<Art>) -> Unit,
     onMerge: (List<Art>) -> Unit,
     onDelete: (List<Art>) -> Unit,
+    onBatchLink: ((List<Art>) -> Unit)? = null,
     /** 多选导出：只往「相册」目录复制副本，不动库数据 */
     onExport: (List<Art>) -> Unit,
     onSelectingChange: (Boolean) -> Unit,
@@ -553,6 +554,7 @@ fun BrowseScreen(
             onMerge = { onMerge(sel.items) },
             onDelete = { onDelete(sel.items) },
             onExport = { if (demo) toast(ctx, "演示库不能导出") else confirmExport = true },
+            onLink = onBatchLink?.let { cb -> { cb(sel.items) } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -567,6 +569,7 @@ internal fun SelectionActions(
     onDelete: () -> Unit,
     /** 为空则不显示「导出」（文件夹页没有导出这一项） */
     onExport: (() -> Unit)? = null,
+    onLink: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 和底部导航共用同一块底板（BottomNav.kt 的 BarShell），所以进出多选时网格不跳。
@@ -577,6 +580,7 @@ internal fun SelectionActions(
         onMerge = onMerge,
         onExport = onExport,
         onDelete = onDelete,
+        onLink = onLink,
         modifier = modifier,
     )
 }

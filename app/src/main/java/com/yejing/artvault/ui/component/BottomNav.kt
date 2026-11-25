@@ -172,6 +172,7 @@ fun GaoActionBar(
     onExport: (() -> Unit)?,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onLink: (() -> Unit)? = null,
 ) {
     BarShell(modifier) {
         Row(
@@ -179,13 +180,17 @@ fun GaoActionBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BarAction("赋值", count >= 1, primary = true, Modifier.weight(1f), onAssign)
-            Spacer(Modifier.width(6.dp))
+            if (onLink != null) {
+                Spacer(Modifier.width(4.dp))
+                BarAction("关联", count >= 1, primary = false, Modifier.weight(1f), onLink)
+            }
+            Spacer(Modifier.width(4.dp))
             BarAction("合并", count >= 2, primary = false, Modifier.weight(1f), onMerge)
             if (onExport != null) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 BarAction("导出", count >= 1, primary = false, Modifier.weight(1f), onExport)
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             BarAction("删除", count >= 1, primary = false, Modifier.weight(1f), onDelete, danger = true)
         }
     }

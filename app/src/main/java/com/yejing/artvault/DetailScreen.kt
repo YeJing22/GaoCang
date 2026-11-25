@@ -185,6 +185,8 @@ fun DetailScreen(
     onAddDerived: (String) -> Unit = {},
     onUnlink: (String) -> Unit = {},
     onPickSource: (String) -> Unit = {},
+    onOpenLinksView: (String) -> Unit = {},
+    onRemoveLink: (String, String) -> Unit = { _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -259,11 +261,16 @@ fun DetailScreen(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val curArt = arts[page]
-            val srcArt = curArt.links.firstOrNull()?.targetId?.let { allById[it] }
-            val derivedList = remember(allArts, curArt.id) {
-                val outTargets = curArt.links.mapNotNull { allById[it.targetId] }
-                val backTargets = allArts.filter { a -> a.links.any { it.targetId == curArt.id } }
-                (outTargets + backTargets).distinctBy { it.id }
+            val outgoingLinks = remember(allById, curArt) {
+                curArt.links.mapNotNull { l ->
+                    allById[l.targetId]?.let { ResolvedLink(it, l.label, outgoing = true) }
+                }
+            }
+            val backlinks = remember(allArts, curArt.id) {
+                allArts.mapNotNull { a ->
+                    val hit = a.links.firstOrNull { it.targetId == curArt.id }
+                    if (hit != null) ResolvedLink(a, hit.label, outgoing = false) else null
+                }
             }
             ArtPage(
                 art = curArt,
@@ -284,12 +291,14 @@ fun DetailScreen(
                 versionMode = versionMode,
                 versionCmd = versionCmd,
                 onVersionCmdHandled = { versionCmd = null },
-                sourceArt = srcArt,
-                derived = derivedList,
+                outgoingLinks = outgoingLinks,
+                backlinks = backlinks,
                 onOpenArt = onOpenArt,
                 onAddDerived = onAddDerived,
                 onUnlink = onUnlink,
                 onPickSource = onPickSource,
+                onOpenLinksView = onOpenLinksView,
+                onRemoveLink = onRemoveLink,
                 onOpenRole = onOpenRole,
                 onOpenArtist = onOpenArtist,
                 onFilterTag = onFilterTag,

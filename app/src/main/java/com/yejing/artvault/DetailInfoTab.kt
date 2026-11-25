@@ -75,10 +75,14 @@ internal fun InfoTab(
     refreshTick: Int,
     sourceArt: Art? = null,
     derived: List<Art> = emptyList(),
+    outgoingLinks: List<ResolvedLink> = emptyList(),
+    backlinks: List<ResolvedLink> = emptyList(),
     onOpenArt: (String) -> Unit = {},
     onAddDerived: (String) -> Unit = {},
     onUnlink: (String) -> Unit = {},
     onPickSource: (String) -> Unit = {},
+    onOpenLinksView: (String) -> Unit = {},
+    onRemoveLink: (String, String) -> Unit = { _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -661,46 +665,72 @@ internal fun InfoTab(
             }
         }
 
-        // ── 关联区（阶段 1 过渡：展示基础关联列表，阶段 2 升级为完整出链/反向链接卡片与关联视图） ──
-        if (derived.isNotEmpty() || sourceArt != null) {
-            Spacer(Modifier.height(Space.l))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // ── 双向关联卡片（Obsidian 出链 + 反向链接 + 一键展开正式「关联视图」） ──
+        val totalLinks = outgoingLinks.size + backlinks.size
+        Spacer(Modifier.height(Space.l))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CardBg)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (totalLinks == 0) "关联条目" else "关联条目 · $totalLinks",
+                    style = T.micro,
+                    color = Muted,
+                    modifier = Modifier.weight(1f),
+                )
+                if (totalLinks > 0) {
                     Text(
-                        "关联条目 ${(if (sourceArt != null) 1 else 0) + derived.size}",
+                        "查看全部 ›",
                         style = T.micro,
-                        color = Muted,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "＋关联",
-                        style = T.micro,
-                        color = Accent,
-                        fontWeight = FontWeight.Medium,
+                        color = OnMid,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(AccentC)
-                            .border(1.dp, AccentC2, RoundedCornerShape(50))
-                            .clickable { onPickSource(art.id) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .background(CHigh)
+                            .border(0.8.dp, Outline, RoundedCornerShape(50))
+                            .clickable { onOpenLinksView(art.id) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
                     )
+                    Spacer(Modifier.width(6.dp))
                 }
-                Spacer(Modifier.height(Space.s))
+                Text(
+                    "＋关联",
+                    style = T.micro,
+                    color = Accent,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(AccentC)
+                        .border(1.dp, AccentC2, RoundedCornerShape(50))
+                        .clickable { onPickSource(art.id) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            if (totalLinks == 0) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "可关联设定图、公式立绘、制品、捏人、表格或任意条目",
+                    style = T.micro,
+                    color = Muted,
+                )
+            }
+            if (outgoingLinks.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("出链（已关联 ${outgoingLinks.size}）", style = T.micro, color = Muted)
+                Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    val itemsToShow = (listOfNotNull(sourceArt) + derived).distinctBy { it.id }
-                    items(itemsToShow, key = { it.id }) { d ->
+                    items(outgoingLinks, key = { "out_${it.art.id}" }) { link ->
+                        val d = link.art
                         val pv = d.primary
                         Box(
                             Modifier
-                                .size(64.dp)
+                                .size(width = 72.dp, height = 88.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CHigh)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
                                 .clickable { onOpenArt(d.id) },
                         ) {
                             if (pv != null) {
@@ -711,6 +741,102 @@ internal fun InfoTab(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
+                            if (link.label.isNotBlank()) {
+                                Text(
+                                    link.label,
+                                    style = T.micro,
+                                    color = Accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            if (root != null) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(Ink60)
+                                        .clickable { onRemoveLink(art.id, d.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    GIcon(GI.Close, Paper, size = 10.dp, strokeWidth = 2.2f)
+                                }
+                            }
+                            Text(
+                                d.title.ifBlank { "未命名" },
+                                style = T.micro,
+                                color = Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Ink60)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (backlinks.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("反向链接（被关联 ${backlinks.size}）", style = T.micro, color = Muted)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    items(backlinks, key = { "back_${it.art.id}" }) { link ->
+                        val d = link.art
+                        val pv = d.primary
+                        Box(
+                            Modifier
+                                .size(width = 72.dp, height = 88.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CHigh)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                .clickable { onOpenArt(d.id) },
+                        ) {
+                            if (pv != null) {
+                                AsyncImage(
+                                    model = lib.thumb(pv),
+                                    contentDescription = d.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            if (link.label.isNotBlank()) {
+                                Text(
+                                    link.label,
+                                    style = T.micro,
+                                    color = Mint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Text(
+                                d.title.ifBlank { "未命名" },
+                                style = T.micro,
+                                color = Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Ink60)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
                         }
                     }
                 }
