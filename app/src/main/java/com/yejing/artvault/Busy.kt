@@ -72,6 +72,10 @@ fun BusyOverlay(
     if (state != null) BackHandler { }
 
     var shown by remember { mutableStateOf(false) }
+    var lastState by remember { mutableStateOf<Busy?>(state) }
+    if (state != null) {
+        lastState = state
+    }
     LaunchedEffect(state != null) {
         if (state == null) {
             shown = false
@@ -81,25 +85,34 @@ fun BusyOverlay(
         }
     }
 
-    val cur = state ?: return
-    if (!shown) return
+    val visible = state != null && shown
+    val scrimAlpha by rememberAppFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+    )
+    if (!visible && scrimAlpha < 0.01f) return
+    val cur = state ?: lastState ?: return
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(Scrim)
+            .background(Scrim.copy(alpha = Scrim.alpha * scrimAlpha.coerceIn(0f, 1f)))
             // 铺满整屏并吞掉触摸：底下就是网格，点穿会误触到别的稿件
             .pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier
-                .width(268.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(CHigh)
-                .border(1.dp, Outline, RoundedCornerShape(14.dp))
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+        AppFloatVisibility(
+            visible = visible,
+            slideOffsetY = 10.dp,
+            startScale = 0.92f,
         ) {
+            Column(
+                Modifier
+                    .width(268.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CHigh)
+                    .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
@@ -144,6 +157,7 @@ fun BusyOverlay(
                         .clickable(onClick = onCancel)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+            }
             }
         }
     }

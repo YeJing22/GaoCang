@@ -74,9 +74,10 @@ import com.yejing.artvault.browse.BrowseScreen
 import com.yejing.artvault.browse.SearchScreen
 import com.yejing.artvault.browse.FilterSheet
 import com.yejing.artvault.browse.MergeSheet
-import com.yejing.artvault.ui.component.DeleteConfirmDialog
+import com.yejing.artvault.ui.component.DeleteConfirmCard
+import com.yejing.artvault.ui.component.ExportConfirmCard
 import com.yejing.artvault.ui.component.ExportConfirmDialog
-import com.yejing.artvault.ui.component.MirrorCancelDialog
+import com.yejing.artvault.ui.component.MirrorCancelCard
 import com.yejing.artvault.ui.component.GaoBottomBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -2092,18 +2093,22 @@ private fun Root() {
         }
         }
 
-        // 浮层底抽屉（筛选 / 合并）独立放在全屏过渡宿主之外，确保随时能盖在任何页面之上、绝不卡死
-        if (showFilter && s != null) {
+        // 浮层底抽屉（筛选 / 合并）独立放在全屏过渡宿主之外，走 AppBottomSheetHost 双向弹簧升降（无视系统动画关闭）
+        AppBottomSheetHost(
+            visible = showFilter && s != null,
+            onDismiss = { showFilter = false },
+        ) {
+            val sc = s ?: return@AppBottomSheetHost
             val fv = folderView
-            val lockedKind = if (fv?.folderId != null && s.folders.byId(fv.folderId)?.system != null) {
+            val lockedKind = if (fv?.folderId != null && sc.folders.byId(fv.folderId)?.system != null) {
                 KindFilter.All
             } else null
             FilterSheet(
-                arts = s.arts,
-                tax = s.tax,
+                arts = sc.arts,
+                tax = sc.tax,
                 names = names!!,
-                tags = s.tags,
-                folders = s.folders,
+                tags = sc.tags,
+                folders = sc.folders,
                 prefs = prefs,
                 lockFolder = fv != null,
                 lockedKind = lockedKind,
@@ -2127,12 +2132,15 @@ private fun Root() {
             )
         }
 
-        if (mergeTargets != null && s != null) {
-            val tg = mergeTargets!!
-            val root = s.root
+        AppBottomSheetHost(
+            target = mergeTargets?.takeIf { s != null },
+            onDismiss = { mergeTargets = null },
+        ) { tg ->
+            val sc = s ?: return@AppBottomSheetHost
+            val root = sc.root
             MergeSheet(
                 targets = tg,
-                lib = s.lib,
+                lib = sc.lib,
                 onConfirm = { pid ->
                     mergeTargets = null
                     if (root == null) {
@@ -2143,7 +2151,7 @@ private fun Root() {
                             busy = Busy("正在合并", 0, total)
                             val r = try {
                                 withContext(Dispatchers.IO) {
-                                    mergeArts(root, tg.map { it.id }, pid, s.tax) { done, t ->
+                                    mergeArts(root, tg.map { it.id }, pid, sc.tax) { done, t ->
                                         val step = if (t <= 30) 1 else 5
                                         if (done % step == 0 || done == t) {
                                             scope.launch { busy = Busy("正在合并", done, t) }
@@ -2166,16 +2174,20 @@ private fun Root() {
             )
         }
 
-        if (mirrorConfirm && s != null) {
-            val r = s.root
+        AppDialogHost(
+            visible = mirrorConfirm && s != null,
+            onDismiss = { mirrorConfirm = false },
+        ) {
+            val sc = s ?: return@AppDialogHost
+            val r = sc.root
             val incNonArt = mirrorIncludeNonArt
-            val syncCount = s.arts.count {
+            val syncCount = sc.arts.count {
                 when (it.kind) {
                     ArtKind.Artwork -> true
                     ArtKind.NonArt -> incNonArt
                 }
             }
-            ExportConfirmDialog(
+            ExportConfirmCard(
                 title = "同步 $syncCount 件到相册？",
                 detail = "按归档与非稿件二级分类分文件夹、每个版本导一张到「相册」。首次会复制几 GB，手机上要留出空间；过程中可以取消。",
                 extra = {
@@ -2201,10 +2213,10 @@ private fun Root() {
                                 Mirror.sync(
                                     ctx = ctx,
                                     root = r,
-                                    lib = s.lib,
-                                    arts = s.arts,
-                                    tax = s.tax,
-                                    folders = s.folders,
+                                    lib = sc.lib,
+                                    arts = sc.arts,
+                                    tax = sc.tax,
+                                    folders = sc.folders,
                                     fields = Mirror.fieldsOf(nameFields),
                                     includeNonArt = incNonArt,
                                     onProgress = { d, t ->
@@ -2236,9 +2248,15 @@ private fun Root() {
             )
         }
 
-        if (mirrorOrphans != null) {
-            val paths = mirrorOrphans!!
-            MirrorCancelDialog(
+        AppDialogHost(
+            target = mirrorOrphans,
+            onDismiss = {
+                val paths = mirrorOrphans ?: return@AppDialogHost
+                mirrorOrphans = null
+                toast(ctx, "已保留 ${paths.size} 个文件，下次同步会跳过")
+            },
+        ) { paths ->
+            MirrorCancelCard(
                 count = paths.size,
                 onKeep = {
                     mirrorOrphans = null
@@ -2590,10 +2608,10 @@ private fun Root() {
         var undoShown by remember { mutableStateOf<UndoState?>(null) }
         val curUndo = undoBar
         SideEffect { if (curUndo != null) undoShown = curUndo }
-        AnimatedVisibility(
+        AppFloatVisibility(
             visible = undoBar != null && s?.root != null && !s.demo,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            slideOffsetY = 18.dp,
+            startScale = 0.96f,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(start = 16.dp, end = 16.dp, bottom = undoBottom),
@@ -2702,52 +2720,51 @@ private fun Root() {
             }
         }
 
+        // 删除确认框放在最顶层树内 AppDialogHost（独立于全屏 when 之上，背景页面原位不动，进出均有弹簧动效）
+        AppDialogHost(
+            target = deleteTargets,
+            onDismiss = { deleteTargets = null },
+        ) { tg ->
+            val root = screen?.root
+            DeleteConfirmCard(
+                count = tg.size,
+                sample = tg.take(2).map { it.title.ifBlank { "未命名" } },
+                onCancel = { deleteTargets = null },
+                onConfirm = {
+                    deleteTargets = null
+                    if (root == null) {
+                        toast(ctx, "演示库不能改")
+                    } else {
+                        scope.launch {
+                            // 删除不记操作历史：它进回收站，撤销的入口就在「我的 → 回收站」
+                            val total = tg.size
+                            busy = Busy("正在删除", 0, total)
+                            val res = try {
+                                deleteArts(root, tg.map { it.id }) { done, t ->
+                                    if (done % 10 == 0 || done == t) {
+                                        busy = Busy("正在删除", done, t)
+                                    }
+                                }
+                            } finally {
+                                busy = null
+                            }
+                            toast(
+                                ctx,
+                                if (res.ok) "已删除 ${res.moved} 件（进 .trash，可找回）"
+                                else "删除失败：${res.error ?: "未知原因"}",
+                            )
+                            tick++
+                        }
+                    }
+                },
+            )
+        }
+
         // 批量写入的遮罩压在最上层：它出现时下面的网格、动作条、sheet 都不该能被点到
         BusyOverlay(
             busy,
             // 只有全量同步能取消：其他写入是秒级、取消语义不清
             onCancel = if (mirrorBusy) ({ mirrorStop.set(true) }) else null,
-        )
-    }
-    // 删除确认框**不能**放在上面那个 when 里（2026-11-21 用户报）。
-    //
-    // when 只渲染一个分支：`deleteTargets != null` 一旦命中，底下的详情页 / 归档页就被整个
-    // 替换成「空 tab」—— 表现是「删除弹窗一出来，背景已经退回稿库主界面」。
-    // DeleteConfirmDialog 本身是 AlertDialog（独立窗口），放在 when 外面就能浮在当前页面之上，
-    // 背景保持不动；删除确认后 tick++ 重载，该稿不存在了，detailId 才会被清掉、详情才关闭。
-    deleteTargets?.let { tg ->
-        val root = screen?.root
-        DeleteConfirmDialog(
-            count = tg.size,
-            sample = tg.take(2).map { it.title.ifBlank { "未命名" } },
-            onCancel = { deleteTargets = null },
-            onConfirm = {
-                deleteTargets = null
-                if (root == null) {
-                    toast(ctx, "演示库不能改")
-                } else {
-                    scope.launch {
-                        // 删除不记操作历史：它进回收站，撤销的入口就在「我的 → 回收站」
-                        val total = tg.size
-                        busy = Busy("正在删除", 0, total)
-                        val res = try {
-                            deleteArts(root, tg.map { it.id }) { done, t ->
-                                if (done % 10 == 0 || done == t) {
-                                    busy = Busy("正在删除", done, t)
-                                }
-                            }
-                        } finally {
-                            busy = null
-                        }
-                        toast(
-                            ctx,
-                            if (res.ok) "已删除 ${res.moved} 件（进 .trash，可找回）"
-                            else "删除失败：${res.error ?: "未知原因"}",
-                        )
-                        tick++
-                    }
-                }
-            },
         )
     }
 

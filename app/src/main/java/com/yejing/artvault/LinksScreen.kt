@@ -857,7 +857,10 @@ fun ArtLinkPicker(
         }
     }
 
-    if (showFilterSheet) {
+    AppModalSheetHost(
+        visible = showFilterSheet,
+        onDismiss = { showFilterSheet = false },
+    ) {
         FilterSheet(
             arts = poolWithoutSelf,
             tax = tax,

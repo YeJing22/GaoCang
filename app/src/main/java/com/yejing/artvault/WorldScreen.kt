@@ -324,7 +324,10 @@ fun WorldScreen(
         )
     }
 
-    if (ordering) {
+    AppModalSheetHost(
+        visible = ordering,
+        onDismiss = { ordering = false },
+    ) {
         RoleOrderSheet(
             title = world?.name ?: "未归入世界观",
             roles = roles,
@@ -393,24 +396,6 @@ private fun RoleTile(
     }
 }
 
-/**
- * 角色排序弹窗（R5）。
- *
- * ## 为什么是弹窗，而不是「在网格里长按拖」
- *
- * 一级页的角色格只有 78dp 宽，长按拖会和「点进角色页」抢同一个手势；
- * 而排序是低频动作，进弹窗、拖、点完成，三步收尾干净，浏览态也不必多背一种手势。
- *
- * ## 为什么拖完不立刻落盘
- *
- * 顺序一旦写进 taxonomy.json 就会影响每一处按世界观分组的视图，
- * 误拖一次就得重新拖回来。所以沿用角色段原来的规矩：**点「完成」才写，关掉等于放弃**。
- *
- * ## 拖动用的是同一套库
- *
- * `rememberListReorderState`（见 Reorder.kt），和版本管理页共用，
- * 自动滚动的速度与频率都在那边统一调过，这里不要另调一套。
- */
 internal data class OrderSheetItem(
     val id: String,
     val name: String,
@@ -419,7 +404,7 @@ internal data class OrderSheetItem(
 )
 
 @Composable
-private fun RoleOrderSheet(
+private fun SheetDragHandleScope.RoleOrderSheet(
     title: String,
     roles: List<Role>,
     counts: Map<String, Int>,
@@ -441,9 +426,8 @@ private fun RoleOrderSheet(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun EntityOrderSheet(
+internal fun SheetDragHandleScope.EntityOrderSheet(
     title: String,
     subtitle: String,
     items: List<OrderSheetItem>,
@@ -451,7 +435,6 @@ internal fun EntityOrderSheet(
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
     val original = remember(items) { items.map { it.id } }
     var order by remember(items) { mutableStateOf(original) }
@@ -460,13 +443,12 @@ internal fun EntityOrderSheet(
     val reorderState = rememberListReorderState(listState, order) { order = it }
     val dirty = order != original
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = CardBg,
-        dragHandle = { SheetGrip() },
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
     ) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().then(handleModifier)) {
             Text(
                 title,
                 style = T.titleSm,
@@ -482,6 +464,7 @@ internal fun EntityOrderSheet(
                 color = Muted,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
+        }
 
             Spacer(Modifier.height(10.dp))
 
@@ -591,7 +574,6 @@ internal fun EntityOrderSheet(
                 }
             }
         }
-    }
 }
 
 /** 拖动手柄：三条短横线。只是提示「这里能拖」，手势挂在整行上。 */

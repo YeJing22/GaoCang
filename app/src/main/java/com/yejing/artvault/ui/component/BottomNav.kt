@@ -257,12 +257,17 @@ private fun BarAction(
     onClick: () -> Unit,
     danger: Boolean = false,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier
             .height(44.dp)
+            .then(if (enabled) Modifier.pressBounce(interaction, pressedScale = 0.92f) else Modifier)
             .clip(RoundedCornerShape(14.dp))
             .background(if (primary && enabled) Accent else Color.Transparent)
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (enabled) Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(

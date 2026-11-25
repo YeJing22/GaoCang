@@ -1,5 +1,6 @@
 package com.yejing.artvault
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Animatable
 import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.AnimationSpec
@@ -11,18 +12,25 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,9 +42,11 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,8 +59,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +70,10 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.yejing.artvault.ui.component.SheetGrip
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -770,5 +786,515 @@ fun AppSpringSegmentBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * 底部抽屉顶部拖拽区作用域：仅在顶部拉手与标题区域响应下拉收起手势，
+ * 避免与面板内部滚动列表或拖拽排序手势打架。
+ */
+class SheetDragHandleScope internal constructor(
+    val handleModifier: Modifier,
+)
+
+@Composable
+private fun <T : Any> BottomSheetLayerContent(
+    item: T,
+    isActive: Boolean,
+    p: Float,
+    dragPx: FloatAnimatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable SheetDragHandleScope.(T) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    val dragRatio = if (sheetHeightPx > 1f) (dragPx.value / sheetHeightPx).coerceIn(0f, 1f) else 0f
+    val effectiveP = (p * (1f - dragRatio)).coerceIn(0f, 1f)
+
+    val handleMod = Modifier.pointerInput(isActive) {
+        if (!isActive) return@pointerInput
+        detectVerticalDragGestures(
+            onDragEnd = {
+                if (sheetHeightPx > 1f && dragPx.value > sheetHeightPx * 0.24f) {
+                    onDismiss()
+                } else {
+                    scope.launch {
+                        withContext(FixedMotionScale) {
+                            dragPx.animateTo(0f, MotionSpring)
+                        }
+                    }
+                }
+            },
+            onDragCancel = {
+                scope.launch {
+                    withContext(FixedMotionScale) {
+                        dragPx.animateTo(0f, MotionSpring)
+                    }
+                }
+            },
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                val next = (dragPx.value + dragAmount).coerceAtLeast(0f)
+                scope.launch { dragPx.snapTo(next) }
+            },
+        )
+    }
+
+    Box(modifier.fillMaxSize()) {
+        // 渐暗背景遮罩：随弹簧升起/收起以及手指下拉实时渐变，点击空白收起
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Scrim.copy(alpha = Scrim.alpha * effectiveP))
+                .pointerInput(isActive) {
+                    detectTapGestures {
+                        if (isActive) onDismiss()
+                    }
+                },
+        )
+
+        // 底部面板主体：测量真实像素高度，100% 在 FixedMotionScale 下弹起与滑落
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    val h = if (sheetHeightPx > 0f) sheetHeightPx else size.height
+                    translationY = h * (1f - p) + dragPx.value.coerceAtLeast(0f)
+                }
+                .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                .background(CardBg)
+                .border(
+                    width = 1.dp,
+                    color = OutlineSoft,
+                    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                )
+                .pointerInput(Unit) { detectTapGestures {} },
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(handleMod),
+            ) {
+                SheetGrip()
+            }
+            SheetDragHandleScope(handleMod).content(item)
+        }
+
+        if (!isActive) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                ev.changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            )
+        }
+    }
+}
+
+/**
+ * 树内顶层底部弹性抽屉宿主（供 Root 级 `FilterSheet` / `MergeSheet` 使用）：
+ * - 零额外 Android Dialog 窗口开销（消除打开抽屉时的窗口创建停顿与状态栏闪烁）；
+ * - 进出双向均在 [FixedMotionScale] 下运行，系统关闭动画时依然具备丝滑弹簧升起与收起过渡；
+ * - 动态 `if (target != null)` 注册 `BackHandler`，严格遵循返回键后进先出铁律。
+ */
+@Composable
+fun <T : Any> AppBottomSheetHost(
+    target: T?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable SheetDragHandleScope.(T) -> Unit,
+) {
+    var settled by remember { mutableStateOf<T?>(target) }
+    val anim = remember { FloatAnimatable(if (target != null) 1f else 0f) }
+    val dragPx = remember { FloatAnimatable(0f) }
+
+    val activeItem: T?
+    val frameP: Float
+    when {
+        settled == null && target != null -> {
+            activeItem = target
+            frameP = 0f
+        }
+        settled != null && target == null -> {
+            activeItem = settled
+            frameP = anim.value
+        }
+        else -> {
+            activeItem = target ?: settled
+            frameP = if (target != null && !anim.isRunning && anim.value > 0.99f) 1f else anim.value
+        }
+    }
+    if (target != null && settled != target && !anim.isRunning) {
+        settled = target
+    }
+
+    LaunchedEffect(target != null) {
+        if (target != null) {
+            settled = target
+            withContext(FixedMotionScale) {
+                dragPx.snapTo(0f)
+                anim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 430f))
+            }
+        } else if (settled != null) {
+            withContext(FixedMotionScale) {
+                anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                dragPx.snapTo(0f)
+            }
+            settled = null
+        }
+    }
+
+    if (target != null) {
+        BackHandler { onDismiss() }
+    }
+
+    val item = activeItem ?: return
+    BottomSheetLayerContent(
+        item = item,
+        isActive = target != null,
+        p = frameP,
+        dragPx = dragPx,
+        onDismiss = onDismiss,
+        modifier = modifier,
+        content = content,
+    )
+}
+
+@Composable
+fun AppBottomSheetHost(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable SheetDragHandleScope.() -> Unit,
+) {
+    AppBottomSheetHost(
+        target = if (visible) Unit else null,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    ) {
+        content()
+    }
+}
+
+/**
+ * 跨层级全屏窗口底部弹性抽屉宿主（供子页面内的 `EntityOrderSheet` 等需要压过外层底栏的场景使用）：
+ * 禁用系统窗口默认变暗与硬切动画，全程由 [FixedMotionScale] 驱动遮罩渐隐与抽屉弹簧升降，滑落到底后再销毁窗口。
+ */
+@Composable
+fun <T : Any> AppModalSheetHost(
+    target: T?,
+    onDismiss: () -> Unit,
+    content: @Composable SheetDragHandleScope.(T) -> Unit,
+) {
+    var settled by remember { mutableStateOf<T?>(target) }
+    val anim = remember { FloatAnimatable(if (target != null) 1f else 0f) }
+    val dragPx = remember { FloatAnimatable(0f) }
+
+    val activeItem: T?
+    val frameP: Float
+    when {
+        settled == null && target != null -> {
+            activeItem = target
+            frameP = 0f
+        }
+        settled != null && target == null -> {
+            activeItem = settled
+            frameP = anim.value
+        }
+        else -> {
+            activeItem = target ?: settled
+            frameP = if (target != null && !anim.isRunning && anim.value > 0.99f) 1f else anim.value
+        }
+    }
+    if (target != null && settled != target && !anim.isRunning) {
+        settled = target
+    }
+
+    LaunchedEffect(target != null) {
+        if (target != null) {
+            settled = target
+            withContext(FixedMotionScale) {
+                dragPx.snapTo(0f)
+                anim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 430f))
+            }
+        } else if (settled != null) {
+            withContext(FixedMotionScale) {
+                anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+                dragPx.snapTo(0f)
+            }
+            settled = null
+        }
+    }
+
+    val item = activeItem ?: return
+    Dialog(
+        onDismissRequest = { if (target != null) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val view = LocalView.current
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { w ->
+                w.setDimAmount(0f)
+                w.setWindowAnimations(0)
+            }
+        }
+        BottomSheetLayerContent(
+            item = item,
+            isActive = target != null,
+            p = frameP,
+            dragPx = dragPx,
+            onDismiss = onDismiss,
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun AppModalSheetHost(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable SheetDragHandleScope.() -> Unit,
+) {
+    AppModalSheetHost(
+        target = if (visible) Unit else null,
+        onDismiss = onDismiss,
+    ) {
+        content()
+    }
+}
+
+/**
+ * 树内居中弹性确认弹窗宿主（进场微弹放大 + 遮罩渐显，退场轻缩淡出，无视系统动画关闭）。
+ */
+@Composable
+fun <T : Any> AppDialogHost(
+    target: T?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit,
+) {
+    var settled by remember { mutableStateOf<T?>(target) }
+    val anim = remember { FloatAnimatable(if (target != null) 1f else 0f) }
+
+    val activeItem: T?
+    val frameP: Float
+    when {
+        settled == null && target != null -> {
+            activeItem = target
+            frameP = 0f
+        }
+        settled != null && target == null -> {
+            activeItem = settled
+            frameP = anim.value
+        }
+        else -> {
+            activeItem = target ?: settled
+            frameP = if (target != null && !anim.isRunning && anim.value > 0.99f) 1f else anim.value
+        }
+    }
+    if (target != null && settled != target) {
+        settled = target
+    }
+
+    LaunchedEffect(target != null) {
+        if (target != null) {
+            settled = target
+            withContext(FixedMotionScale) {
+                anim.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 520f))
+            }
+        } else if (settled != null) {
+            withContext(FixedMotionScale) {
+                anim.animateTo(0f, tween(155, easing = FastOutSlowInEasing))
+            }
+            settled = null
+        }
+    }
+
+    if (target != null) {
+        BackHandler { onDismiss() }
+    }
+
+    val item = activeItem ?: return
+    val p = frameP.coerceIn(0f, 1.08f)
+    val alphaP = frameP.coerceIn(0f, 1f)
+    val scale = if (target != null) 0.90f + 0.10f * p else 0.94f + 0.06f * alphaP
+
+    Box(
+        modifier = modifier.fillMaxSize().imePadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Scrim.copy(alpha = Scrim.alpha * alphaP))
+                .pointerInput(target != null) {
+                    detectTapGestures {
+                        if (target != null) onDismiss()
+                    }
+                },
+        )
+        Box(
+            Modifier
+                .padding(horizontal = 28.dp)
+                .widthIn(max = 360.dp)
+                .graphicsLayer {
+                    this.alpha = alphaP
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .pointerInput(Unit) { detectTapGestures {} },
+        ) {
+            content(item)
+            if (target == null) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AppDialogHost(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    AppDialogHost(
+        target = if (visible) Unit else null,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    ) {
+        content()
+    }
+}
+
+/** 统一风格圆角弹窗卡片（配合 [AppDialogHost] 或独立窗口使用） */
+@Composable
+fun AppDialogCard(
+    title: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    confirmColor: Color = Accent,
+    dismissText: String? = "取消",
+    onDismiss: () -> Unit,
+    body: @Composable () -> Unit,
+) {
+    val confirmInter = remember { MutableInteractionSource() }
+    val dismissInter = remember { MutableInteractionSource() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(24.dp))
+            .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 16.dp),
+    ) {
+        Text(title, style = T.titleSm, color = Paper)
+        Spacer(Modifier.height(12.dp))
+        body()
+        Spacer(Modifier.height(18.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (dismissText != null) {
+                Box(
+                    Modifier
+                        .pressBounce(dismissInter, pressedScale = 0.92f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = dismissInter, indication = null, onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(dismissText, style = T.body, color = Muted)
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+            Box(
+                Modifier
+                    .pressBounce(confirmInter, pressedScale = 0.92f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(interactionSource = confirmInter, indication = null, onClick = onConfirm)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(confirmText, style = T.body, color = confirmColor, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+/**
+ * 悬浮小组件独立显隐过渡（替代受系统动画缩放制约的 `AnimatedVisibility`）：
+ * 用于底部撤销条、回到顶部圆钮、忙碌遮罩卡片等，进场弹性上浮放大，退场平滑缩隐。
+ */
+@Composable
+fun AppFloatVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    slideOffsetY: Dp = 14.dp,
+    startScale: Float = 0.94f,
+    content: @Composable () -> Unit,
+) {
+    var mounted by remember { mutableStateOf(visible) }
+    val anim = remember { FloatAnimatable(if (visible) 1f else 0f) }
+    val density = LocalDensity.current
+
+    val isShowing = visible || mounted
+    val frameP = when {
+        !mounted && visible -> 0f
+        else -> anim.value
+    }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            mounted = true
+            withContext(FixedMotionScale) {
+                anim.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 480f))
+            }
+        } else if (mounted) {
+            withContext(FixedMotionScale) {
+                anim.animateTo(0f, tween(165, easing = FastOutSlowInEasing))
+            }
+            mounted = false
+        }
+    }
+
+    if (!isShowing) return
+    val p = frameP
+    val alphaP = p.coerceIn(0f, 1f)
+    val slidePx = with(density) { slideOffsetY.toPx() }
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = alphaP
+            val s = startScale + (1f - startScale) * p
+            scaleX = s
+            scaleY = s
+            translationY = slidePx * (1f - p)
+        },
+    ) {
+        content()
     }
 }

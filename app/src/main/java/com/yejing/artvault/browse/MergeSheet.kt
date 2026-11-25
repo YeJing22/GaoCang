@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import com.yejing.artvault.SheetDragHandleScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,38 +53,29 @@ import com.yejing.artvault.ui.component.SheetGrip
  * 合并确认。合并会减少条目数、并把其余槽移进回收站，
  * 所以这里先把「会发生什么」摆出来：主条目是谁、合并后几个版本、原本的价格是多少。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MergeSheet(
+fun SheetDragHandleScope.MergeSheet(
     targets: List<Art>,
     lib: Library,
     onConfirm: (primaryId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var primaryId by remember(targets) { mutableStateOf(targets.firstOrNull()?.id ?: "") }
 
     val totalVersions = targets.sumOf { it.versions.size }
     val prices = targets.mapNotNull { it.priceTotal }
     val priceSum = prices.sum()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = CardBg,
-        scrimColor = Scrim,
-        dragHandle = { SheetGrip() },
-    ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("合并到一个槽", style = T.title, color = Paper)
-                Spacer(Modifier.height(Space.xxs))
-                Text(
-                    "${targets.size} 个槽 → 1 个槽 · 合并后 $totalVersions 个版本",
-                    style = T.label,
-                    color = Muted,
-                )
-            }
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+        Column(Modifier.fillMaxWidth().then(handleModifier).padding(horizontal = 20.dp)) {
+            Text("合并到一个槽", style = T.title, color = Paper)
+            Spacer(Modifier.height(Space.xxs))
+            Text(
+                "${targets.size} 个槽 → 1 个槽 · 合并后 $totalVersions 个版本",
+                style = T.label,
+                color = Muted,
+            )
+        }
 
             SectionLabel("主条目", modifier = Modifier.padding(horizontal = 20.dp))
             Text(
@@ -174,7 +163,6 @@ fun MergeSheet(
                 )
             }
         }
-    }
 }
 
 @Composable

@@ -717,7 +717,10 @@ fun TaxonomyScreen(
         )
     }
 
-    if (orderingWorlds) {
+    AppModalSheetHost(
+        visible = orderingWorlds,
+        onDismiss = { orderingWorlds = false },
+    ) {
         val items = remember(tax.worlds, tax.roles, counted) {
             tax.worlds.map { w ->
                 val rc = tax.rolesOf(w.id).size
@@ -739,7 +742,10 @@ fun TaxonomyScreen(
         )
     }
 
-    if (orderingFolders) {
+    AppModalSheetHost(
+        visible = orderingFolders,
+        onDismiss = { orderingFolders = false },
+    ) {
         val items = remember(userFolders, arts) {
             userFolders.map { f ->
                 val wc = arts.count { it.folderId == f.id }
@@ -760,7 +766,10 @@ fun TaxonomyScreen(
         )
     }
 
-    if (orderingNonArtFolders) {
+    AppModalSheetHost(
+        visible = orderingNonArtFolders,
+        onDismiss = { orderingNonArtFolders = false },
+    ) {
         val items = remember(nonArtFolders, arts) {
             nonArtFolders.map { f ->
                 val wc = arts.count { it.folderId == f.id }

@@ -23,11 +23,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import com.yejing.artvault.SheetDragHandleScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,9 +81,9 @@ import com.yejing.artvault.ui.component.SheetGrip
  * 筛选面板改成底部抽屉：改条件时背景仍能看见网格，
  * 底部按钮实时显示「查看 N 件」，不用来回跳页。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FilterSheet(
+fun SheetDragHandleScope.FilterSheet(
     arts: List<Art>,
     tax: Taxonomy,
     names: VaultNames,
@@ -123,8 +121,6 @@ fun FilterSheet(
     val presets = remember { FilterPresets.load(prefs).toMutableStateList() }
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
-
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var worldId by remember { mutableStateOf(init.worldId) }
     var folderId by remember { mutableStateOf(init.folderId) }
@@ -184,18 +180,14 @@ fun FilterSheet(
         n
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = CardBg,
-        scrimColor = Scrim,
-        dragHandle = { SheetGrip() },
-    ) {
-        Column(Modifier.fillMaxHeight(0.88f)) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    Column(Modifier.fillMaxHeight(0.88f)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(handleModifier)
+                .padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
                 Column(Modifier.weight(1f)) {
                     Text("筛选", style = T.title, color = Paper)
                     Spacer(Modifier.height(3.dp))
@@ -426,7 +418,6 @@ fun FilterSheet(
                 PrimaryButton("查看 $count 件", onClick = { onApply(draft()) }, enabled = true)
             }
         }
-    }
 
     if (showSaveDialog) {
         AlertDialog(

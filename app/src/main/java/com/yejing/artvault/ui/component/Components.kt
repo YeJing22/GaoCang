@@ -348,6 +348,9 @@ fun ArtCard(
 ) {
     val v = art.primary
     val shape = RoundedCornerShape(12.dp)
+    val cardScale by com.yejing.artvault.rememberAppFloatAsState(
+        targetValue = if (selecting && selected) 0.955f else 1f,
+    )
     Column(
         modifier
             .combinedClickable(
@@ -391,6 +394,10 @@ fun ArtCard(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(3f / 4f)
+                .graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                }
                 .clip(shape)
                 .background(
                     Brush.linearGradient(
@@ -563,14 +570,21 @@ internal val CardGap = 8.dp
  */
 @Composable
 fun ScrollToTopButton(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
+    val interaction = remember { MutableInteractionSource() }
+    com.yejing.artvault.AppFloatVisibility(
+        visible = visible,
+        slideOffsetY = 10.dp,
+        startScale = 0.78f,
+        modifier = modifier,
+    ) {
         Box(
             Modifier
                 .size(40.dp)
+                .pressBounce(interaction, pressedScale = 0.88f)
                 .clip(CircleShape)
                 .background(CardBg)
                 .border(1.dp, RimBrush, CircleShape)
-                .clickable(onClick = onClick),
+                .clickable(interactionSource = interaction, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             // 没有 ArrowUp 图标，把 ChevronDown 转 180° 就是向上，省一个图标

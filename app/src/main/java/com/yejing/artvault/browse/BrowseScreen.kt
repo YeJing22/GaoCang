@@ -1156,23 +1156,25 @@ private fun MonthHeaderOverlay(label: String, count: Int, spend: Long?) {
                 ),
             ),
     ) {
-        // 用 Crossfade，不用 key 重建。
-        // key 换掉时旧子树是**瞬间移除**的，新子树再从 alpha 0 淡入 —— 中间有几十毫秒是空的，
-        // 那就是「替换时闪一下、像消失了一下」。Crossfade 让旧的淡出和新的淡入重叠，每一帧都有字。
-        androidx.compose.animation.Crossfade(
-            targetState = Triple(label, count, spend),
-            animationSpec = androidx.compose.animation.core.tween(110),
-            label = "monthLabel",
-        ) { (l, c, s) ->
-            // 背景通宽（盖住滚上来的卡片），文字仍守 16dp 页边 —— 和列表里的卡片左沿对齐
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(MonthHeaderH)
-                    .padding(horizontal = 16.dp),
-            ) {
-                MonthHeader(l, c, s)
+        val headerAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
+        var prevLabel by remember { mutableStateOf(label) }
+        LaunchedEffect(label) {
+            if (label != prevLabel) {
+                prevLabel = label
+                kotlinx.coroutines.withContext(com.yejing.artvault.FixedMotionScale) {
+                    headerAlpha.snapTo(0.45f)
+                    headerAlpha.animateTo(1f, androidx.compose.animation.core.tween(130))
+                }
             }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(MonthHeaderH)
+                .graphicsLayer { alpha = headerAlpha.value }
+                .padding(horizontal = 16.dp),
+        ) {
+            MonthHeader(label, count, spend)
         }
     }
 }
