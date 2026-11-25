@@ -77,12 +77,14 @@ internal fun InfoTab(
     derived: List<Art> = emptyList(),
     outgoingLinks: List<ResolvedLink> = emptyList(),
     backlinks: List<ResolvedLink> = emptyList(),
+    allArts: List<Art> = emptyList(),
     onOpenArt: (String) -> Unit = {},
     onAddDerived: (String) -> Unit = {},
     onUnlink: (String) -> Unit = {},
     onPickSource: (String) -> Unit = {},
     onOpenLinksView: (String) -> Unit = {},
     onRemoveLink: (String, String) -> Unit = { _, _ -> },
+    onEditLinkLabel: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -102,6 +104,7 @@ internal fun InfoTab(
     val hasPrice = art.kind == ArtKind.Artwork && p != null
     var showMeta by remember(art.id) { mutableStateOf(false) }
     var demoLinkTip by remember(art.id) { mutableStateOf(false) }
+    var editingOutLink by remember(art.id) { mutableStateOf<ResolvedLink?>(null) }
     val isArtwork = art.kind == ArtKind.Artwork
     val artistName = names.artist(art.artistId)
     val artistHome = names.artistHome(art.artistId)
@@ -741,9 +744,10 @@ internal fun InfoTab(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                            if (link.label.isNotBlank()) {
+                            val lblText = link.label.ifBlank { if (root != null) "设标签" else "" }
+                            if (lblText.isNotBlank()) {
                                 Text(
-                                    link.label,
+                                    lblText,
                                     style = T.micro,
                                     color = Accent,
                                     maxLines = 1,
@@ -753,6 +757,10 @@ internal fun InfoTab(
                                         .padding(4.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                        .then(
+                                            if (root != null) Modifier.clickable { editingOutLink = link }
+                                            else Modifier
+                                        )
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
@@ -843,6 +851,20 @@ internal fun InfoTab(
             }
         }
 
+    }
+
+    editingOutLink?.let { link ->
+        EditLinkLabelDialog(
+            fromArt = art,
+            toArt = link.art,
+            initialLabel = link.label,
+            allArts = allArts,
+            onDismiss = { editingOutLink = null },
+            onConfirm = { newLabel ->
+                editingOutLink = null
+                onEditLinkLabel(art.id, link.art.id, newLabel)
+            },
+        )
     }
 
     if (demoLinkTip) {

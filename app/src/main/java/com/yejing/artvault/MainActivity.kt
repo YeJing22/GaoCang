@@ -298,10 +298,14 @@ private fun Root() {
     var senseCaptureDraft by remember { mutableStateOf<SenseDraft?>(null) }
     /** 加版本遇到重复图时的冲突确认状态（targetArtId, items, hits） */
     var addVersionDup by remember { mutableStateOf<Triple<String, List<MediaItem>, List<DupHit>>?>(null) }
-    /** 快速关联选择器：非空时为待添加出链的源条目 id 列表（单条或批量多选） */
+    /** 快速关联选择器：非空时为待添加出链的源条目 id 列表 */
     var linkPickerSources by remember { mutableStateOf<List<String>?>(null) }
+    /** 多选态恰好选中 2 件稿件点「关联」弹出的快速互链弹窗 */
+    var linkTwoTargets by remember { mutableStateOf<Pair<Art, Art>?>(null) }
     /** 正式「关联视图」二级页：非空时为中心锚点条目 id */
     var linksViewArtId by remember { mutableStateOf<String?>(null) }
+    /** 当从已打开的关联详情（linkedArtId）里点「查看全部」时，将关联视图置顶于 linkedArtId 之上 */
+    var linksViewOnTop by remember { mutableStateOf(false) }
     /** 正式「角色关系网」二级页：非空时为 (focusRoleId, initialWorldId) */
     var roleGraphTarget by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     /** 通用「点一张稿」模式（取字套用 / 移入版本） */
@@ -843,6 +847,29 @@ private fun Root() {
             }
         }
 
+        fun updateLinkLabel(artId: String, targetId: String, newLabel: String, sc: Screen) {
+            val r = sc.root
+            if (r == null) {
+                toast(ctx, "演示库不能改")
+                return
+            }
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        OperationJournal.run(r, "link", "修改关系标签") {
+                            ArtworkCommands.addLinks(r, artId, listOf(ArtLink(targetId, newLabel)), sc.tax)
+                        }
+                    }.getOrElse { false }
+                }
+                if (ok) {
+                    toast(ctx, if (newLabel.isBlank()) "已清除关系标签" else "已改为「$newLabel」")
+                    tick++
+                } else {
+                    toast(ctx, "修改失败")
+                }
+            }
+        }
+
         fun removeSingleLink(artId: String, targetId: String, sc: Screen) {
             val r = sc.root
             if (r == null) {
@@ -968,7 +995,7 @@ private fun Root() {
                 onAssign = { assignTargets = it },
                 onMerge = { mergeTargets = it },
                 onDelete = { deleteTargets = it },
-                onBatchLink = { list -> linkPickerSources = list.map { it.id } },
+                onBatchLink = { list -> if (list.size == 2) linkTwoTargets = list[0] to list[1] },
                 onExport = { exportBatch(it, s) },
                 onSelectingChange = { selecting = it },
                 pickHint = pickHint,
@@ -1154,8 +1181,12 @@ private fun Root() {
             onAddDerived = { id -> addDerivedAsk = id },
             onUnlink = { id -> unlinkArt(id, s) },
             onPickSource = { id -> linkPickerSources = listOf(id) },
-            onOpenLinksView = { id -> linksViewArtId = id },
+            onOpenLinksView = { id ->
+                linksViewArtId = id
+                linksViewOnTop = true
+            },
             onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
+            onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
             onOpenRole = ::openRoleFromDetail,
             onOpenArtist = ::openArtistFromDetail,
             onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1634,6 +1665,38 @@ private fun Root() {
             }
             }
 
+            linksViewOnTop && linksViewArtId != null && s != null -> {
+                val anchor = s.arts.firstOrNull { it.id == linksViewArtId }
+                if (anchor == null) {
+                    LaunchedEffect(linksViewArtId) {
+                        linksViewArtId = null
+                        linksViewOnTop = false
+                    }
+                } else {
+                    LinksScreen(
+                        anchorArt = anchor,
+                        allArts = s.arts,
+                        lib = s.lib,
+                        tax = s.tax,
+                        names = names!!,
+                        folders = s.folders,
+                        root = s.root,
+                        onClose = {
+                            linksViewArtId = null
+                            linksViewOnTop = false
+                        },
+                        onOpenArt = { id ->
+                            linksViewOnTop = false
+                            openArtFromDetail(id)
+                        },
+                        onAddLinks = { id -> linkPickerSources = listOf(id) },
+                        onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
+                        onEditOutgoingLabel = { aId, tId, lbl -> updateLinkLabel(aId, tId, lbl, s) },
+                        onExport = { list -> exportBatch(list, s) },
+                    )
+                }
+            }
+
             linkedArtId != null && s != null -> {
                 val target = s.arts.firstOrNull { it.id == linkedArtId }
                 if (target == null) {
@@ -1667,8 +1730,12 @@ private fun Root() {
                         onAddDerived = { id -> addDerivedAsk = id },
                         onUnlink = { id -> unlinkArt(id, s) },
                         onPickSource = { id -> linkPickerSources = listOf(id) },
-                        onOpenLinksView = { id -> linksViewArtId = id },
+                        onOpenLinksView = { id ->
+                            linksViewArtId = id
+                            linksViewOnTop = true
+                        },
                         onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
+                        onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
                         onOpenRole = ::openRoleFromDetail,
                         onOpenArtist = ::openArtistFromDetail,
                         onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1692,10 +1759,17 @@ private fun Root() {
                         names = names!!,
                         folders = s.folders,
                         root = s.root,
-                        onClose = { linksViewArtId = null },
-                        onOpenArt = ::openArtFromDetail,
+                        onClose = {
+                            linksViewArtId = null
+                            linksViewOnTop = false
+                        },
+                        onOpenArt = { id ->
+                            linksViewOnTop = false
+                            openArtFromDetail(id)
+                        },
                         onAddLinks = { id -> linkPickerSources = listOf(id) },
                         onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
+                        onEditOutgoingLabel = { aId, tId, lbl -> updateLinkLabel(aId, tId, lbl, s) },
                         onExport = { list -> exportBatch(list, s) },
                     )
                 }
@@ -1761,8 +1835,12 @@ private fun Root() {
                 onAddDerived = { id -> addDerivedAsk = id },
                 onUnlink = { id -> unlinkArt(id, s) },
                 onPickSource = { id -> linkPickerSources = listOf(id) },
-                onOpenLinksView = { id -> linksViewArtId = id },
+                onOpenLinksView = { id ->
+                    linksViewArtId = id
+                    linksViewOnTop = true
+                },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
+                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1825,8 +1903,12 @@ private fun Root() {
                 onAddDerived = { id -> addDerivedAsk = id },
                 onUnlink = { id -> unlinkArt(id, s) },
                 onPickSource = { id -> linkPickerSources = listOf(id) },
-                onOpenLinksView = { id -> linksViewArtId = id },
+                onOpenLinksView = { id ->
+                    linksViewArtId = id
+                    linksViewOnTop = true
+                },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
+                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1869,8 +1951,12 @@ private fun Root() {
                 onAddDerived = { id -> addDerivedAsk = id },
                 onUnlink = { id -> unlinkArt(id, s) },
                 onPickSource = { id -> linkPickerSources = listOf(id) },
-                onOpenLinksView = { id -> linksViewArtId = id },
+                onOpenLinksView = { id ->
+                    linksViewArtId = id
+                    linksViewOnTop = true
+                },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
+                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -2114,6 +2200,44 @@ private fun Root() {
                     tick++
                 },
             )
+        }
+
+        linkTwoTargets?.let { (a, b) ->
+            val sc = screen
+            if (sc == null) {
+                linkTwoTargets = null
+            } else {
+                LinkTwoArtsDialog(
+                    artA = a,
+                    artB = b,
+                    lib = sc.lib,
+                    allArts = sc.arts,
+                    onDismiss = { linkTwoTargets = null },
+                    onConfirm = { fromId, toId, lbl ->
+                        linkTwoTargets = null
+                        val r = sc.root
+                        if (r == null) {
+                            toast(ctx, "演示库不能改")
+                            return@LinkTwoArtsDialog
+                        }
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    OperationJournal.run(r, "link", "互相关联") {
+                                        ArtworkCommands.addLinks(r, fromId, listOf(ArtLink(toId, lbl)), sc.tax)
+                                    }
+                                }.getOrElse { false }
+                            }
+                            if (ok) {
+                                toast(ctx, if (lbl.isBlank()) "已建立关联" else "已建立「$lbl」关联")
+                                tick++
+                            } else {
+                                toast(ctx, "关联失败")
+                            }
+                        }
+                    },
+                )
+            }
         }
 
         // 「＋制品」两选一：从相册选新图 / 选库内已有稿件转为制品

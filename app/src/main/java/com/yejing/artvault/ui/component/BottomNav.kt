@@ -182,7 +182,8 @@ fun GaoActionBar(
             BarAction("赋值", count >= 1, primary = true, Modifier.weight(1f), onAssign)
             if (onLink != null) {
                 Spacer(Modifier.width(4.dp))
-                BarAction("关联", count >= 1, primary = false, Modifier.weight(1f), onLink)
+                // 多选态「关联」用于把选中的两份条目互相关联；超过 2 件或不足 2 件自动变灰
+                BarAction("关联", count == 2, primary = false, Modifier.weight(1f), onLink)
             }
             Spacer(Modifier.width(4.dp))
             BarAction("合并", count >= 2, primary = false, Modifier.weight(1f), onMerge)
