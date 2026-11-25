@@ -112,6 +112,8 @@ fun RoleScreen(
     savedScrolls: MutableMap<String, Int> = remember { HashMap() },
     petLabel: String = "附属",
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
+    onOpenRoleGraph: (String) -> Unit = {},
+    onFilterCoRoles: (Set<String>) -> Unit = {},
 ) {
     val role = tax.roles.firstOrNull { it.id == roleId }
     if (role == null) {
@@ -127,6 +129,9 @@ fun RoleScreen(
     var moving by remember(roleId) { mutableStateOf(false) }
     var picking by remember(roleId) { mutableStateOf(false) }
     var cropUri by remember(roleId) { mutableStateOf<android.net.Uri?>(null) }
+    var addingRel by remember(roleId) { mutableStateOf(false) }
+    var inspectingRel by remember(roleId) { mutableStateOf<Pair<RoleRelation, Role>?>(null) }
+    var editingRel by remember(roleId) { mutableStateOf<RoleRelation?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
@@ -396,6 +401,87 @@ fun RoleScreen(
             }
         }
 
+        // ── 人际关系横条（角色关系网入口 + 一键看同框双人稿） ──
+        val myRelations = remember(tax.relations, roleId) { tax.relationsOf(roleId) }
+        val coCounts = remember(arts) { computeCoAppearCounts(arts) }
+        if (!selecting && tax.roles.size >= 2) {
+            LazyRow(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(myRelations.size, key = { myRelations[it].id }) { idx ->
+                    val rel = myRelations[idx]
+                    val otherId = if (rel.fromId == roleId) rel.toId else rel.fromId
+                    val other = tax.roles.firstOrNull { it.id == otherId } ?: return@items
+                    val av = tax.avatarFile(other)
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(CardBg)
+                            .border(0.8.dp, Outline, RoundedCornerShape(50))
+                            .clickable { inspectingRel = rel to other }
+                            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(AccentC),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (av != null) {
+                                AsyncImage(
+                                    model = av,
+                                    contentDescription = other.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(other.name.take(1), style = T.micro, color = Accent)
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(rel.label, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
+                        Text(" · ${other.name}", style = T.micro, color = Paper, maxLines = 1)
+                    }
+                }
+                if (root != null) {
+                    item(key = "rel_add") {
+                        Text(
+                            "＋关系",
+                            style = T.micro,
+                            color = Accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(AccentC)
+                                .border(0.8.dp, AccentC2, RoundedCornerShape(50))
+                                .clickable { addingRel = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                item(key = "rel_graph") {
+                    Text(
+                        "关系网 ›",
+                        style = T.micro,
+                        color = OnMid,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(CHigh)
+                            .border(0.8.dp, Outline, RoundedCornerShape(50))
+                            .clickable { onOpenRoleGraph(roleId) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
         if (tags.isNotEmpty() || extra.isNotEmpty()) {
             LazyRow(
                 Modifier
@@ -546,6 +632,76 @@ fun RoleScreen(
             confirmButton = {
                 TextButton(onClick = { moving = false }) {
                     Text("取消", style = T.label, color = Muted)
+                }
+            },
+        )
+    }
+
+    if (addingRel) {
+        RoleRelationEditDialog(
+            tax = tax,
+            fixedFromId = roleId,
+            onDismiss = { addingRel = false },
+            onConfirm = { fId, tId, lbl, dir, nt ->
+                addingRel = false
+                if (tax.addRelation(fId, tId, lbl, dir, nt) != null) {
+                    toast(ctx, "已添加关系：$lbl")
+                    onChanged()
+                } else {
+                    toast(ctx, "添加失败，检查库目录是否可写")
+                }
+            },
+        )
+    }
+
+    inspectingRel?.let { (rel, other) ->
+        val co = remember(arts, roleId, other.id) {
+            arts.count { roleId in it.roleIds && other.id in it.roleIds }
+        }
+        RoleRelationInspectDialog(
+            currentRole = role,
+            otherRole = other,
+            relation = rel,
+            coCount = co,
+            tax = tax,
+            canEdit = root != null,
+            onDismiss = { inspectingRel = null },
+            onOpenOther = {
+                inspectingRel = null
+                onOpenRole(other.id)
+            },
+            onOpenCoArts = {
+                inspectingRel = null
+                onFilterCoRoles(setOf(roleId, other.id))
+            },
+            onEdit = {
+                inspectingRel = null
+                editingRel = rel
+            },
+            onDelete = {
+                inspectingRel = null
+                if (tax.deleteRelation(rel.id)) {
+                    toast(ctx, "已删除关系")
+                    onChanged()
+                } else {
+                    toast(ctx, "删除失败")
+                }
+            },
+        )
+    }
+
+    editingRel?.let { rel ->
+        RoleRelationEditDialog(
+            tax = tax,
+            editing = rel,
+            onDismiss = { editingRel = null },
+            onConfirm = { _, _, lbl, dir, nt ->
+                editingRel = null
+                if (tax.updateRelation(rel.id, lbl, dir, nt)) {
+                    toast(ctx, "已更新关系")
+                    onChanged()
+                } else {
+                    toast(ctx, "更新失败")
                 }
             },
         )

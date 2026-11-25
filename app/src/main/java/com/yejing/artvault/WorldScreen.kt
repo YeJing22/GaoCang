@@ -83,6 +83,7 @@ fun WorldScreen(
     onOpenRole: (String) -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
+    onOpenRoleGraph: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,6 +125,20 @@ fun WorldScreen(
             Spacer(Modifier.width(Space.xs))
             Text("世界观", style = T.label, color = Muted)
             Spacer(Modifier.weight(1f))
+            if (roles.size >= 2) {
+                Text(
+                    "关系网 ›",
+                    style = T.micro,
+                    color = Accent,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(AccentC)
+                        .clickable { onOpenRoleGraph() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Box {
                 RoundIconButton(
                     GI.More,

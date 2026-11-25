@@ -36,9 +36,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /* ────────────────────────────────────────────────────────────────
  * 一致性自检（「体检」）。
@@ -86,7 +91,7 @@ data class HealthReport(
     }
 }
 
-/** 只读文件头获取原图真实像素尺寸（考虑 EXIF 旋转，不解码像素，速度极快） */
+/** 只读文件头获取原图真实像素尺寸（仅对 JPEG 检查 EXIF 旋转，不解码像素） */
 private fun readBlobSize(file: File): Pair<Int, Int>? = runCatching {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, opts)
@@ -94,7 +99,7 @@ private fun readBlobSize(file: File): Pair<Int, Int>? = runCatching {
     val rawH = opts.outHeight
     if (rawW <= 0 || rawH <= 0) return@runCatching null
     val ext = file.extension.lowercase()
-    val rotated = if (ext in setOf("jpg", "jpeg", "webp", "heic")) {
+    val rotated = if (ext == "jpg" || ext == "jpeg") {
         runCatching {
             val ori = ExifInterface(file.absolutePath)
                 .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -110,6 +115,7 @@ private fun readBlobSize(file: File): Pair<Int, Int>? = runCatching {
 /**
  * 跑一遍全库检查。
  * 每类最多记 [CAP] 条：坏数据的数量本身不重要，现象和样例才重要。
+ * blobs 头尺寸校验改为 4 路并发 + 实时进度回调，避免 2000+ 文件顺序 IO 长时间阻塞。
  */
 suspend fun inspectVault(
     root: File,
@@ -118,11 +124,44 @@ suspend fun inspectVault(
     tags: TagBook,
     folders: FolderBook,
     tax: Taxonomy,
+    onProgress: ((done: Int, total: Int) -> Unit)? = null,
 ): HealthReport = withContext(Dispatchers.IO) {
     val CAP = 20
     val issues = ArrayList<HealthIssue>()
-    val sizeCache = HashMap<String, Pair<Int, Int>?>()
-    fun cachedSize(f: File): Pair<Int, Int>? = sizeCache.getOrPut(f.absolutePath) { readBlobSize(f) }
+    val sizeCache = ConcurrentHashMap<String, Pair<Int, Int>>()
+    val blobDir = File(root, "blobs")
+    val thumbDir = File(root, "thumbs")
+
+    // 先收集所有唯一且存在的原图文件，4 路并发扫头尺寸并上报进度
+    val uniqueBlobs = LinkedHashMap<String, File>()
+    arts.forEach { a ->
+        a.versions.forEach { v ->
+            if (v.blob.isNotBlank()) {
+                val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
+                if (b.isFile) uniqueBlobs.putIfAbsent(b.absolutePath, b)
+            }
+        }
+    }
+    val blobList = uniqueBlobs.values.toList()
+    val totalBlobs = blobList.size
+    onProgress?.invoke(0, totalBlobs)
+    if (totalBlobs > 0) {
+        val doneCounter = AtomicInteger(0)
+        val workers = 4
+        val chunkSize = (totalBlobs + workers - 1) / workers
+        coroutineScope {
+            blobList.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.IO) {
+                    chunk.forEach { f ->
+                        readBlobSize(f)?.let { sizeCache[f.absolutePath] = it }
+                        val d = doneCounter.incrementAndGet()
+                        if (d % 25 == 0 || d == totalBlobs) onProgress?.invoke(d, totalBlobs)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+    fun cachedSize(f: File): Pair<Int, Int>? = sizeCache[f.absolutePath]
     fun add(kind: String, detail: String) {
         if (issues.count { it.kind == kind } < CAP) issues += HealthIssue(kind, detail)
     }
@@ -132,8 +171,6 @@ suspend fun inspectVault(
     if (jsonCount != arts.size) {
         add("稿件文件数与解析数不一致", "目录 $jsonCount 个 .json，实际解析出 ${arts.size} 件（有槽没有版本，或 JSON 坏了）")
     }
-    val blobDir = File(root, "blobs")
-    val thumbDir = File(root, "thumbs")
 
     // blob 总数（跳过 .nomedia 与导入临时目录）
     val blobCount = runCatching {
@@ -166,6 +203,12 @@ suspend fun inspectVault(
         val sys = f.system
         if (sys != null && sys !in VALID_SYSTEM_FOLDER_KEYS) {
             add("系统归档标记未知", "归档「${f.name}」(${f.id}) → system=$sys")
+        }
+    }
+    val validRoleIds = tax.roles.mapTo(HashSet()) { it.id }
+    tax.relations.forEach { rel ->
+        if (rel.fromId !in validRoleIds || rel.toId !in validRoleIds) {
+            add("角色关系悬空", "关系「${rel.label}」(${rel.fromId} → ${rel.toId}) 指向不存在的角色")
         }
     }
 
@@ -388,13 +431,25 @@ fun DoctorDialog(
     val scope = rememberCoroutineScope()
     var report by remember { mutableStateOf<HealthReport?>(null) }
     var running by remember { mutableStateOf(true) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var scanDone by remember { mutableStateOf(0) }
+    var scanTotal by remember { mutableStateOf(0) }
     var confirmPurge by remember { mutableStateOf(false) }
     var purging by remember { mutableStateOf(false) }
     var fixingDims by remember { mutableStateOf(false) }
     val clip = LocalClipboardManager.current
 
     LaunchedEffect(root) {
-        report = inspectVault(root, arts, artists, tags, folders, tax)
+        running = true
+        scanError = null
+        val res = runCatching {
+            inspectVault(root, arts, artists, tags, folders, tax) { d, t ->
+                scanDone = d
+                scanTotal = t
+            }
+        }
+        report = res.getOrNull()
+        scanError = res.exceptionOrNull()?.let { it.message ?: it::class.simpleName }
         running = false
     }
 
@@ -407,7 +462,17 @@ fun DoctorDialog(
             Column {
                 val r = report
                 when {
-                    running || r == null -> Text("正在扫库…", style = T.bodySm, color = Muted)
+                    running -> Text(
+                        if (scanTotal > 0) "正在扫库… $scanDone / $scanTotal" else "正在扫库…",
+                        style = T.bodySm,
+                        color = Muted,
+                    )
+
+                    scanError != null || r == null -> Text(
+                        "检查出错：${scanError ?: "未知原因"}",
+                        style = T.bodySm,
+                        color = Warn,
+                    )
 
                     r.ok -> {
                         Text("全部通过", style = T.body, color = Mint, fontWeight = FontWeight.Medium)

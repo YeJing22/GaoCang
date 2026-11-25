@@ -338,6 +338,38 @@ class CoreDataTest {
     }
 
     @Test
+    fun `taxonomy role relations persist and cascade clean on role delete`() {
+        val vault = tmp.newFolder("role_rel_vault")
+        val taxFile = File(File(vault, "meta").apply { mkdirs() }, "taxonomy.json")
+        val tax = Taxonomy(taxFile).load()
+        val w = tax.addWorld("星海")
+        val rA = tax.addRole("阿尔法", w.id)
+        val rB = tax.addRole("贝塔", w.id)
+        val rC = tax.addRole("伽马", null)
+
+        val rel1 = tax.addRelation(rA.id, rB.id, "CP", directed = false, note = "官配")
+        val rel2 = tax.addRelation(rA.id, rC.id, "师徒", directed = true)
+        assertTrue(rel1 != null && rel2 != null)
+        // 禁止自关联
+        assertTrue(tax.addRelation(rA.id, rA.id, "CP") == null)
+
+        val reloaded = Taxonomy(taxFile).load()
+        assertEquals(2, reloaded.relations.size)
+        assertEquals(2, reloaded.relationsOf(rA.id).size)
+        assertEquals(1, reloaded.relationsOf(rB.id).size)
+        assertEquals("官配", reloaded.relations.first { it.id == rel1!!.id }.note)
+
+        assertTrue(reloaded.updateRelation(rel1!!.id, "挚友", directed = false, note = "青梅竹马"))
+        assertEquals("挚友", Taxonomy(taxFile).load().relations.first { it.id == rel1.id }.label)
+
+        // 删除角色 B 时自动清理涉及 B 的关系边
+        assertTrue(reloaded.deleteRoleEntity(rB.id))
+        val afterDel = Taxonomy(taxFile).load()
+        assertEquals(1, afterDel.relations.size)
+        assertEquals(rC.id, afterDel.relations.first().toId)
+    }
+
+    @Test
     fun `themePreset falls back safely and drives top-level tokens`() {
         assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId(null))
         assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId("unknown_id"))

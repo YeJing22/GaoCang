@@ -17,6 +17,23 @@ data class Role(
     val pet: Boolean = false,
 )
 
+/**
+ * 角色关系边（落在 `meta/taxonomy.json` 顶层 `relations` 数组，天然支持跨世界观角色互链）。
+ * - `directed = false`：对称无向关系（如 CP / 亲友 / 搭档 / 亲属 / 敌对）
+ * - `directed = true` ：有向关系（如 师徒 / 主仆 / 上司 / 暗恋，方向 fromId → toId）
+ */
+data class RoleRelation(
+    val id: String,
+    val fromId: String,
+    val toId: String,
+    val label: String,
+    val directed: Boolean = false,
+    val note: String = "",
+)
+
+/** 角色关系内置快捷标签 */
+val DEFAULT_ROLE_RELATION_LABELS = listOf("CP", "亲友", "搭档", "亲属", "师徒", "主仆", "敌对")
+
 fun newId(): String =
     System.currentTimeMillis().toString(36) + Random.nextInt(46656).toString(36).padStart(3, '0')
 
@@ -28,6 +45,8 @@ class Taxonomy(private val file: File?) {
     var worlds: List<World> = emptyList()
         private set
     var roles: List<Role> = emptyList()
+        private set
+    var relations: List<RoleRelation> = emptyList()
         private set
 
     fun load(): Taxonomy {
@@ -47,6 +66,21 @@ class Taxonomy(private val file: File?) {
                     it.strOrNull("avatar"),
                     it.optBoolean("pet", false),
                 ).takeIf { r -> r.id.isNotBlank() && r.name.isNotBlank() }
+            }
+            relations = o.optJSONArray("relations").objects().mapNotNull {
+                val id = it.strOrNull("id") ?: newId()
+                val fromId = it.strOrNull("from_id") ?: return@mapNotNull null
+                val toId = it.strOrNull("to_id") ?: return@mapNotNull null
+                val label = it.strOrNull("label") ?: return@mapNotNull null
+                if (fromId == toId) return@mapNotNull null
+                RoleRelation(
+                    id = id,
+                    fromId = fromId,
+                    toId = toId,
+                    label = label,
+                    directed = it.optBoolean("directed", false),
+                    note = it.strOrNull("note").orEmpty(),
+                )
             }
         }
         return this
@@ -73,6 +107,23 @@ class Taxonomy(private val file: File?) {
                 a.put(o)
             }
         })
+        if (relations.isNotEmpty()) {
+            o.put("relations", JSONArray().also { a ->
+                relations.forEach { rel ->
+                    a.put(
+                        JSONObject()
+                            .put("id", rel.id)
+                            .put("from_id", rel.fromId)
+                            .put("to_id", rel.toId)
+                            .put("label", rel.label)
+                            .apply {
+                                if (rel.directed) put("directed", true)
+                                if (rel.note.isNotBlank()) put("note", rel.note)
+                            }
+                    )
+                }
+            })
+        }
         f.parentFile?.mkdirs()
         val ok = writeJsonAtomic(f, o)
         android.util.Log.d(
@@ -206,20 +257,73 @@ class Taxonomy(private val file: File?) {
      */
     internal fun deleteRoleEntity(id: String): Boolean = deleteRoleEntities(setOf(id))
 
-    /** 批量版：先写盘，成功后才删头像文件（失败回报 false，调用方负责别清引用） */
+    /** 批量版：先写盘（同时清理涉及被删角色的关系边），成功后才删头像文件 */
     internal fun deleteRoleEntities(ids: Set<String>): Boolean {
         if (ids.isEmpty()) return true
         val victims = roles.filter { it.id in ids }
         if (victims.isEmpty()) return true
-        val before = roles
+        val beforeRoles = roles
+        val beforeRels = relations
         roles = roles.filterNot { it.id in ids }
+        relations = relations.filterNot { it.fromId in ids || it.toId in ids }
         if (!persist()) {
-            roles = before
+            roles = beforeRoles
+            relations = beforeRels
             return false
         }
         victims.forEach { deleteAvatarFile(it) }
         return true
     }
+
+    // ── 角色关系网 CRUD ──────────────────────────────────────────────
+
+    fun addRelation(
+        fromId: String,
+        toId: String,
+        label: String,
+        directed: Boolean = false,
+        note: String = "",
+    ): RoleRelation? {
+        val lbl = label.trim()
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId || lbl.isEmpty()) return null
+        val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim())
+        val before = relations
+        relations = relations + rel
+        if (!persist()) {
+            relations = before
+            return null
+        }
+        return rel
+    }
+
+    fun updateRelation(id: String, label: String, directed: Boolean, note: String): Boolean {
+        val lbl = label.trim()
+        if (lbl.isEmpty()) return false
+        val before = relations
+        if (before.none { it.id == id }) return false
+        relations = before.map {
+            if (it.id == id) it.copy(label = lbl, directed = directed, note = note.trim()) else it
+        }
+        if (!persist()) {
+            relations = before
+            return false
+        }
+        return true
+    }
+
+    fun deleteRelation(id: String): Boolean {
+        val before = relations
+        if (before.none { it.id == id }) return false
+        relations = before.filterNot { it.id == id }
+        if (!persist()) {
+            relations = before
+            return false
+        }
+        return true
+    }
+
+    fun relationsOf(roleId: String): List<RoleRelation> =
+        relations.filter { it.fromId == roleId || it.toId == roleId }
 
     /** 设置/清除头像。relPath 为 null 表示移除 */
     fun setAvatar(id: String, relPath: String?) {

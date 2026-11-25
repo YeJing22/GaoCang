@@ -1,0 +1,1122 @@
+package com.yejing.artvault
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.yejing.artvault.ui.component.ChipPill
+import com.yejing.artvault.ui.component.EmptyState
+import com.yejing.artvault.ui.component.GI
+import com.yejing.artvault.ui.component.HairLine
+import com.yejing.artvault.ui.component.RoundIconButton
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/** 计算一对角色在库里的同框稿件数（不含顺序，A+B == B+A） */
+internal fun computeCoAppearCounts(arts: List<Art>): Map<Pair<String, String>, Int> {
+    val counts = HashMap<Pair<String, String>, Int>()
+    arts.forEach { a ->
+        val rs = a.roleIds.distinct()
+        if (rs.size < 2) return@forEach
+        for (i in 0 until rs.size) {
+            for (j in i + 1 until rs.size) {
+                val k = if (rs[i] < rs[j]) rs[i] to rs[j] else rs[j] to rs[i]
+                counts[k] = (counts[k] ?: 0) + 1
+            }
+        }
+    }
+    return counts
+}
+
+internal fun pairKey(a: String, b: String): Pair<String, String> = if (a < b) a to b else b to a
+
+private val WORLD_RING_COLORS = listOf(
+    Color(0xFFD98B3A),
+    Color(0xFF4BA39B),
+    Color(0xFF8C7AE6),
+    Color(0xFFE06C75),
+    Color(0xFF5C9CE6),
+    Color(0xFFC49A6C),
+)
+
+/**
+ * 角色关系新增 / 编辑弹窗（角色页与角色关系网共用）。
+ * - [editing] 非空为编辑已有关系；为空为新建关系（[fixedFromId] 为发起角色，[initialTargetId] 可预填目标角色）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RoleRelationEditDialog(
+    tax: Taxonomy,
+    fixedFromId: String? = null,
+    initialTargetId: String? = null,
+    editing: RoleRelation? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (fromId: String, toId: String, label: String, directed: Boolean, note: String) -> Unit,
+) {
+    var fromId by remember(fixedFromId, editing) {
+        mutableStateOf(editing?.fromId ?: fixedFromId ?: tax.roles.firstOrNull()?.id.orEmpty())
+    }
+    var toId by remember(initialTargetId, editing) {
+        mutableStateOf(editing?.toId ?: initialTargetId.orEmpty())
+    }
+    var label by remember(editing) { mutableStateOf(editing?.label.orEmpty()) }
+    var directed by remember(editing) { mutableStateOf(editing?.directed ?: false) }
+    var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
+    var roleQuery by remember { mutableStateOf("") }
+
+    val customPool = remember(tax.relations) {
+        tax.relations.map { it.label.trim() }
+            .filter { it.isNotEmpty() && it !in DEFAULT_ROLE_RELATION_LABELS }
+            .distinct()
+            .take(8)
+    }
+    val selectableTargets = remember(tax.roles, fromId, roleQuery) {
+        val q = roleQuery.trim().lowercase()
+        tax.roles.filter { r ->
+            r.id != fromId && (q.isEmpty() || r.name.lowercase().contains(q))
+        }
+    }
+    val canSave = fromId.isNotBlank() && toId.isNotBlank() && fromId != toId && label.trim().isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                if (editing != null) "编辑角色关系" else "添加角色关系",
+                style = T.titleSm,
+                color = Paper,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (editing == null && fixedFromId == null) {
+                    Text("角色 A（发起方）", style = T.micro, color = Muted)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(tax.roles, key = { "from_${it.id}" }) { r ->
+                            ChipPill(r.name, selected = fromId == r.id) {
+                                fromId = r.id
+                                if (toId == r.id) toId = ""
+                            }
+                        }
+                    }
+                }
+                if (editing == null) {
+                    Text(
+                        if (fixedFromId != null) "选择关联角色" else "角色 B（对象）",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                    if (tax.roles.size > 8) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Ink)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            if (roleQuery.isEmpty()) Text("筛选角色名…", style = T.micro, color = Muted)
+                            BasicTextField(
+                                value = roleQuery,
+                                onValueChange = { roleQuery = it },
+                                singleLine = true,
+                                textStyle = T.micro.copy(color = Paper),
+                                cursorBrush = SolidColor(Accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(selectableTargets, key = { "to_${it.id}" }) { r ->
+                            ChipPill(r.name, selected = toId == r.id) { toId = r.id }
+                        }
+                    }
+                } else {
+                    val aName = tax.roleName(editing.fromId) ?: "未知角色"
+                    val bName = tax.roleName(editing.toId) ?: "未知角色"
+                    Text(
+                        "$aName ${if (directed) "→" else "↔"} $bName",
+                        style = T.bodySm,
+                        color = Paper,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                Text("关系标签", style = T.micro, color = Muted)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink)
+                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    if (label.isEmpty()) Text("点下方预设或输入自定义关系词", style = T.micro, color = Muted)
+                    BasicTextField(
+                        value = label,
+                        onValueChange = { label = it.take(12) },
+                        singleLine = true,
+                        textStyle = T.bodySm.copy(color = Paper),
+                        cursorBrush = SolidColor(Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    (DEFAULT_ROLE_RELATION_LABELS + customPool).forEach { preset ->
+                        val sel = label.trim() == preset
+                        Text(
+                            preset,
+                            style = T.micro,
+                            color = if (sel) OnAccent else OnMid,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (sel) Accent else CHigh)
+                                .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
+                                .clickable {
+                                    label = preset
+                                    if (preset in setOf("师徒", "主仆")) directed = true
+                                    else if (preset in setOf("CP", "亲友", "搭档", "亲属", "敌对")) directed = false
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChipPill("无向（对称）", selected = !directed) { directed = false }
+                    ChipPill("有向（A → B）", selected = directed) { directed = true }
+                }
+
+                Text("备注（选填）", style = T.micro, color = Muted)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink)
+                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    if (note.isEmpty()) Text("例如：第三章相识、同宿舍", style = T.micro, color = Muted)
+                    BasicTextField(
+                        value = note,
+                        onValueChange = { note = it.take(60) },
+                        singleLine = true,
+                        textStyle = T.micro.copy(color = Paper),
+                        cursorBrush = SolidColor(Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSave,
+                onClick = { onConfirm(fromId, toId, label.trim(), directed, note.trim()) },
+            ) {
+                Text("保存", style = T.body, color = if (canSave) Accent else Muted)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", style = T.body, color = Muted)
+            }
+        },
+    )
+}
+
+/** 角色页点击某条人际关系后的操作框：直达对方角色页 / 看同框稿 / 编辑 / 删除 */
+@Composable
+fun RoleRelationInspectDialog(
+    currentRole: Role,
+    otherRole: Role,
+    relation: RoleRelation,
+    coCount: Int,
+    tax: Taxonomy,
+    canEdit: Boolean,
+    onDismiss: () -> Unit,
+    onOpenOther: () -> Unit,
+    onOpenCoArts: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val dirDesc = when {
+        !relation.directed -> "${currentRole.name} ↔ ${otherRole.name}"
+        relation.fromId == currentRole.id -> "${currentRole.name} → ${otherRole.name}"
+        else -> "${otherRole.name} → ${currentRole.name}"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val av = tax.avatarFile(otherRole)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(AccentC),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (av != null) {
+                        AsyncImage(
+                            model = av,
+                            contentDescription = otherRole.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(otherRole.name.take(1), style = T.bodySm, color = Accent)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(otherRole.name, style = T.titleSm, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$dirDesc · ${relation.label}", style = T.micro, color = Accent)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (relation.note.isNotBlank()) {
+                    Text(relation.note, style = T.bodySm, color = OnMid)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentC)
+                            .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
+                            .clickable(enabled = coCount > 0) { onOpenCoArts() }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (coCount > 0) "看同框稿 ($coCount)" else "暂无同框稿",
+                            style = T.label,
+                            color = if (coCount > 0) Accent else Muted,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CHigh)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                            .clickable { onOpenOther() }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("进入角色页", style = T.label, color = Paper)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (canEdit) {
+                Row {
+                    TextButton(onClick = onDelete) {
+                        Text("删除", style = T.label, color = Warn)
+                    }
+                    TextButton(onClick = onEdit) {
+                        Text("编辑", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", style = T.label, color = Muted)
+            }
+        },
+    )
+}
+
+/**
+ * 正式全屏「角色关系网」二级页：
+ * - 图谱视图：Canvas 交互画布（力导向初排 + 单指拖节点/拖画布 + 双指缩放 + 点击节点高亮一度关系 + 同框权重线宽）
+ * - 列表视图：清晰罗列全部正式关系与可选「同框自动发现」虚线推荐（一键转正）
+ * - 顶部支持按世界观与关系标签过滤，点击任意关系可一键查看两人同框稿或进入角色页。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RoleGraphScreen(
+    root: File?,
+    tax: Taxonomy,
+    arts: List<Art>,
+    initialFocusRoleId: String? = null,
+    initialWorldId: String? = null,
+    onClose: () -> Unit,
+    onChanged: () -> Unit,
+    onOpenRole: (String) -> Unit,
+    onFilterCoRoles: (Set<String>) -> Unit,
+) {
+    BackHandler { onClose() }
+    val ctx = LocalContext.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val density = LocalDensity.current
+
+    var viewMode by remember { mutableIntStateOf(0) } // 0 = 图谱，1 = 列表
+    var worldFilter by remember(initialWorldId) { mutableStateOf(initialWorldId) }
+    var labelFilter by remember { mutableStateOf<String?>(null) }
+    var showInferred by remember { mutableStateOf(false) }
+    var selectedRoleId by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId) }
+    var addingRel by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    var editingRel by remember { mutableStateOf<RoleRelation?>(null) }
+
+    val coCounts = remember(arts) { computeCoAppearCounts(arts) }
+    val worldColorMap = remember(tax.worlds) {
+        tax.worlds.mapIndexed { idx, w -> w.id to WORLD_RING_COLORS[idx % WORLD_RING_COLORS.size] }.toMap()
+    }
+
+    val visibleRoles = remember(tax.roles, worldFilter) {
+        if (worldFilter == null) tax.roles else tax.roles.filter { it.worldId == worldFilter }
+    }
+    val visibleRoleIds = remember(visibleRoles) { visibleRoles.mapTo(HashSet()) { it.id } }
+
+    val formalEdges = remember(tax.relations, visibleRoleIds, labelFilter) {
+        tax.relations.filter { rel ->
+            rel.fromId in visibleRoleIds && rel.toId in visibleRoleIds &&
+                (labelFilter == null || rel.label == labelFilter)
+        }
+    }
+    val existingPairs = remember(tax.relations) {
+        tax.relations.mapTo(HashSet()) { pairKey(it.fromId, it.toId) }
+    }
+    val inferredPairs = remember(coCounts, visibleRoleIds, existingPairs, showInferred) {
+        if (!showInferred) emptyList()
+        else coCounts.entries
+            .filter { (k, cnt) ->
+                cnt >= 2 && k.first in visibleRoleIds && k.second in visibleRoleIds && k !in existingPairs
+            }
+            .sortedByDescending { it.value }
+            .take(30)
+            .map { Triple(it.key.first, it.key.second, it.value) }
+    }
+    val allLabels = remember(tax.relations) {
+        tax.relations.groupingBy { it.label }.eachCount().entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+
+    // 节点坐标表（逻辑坐标系：以 (0,0) 为中心，半径 ~260）
+    val nodePos = remember { mutableStateMapOf<String, Offset>() }
+    LaunchedEffect(visibleRoles, formalEdges, inferredPairs) {
+        val n = visibleRoles.size
+        if (n == 0) return@LaunchedEffect
+        val radius = max(140f, n * 24f).coerceAtMost(320f)
+        visibleRoles.forEachIndexed { idx, r ->
+            if (r.id !in nodePos) {
+                val angle = (2.0 * PI * idx / n) - PI / 2.0
+                nodePos[r.id] = Offset((radius * cos(angle)).toFloat(), (radius * sin(angle)).toFloat())
+            }
+        }
+        // 轻量力导向微调（36 轮），让关联节点自然靠拢、互不重叠
+        val ids = visibleRoles.map { it.id }
+        val pos = ids.associateWith { nodePos[it] ?: Offset.Zero }.toMutableMap()
+        val edges = formalEdges.map { it.fromId to it.toId } + inferredPairs.map { it.first to it.second }
+        repeat(36) {
+            val disp = ids.associateWith { Offset.Zero }.toMutableMap()
+            for (i in ids.indices) {
+                for (j in i + 1 until ids.size) {
+                    val u = ids[i]
+                    val v = ids[j]
+                    val d = pos.getValue(u) - pos.getValue(v)
+                    val dist = max(12f, hypot(d.x, d.y))
+                    val rep = 14000f / (dist * dist)
+                    val f = Offset(d.x / dist * rep, d.y / dist * rep)
+                    disp[u] = disp.getValue(u) + f
+                    disp[v] = disp.getValue(v) - f
+                }
+            }
+            edges.forEach { (u, v) ->
+                val pu = pos[u] ?: return@forEach
+                val pv = pos[v] ?: return@forEach
+                val d = pu - pv
+                val dist = max(1f, hypot(d.x, d.y))
+                val attr = (dist - 135f) * 0.045f
+                val f = Offset(d.x / dist * attr, d.y / dist * attr)
+                disp[u] = disp.getValue(u) - f
+                disp[v] = disp.getValue(v) + f
+            }
+            ids.forEach { id ->
+                val p = pos.getValue(id)
+                val pull = Offset(-p.x * 0.015f, -p.y * 0.015f)
+                val step = disp.getValue(id) + pull
+                val mag = hypot(step.x, step.y)
+                val clamped = if (mag > 22f) Offset(step.x / mag * 22f, step.y / mag * 22f) else step
+                pos[id] = p + clamped
+            }
+        }
+        pos.forEach { (k, v) -> nodePos[k] = v }
+    }
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .pointerInput(Unit) { detectTapGestures {} },
+    ) {
+        // 顶栏
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
+            Spacer(Modifier.width(Space.xs))
+            Column(Modifier.weight(1f)) {
+                Text("角色关系网", style = T.titleSm, color = Paper)
+                Text(
+                    "${visibleRoles.size} 位角色 · ${formalEdges.size} 条关系",
+                    style = T.micro,
+                    color = Muted,
+                )
+            }
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(CardBg)
+                    .border(0.8.dp, OutlineSoft, RoundedCornerShape(50))
+                    .padding(2.dp),
+            ) {
+                listOf("图谱", "列表").forEachIndexed { idx, txt ->
+                    Text(
+                        txt,
+                        style = T.micro,
+                        color = if (viewMode == idx) Accent else Muted,
+                        fontWeight = if (viewMode == idx) FontWeight.Medium else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (viewMode == idx) AccentC else Color.Transparent)
+                            .clickable { viewMode = idx }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (root != null && tax.roles.size >= 2) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(AccentC)
+                        .border(1.dp, AccentC2, RoundedCornerShape(50))
+                        .clickable { addingRel = selectedRoleId to null }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text("＋关系", style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
+        // 世界观 + 同框发现筛选条
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item {
+                ChipPill("同框推断", selected = showInferred) { showInferred = !showInferred }
+            }
+            item {
+                ChipPill("全部世界观", selected = worldFilter == null) { worldFilter = null }
+            }
+            items(tax.worlds, key = { it.id }) { w ->
+                ChipPill(w.name, selected = worldFilter == w.id) {
+                    worldFilter = if (worldFilter == w.id) null else w.id
+                }
+            }
+        }
+
+        if (allLabels.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item {
+                    ChipPill("全部关系", selected = labelFilter == null) { labelFilter = null }
+                }
+                items(allLabels, key = { it.first }) { (lbl, cnt) ->
+                    ChipPill("$lbl $cnt", selected = labelFilter == lbl) {
+                        labelFilter = if (labelFilter == lbl) null else lbl
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        HairLine(color = OutlineSoft)
+
+        if (visibleRoles.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                EmptyState(title = "还没有角色", sub = "先在「分类 → 世界观·角色」中创建角色")
+            }
+        } else if (viewMode == 0) {
+            // ── 图谱画布视图 ──
+            val isDark = ThemeState.palette.isDark
+            val paperArgb = Paper.toArgb()
+            val mutedArgb = Muted.toArgb()
+            val cardArgb = CardBg.toArgb()
+            val accentColor = Accent
+            val mintColor = Mint
+            val outlineColor = Outline
+            val nodeRadiusPx = with(density) { 24.dp.toPx() }
+            val textPaint = remember(paperArgb) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = paperArgb
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+            }
+            val labelPaint = remember(mutedArgb) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = mutedArgb
+                    textAlign = Paint.Align.CENTER
+                }
+            }
+            val pillPaint = remember(cardArgb) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardArgb }
+            }
+
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                Canvas(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(visibleRoles) {
+                            awaitEachGesture {
+                                val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
+                                fun screenOf(logical: Offset) = center + pan + logical * scale
+                                val hitNode = visibleRoles.firstOrNull { r ->
+                                    val p = nodePos[r.id] ?: return@firstOrNull false
+                                    hypot(
+                                        firstDown.position.x - screenOf(p).x,
+                                        firstDown.position.y - screenOf(p).y,
+                                    ) <= nodeRadiusPx * max(1f, scale) * 1.25f
+                                }
+                                var draggingNodeId = hitNode?.id
+                                var moved = false
+                                var seenMulti = false
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.size >= 2) {
+                                        seenMulti = true
+                                        draggingNodeId = null
+                                        val z = event.calculateZoom()
+                                        val dp = event.calculatePan()
+                                        scale = (scale * z).coerceIn(0.45f, 2.5f)
+                                        pan += dp
+                                        event.changes.forEach { it.consume() }
+                                    } else if (pressed.size == 1 && !seenMulti) {
+                                        val c = pressed.first()
+                                        val delta = c.position - c.previousPosition
+                                        if (hypot(delta.x, delta.y) > 2f) moved = true
+                                        if (moved) {
+                                            if (draggingNodeId != null) {
+                                                val cur = nodePos[draggingNodeId] ?: Offset.Zero
+                                                nodePos[draggingNodeId] = cur + Offset(delta.x / scale, delta.y / scale)
+                                            } else {
+                                                pan += delta
+                                            }
+                                            c.consume()
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+
+                                if (!moved && !seenMulti) {
+                                    selectedRoleId = hitNode?.id
+                                }
+                            }
+                        },
+                ) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    fun toScreen(logical: Offset) = center + pan + logical * scale
+                    val selId = selectedRoleId
+                    val activeNeighbors = if (selId == null) null else buildSet<String> {
+                        add(selId)
+                        formalEdges.forEach {
+                            if (it.fromId == selId) add(it.toId)
+                            if (it.toId == selId) add(it.fromId)
+                        }
+                        inferredPairs.forEach {
+                            if (it.first == selId) add(it.second)
+                            if (it.second == selId) add(it.first)
+                        }
+                    }
+
+                    // 1) 同框推断虚线
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                    inferredPairs.forEach { (u, v, cnt) ->
+                        val pu = nodePos[u]?.let(::toScreen) ?: return@forEach
+                        val pv = nodePos[v]?.let(::toScreen) ?: return@forEach
+                        val focus = selId == null || u == selId || v == selId
+                        drawLine(
+                            color = mintColor.copy(alpha = if (focus) 0.55f else 0.14f),
+                            start = pu,
+                            end = pv,
+                            strokeWidth = (1.5f + min(cnt, 8) * 0.25f) * density.density,
+                            pathEffect = dashEffect,
+                        )
+                    }
+
+                    // 2) 正式关系连线 + 箭头 + 标签胶囊
+                    formalEdges.forEach { rel ->
+                        val pu = nodePos[rel.fromId]?.let(::toScreen) ?: return@forEach
+                        val pv = nodePos[rel.toId]?.let(::toScreen) ?: return@forEach
+                        val focus = selId == null || rel.fromId == selId || rel.toId == selId
+                        val co = coCounts[pairKey(rel.fromId, rel.toId)] ?: 0
+                        val strokeW = (1.8f + min(co, 10) * 0.3f) * density.density
+                        val lineColor = accentColor.copy(alpha = if (focus) 0.85f else 0.16f)
+
+                        val mid = Offset((pu.x + pv.x) / 2f, (pu.y + pv.y) / 2f)
+                        val dx = pv.x - pu.x
+                        val dy = pv.y - pu.y
+                        val dist = max(1f, hypot(dx, dy))
+                        val ctrl = mid + Offset(-dy / dist * 16f, dx / dist * 16f)
+                        val path = Path().apply {
+                            moveTo(pu.x, pu.y)
+                            quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
+                        }
+                        drawPath(path, color = lineColor, style = Stroke(width = strokeW))
+
+                        if (rel.directed) {
+                            val angle = atan2((pv.y - ctrl.y).toDouble(), (pv.x - ctrl.x).toDouble())
+                            val rOff = nodeRadiusPx * scale + 4f
+                            val tip = Offset(
+                                pv.x - (rOff * cos(angle)).toFloat(),
+                                pv.y - (rOff * sin(angle)).toFloat(),
+                            )
+                            val arrowLen = 10f * density.density
+                            val left = Offset(
+                                tip.x - (arrowLen * cos(angle - 0.45)).toFloat(),
+                                tip.y - (arrowLen * sin(angle - 0.45)).toFloat(),
+                            )
+                            val right = Offset(
+                                tip.x - (arrowLen * cos(angle + 0.45)).toFloat(),
+                                tip.y - (arrowLen * sin(angle + 0.45)).toFloat(),
+                            )
+                            drawLine(lineColor, tip, left, strokeWidth = strokeW)
+                            drawLine(lineColor, tip, right, strokeWidth = strokeW)
+                        }
+
+                        if (focus) {
+                            val labelPos = Offset(
+                                0.25f * pu.x + 0.5f * ctrl.x + 0.25f * pv.x,
+                                0.25f * pu.y + 0.5f * ctrl.y + 0.25f * pv.y,
+                            )
+                            labelPaint.textSize = 10.5f * density.density
+                            val tw = labelPaint.measureText(rel.label)
+                            val padX = 6f * density.density
+                            val padY = 3.5f * density.density
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                labelPos.x - tw / 2f - padX,
+                                labelPos.y - labelPaint.textSize / 2f - padY,
+                                labelPos.x + tw / 2f + padX,
+                                labelPos.y + labelPaint.textSize / 2f + padY,
+                                12f,
+                                12f,
+                                pillPaint,
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                rel.label,
+                                labelPos.x,
+                                labelPos.y + labelPaint.textSize * 0.35f,
+                                labelPaint,
+                            )
+                        }
+                    }
+
+                    // 3) 角色节点
+                    visibleRoles.forEach { r ->
+                        val p = nodePos[r.id]?.let(::toScreen) ?: return@forEach
+                        val focused = activeNeighbors == null || r.id in activeNeighbors
+                        val isSel = r.id == selId
+                        val ringColor = (r.worldId?.let { worldColorMap[it] } ?: outlineColor)
+                            .copy(alpha = if (focused) 1f else 0.22f)
+                        val rad = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f)
+                        drawCircle(
+                            color = (if (isDark) Color(0xFF222228) else Color(0xFFF6F1E9)).copy(alpha = if (focused) 1f else 0.35f),
+                            radius = rad,
+                            center = p,
+                        )
+                        drawCircle(
+                            color = ringColor,
+                            radius = rad,
+                            center = p,
+                            style = Stroke(width = (if (isSel) 3.5f else 2f) * density.density),
+                        )
+                        textPaint.alpha = if (focused) 255 else 70
+                        textPaint.textSize = 13f * density.density * scale.coerceIn(0.8f, 1.2f)
+                        drawContext.canvas.nativeCanvas.drawText(
+                            r.name.take(2),
+                            p.x,
+                            p.y + textPaint.textSize * 0.35f,
+                            textPaint,
+                        )
+                        labelPaint.alpha = if (focused) 235 else 65
+                        labelPaint.textSize = 11f * density.density
+                        drawContext.canvas.nativeCanvas.drawText(
+                            r.name.take(8),
+                            p.x,
+                            p.y + rad + 14f * density.density,
+                            labelPaint,
+                        )
+                    }
+                }
+
+                // 选中节点时的底部详情浮卡
+                val selRole = selectedRoleId?.let { id -> visibleRoles.firstOrNull { it.id == id } }
+                if (selRole != null) {
+                    val myRels = formalEdges.filter { it.fromId == selRole.id || it.toId == selRole.id }
+                    val myInferred = inferredPairs.filter { it.first == selRole.id || it.second == selRole.id }
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp + navBottom)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBg)
+                            .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val av = tax.avatarFile(selRole)
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentC),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (av != null) {
+                                    AsyncImage(
+                                        model = av,
+                                        contentDescription = selRole.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(selRole.name.take(1), style = T.bodySm, color = Accent)
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(selRole.name, style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${tax.worldName(selRole.worldId) ?: "未归入世界观"} · ${myRels.size} 条关系",
+                                    style = T.micro,
+                                    color = Muted,
+                                )
+                            }
+                            Text(
+                                "角色页 ›",
+                                style = T.micro,
+                                color = Accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(AccentC)
+                                    .clickable { onOpenRole(selRole.id) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        if (myRels.isNotEmpty() || myInferred.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(myRels, key = { it.id }) { rel ->
+                                    val otherId = if (rel.fromId == selRole.id) rel.toId else rel.fromId
+                                    val otherName = tax.roleName(otherId) ?: "未知"
+                                    val co = coCounts[pairKey(selRole.id, otherId)] ?: 0
+                                    Row(
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(CHigh)
+                                            .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (co > 0) onFilterCoRoles(setOf(selRole.id, otherId))
+                                                else selectedRoleId = otherId
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(rel.label, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
+                                        Text(" · $otherName", style = T.micro, color = Paper)
+                                        if (co > 0) Text(" ($co)", style = T.micro, color = Muted)
+                                    }
+                                }
+                                items(myInferred, key = { "inf_${it.first}_${it.second}" }) { (a, b, cnt) ->
+                                    val otherId = if (a == selRole.id) b else a
+                                    val otherName = tax.roleName(otherId) ?: "未知"
+                                    Row(
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MintC)
+                                            .border(0.8.dp, Mint.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .clickable(enabled = root != null) { addingRel = selRole.id to otherId }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("同框 $cnt · $otherName ＋", style = T.micro, color = Mint)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // ── 列表视图 ──
+            if (formalEdges.isEmpty() && inferredPairs.isEmpty()) {
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    EmptyState(
+                        title = "还没有角色关系",
+                        sub = "点右上角「＋关系」建立人物关系，或打开「同框推断」发现常一起出镜的角色",
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = 24.dp + navBottom,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(formalEdges, key = { it.id }) { rel ->
+                        val rA = tax.roles.firstOrNull { it.id == rel.fromId } ?: return@items
+                        val rB = tax.roles.firstOrNull { it.id == rel.toId } ?: return@items
+                        val co = coCounts[pairKey(rA.id, rB.id)] ?: 0
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CardBg)
+                                .border(0.8.dp, OutlineSoft, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (root != null) editingRel = rel
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(rA.name, style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        if (rel.directed) "  →  " else "  ↔  ",
+                                        style = T.micro,
+                                        color = Muted,
+                                    )
+                                    Text(rB.name, style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        rel.label,
+                                        style = T.micro,
+                                        color = Accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(AccentC)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (rel.note.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(rel.note, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (co > 0) {
+                                Text(
+                                    "同框 $co ›",
+                                    style = T.micro,
+                                    color = OnMid,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CHigh)
+                                        .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                        .clickable { onFilterCoRoles(setOf(rA.id, rB.id)) }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (inferredPairs.isNotEmpty()) {
+                        item(key = "inf_hdr") {
+                            Text(
+                                "同框自动发现（同框 ≥ 2 张，点右侧一键转正）",
+                                style = T.micro,
+                                color = Mint,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+                            )
+                        }
+                        items(inferredPairs, key = { "inf_${it.first}_${it.second}" }) { (a, b, cnt) ->
+                            val rA = tax.roles.firstOrNull { it.id == a } ?: return@items
+                            val rB = tax.roles.firstOrNull { it.id == b } ?: return@items
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CardBg)
+                                    .border(0.8.dp, Mint.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${rA.name}  &  ${rB.name}",
+                                    style = T.bodySm,
+                                    color = Paper,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "同框 $cnt",
+                                    style = T.micro,
+                                    color = Muted,
+                                    modifier = Modifier
+                                        .clickable { onFilterCoRoles(setOf(a, b)) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                                if (root != null) {
+                                    Text(
+                                        "建关系",
+                                        style = T.micro,
+                                        color = Mint,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(MintC)
+                                            .clickable { addingRel = a to b }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    addingRel?.let { (fromInit, toInit) ->
+        RoleRelationEditDialog(
+            tax = tax,
+            fixedFromId = fromInit,
+            initialTargetId = toInit,
+            onDismiss = { addingRel = null },
+            onConfirm = { fId, tId, lbl, dir, nt ->
+                addingRel = null
+                if (tax.addRelation(fId, tId, lbl, dir, nt) != null) {
+                    toast(ctx, "已添加关系：$lbl")
+                    onChanged()
+                } else {
+                    toast(ctx, "添加失败，检查库目录是否可写")
+                }
+            },
+        )
+    }
+
+    editingRel?.let { rel ->
+        RoleRelationEditDialog(
+            tax = tax,
+            editing = rel,
+            onDismiss = { editingRel = null },
+            onConfirm = { _, _, lbl, dir, nt ->
+                editingRel = null
+                if (tax.updateRelation(rel.id, lbl, dir, nt)) {
+                    toast(ctx, "已更新关系")
+                    onChanged()
+                } else {
+                    toast(ctx, "更新失败")
+                }
+            },
+        )
+    }
+}

@@ -302,6 +302,8 @@ private fun Root() {
     var linkPickerSources by remember { mutableStateOf<List<String>?>(null) }
     /** 正式「关联视图」二级页：非空时为中心锚点条目 id */
     var linksViewArtId by remember { mutableStateOf<String?>(null) }
+    /** 正式「角色关系网」二级页：非空时为 (focusRoleId, initialWorldId) */
+    var roleGraphTarget by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     /** 通用「点一张稿」模式（取字套用 / 移入版本） */
     var pickArt by remember { mutableStateOf<PickArt?>(null) }
     /** 点「＋制品」后的两选一弹窗（非空 = 原稿 id） */
@@ -598,7 +600,7 @@ private fun Root() {
         (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker ||
             searchOpen || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
             folderView != null || artistView != null || showTrash || showHistory ||
-            linkPickerSources != null || linksViewArtId != null)
+            linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
 
     val overlayOpen = floatOpen || fullOpen
 
@@ -1699,6 +1701,28 @@ private fun Root() {
                 }
             }
 
+            roleGraphTarget != null && s != null -> {
+                val (focusRoleId, initWorldId) = roleGraphTarget!!
+                RoleGraphScreen(
+                    root = s.root,
+                    tax = s.tax,
+                    arts = s.arts,
+                    initialFocusRoleId = focusRoleId,
+                    initialWorldId = initWorldId,
+                    onClose = { roleGraphTarget = null },
+                    onChanged = { tick++ },
+                    onOpenRole = { rId ->
+                        roleGraphTarget = null
+                        roleOpenId = null
+                        roleViewId = rId
+                    },
+                    onFilterCoRoles = { rIds ->
+                        roleGraphTarget = null
+                        filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, sort = filter.sort))
+                    },
+                )
+            }
+
             roleViewId != null && s != null -> RoleScreen(
                 roleId = roleViewId!!,
                 root = s.root,
@@ -1744,6 +1768,10 @@ private fun Root() {
                 savedScrolls = detailScrolls,
             onMoveVersionsToArt = ::enterMoveVersions,
                 petLabel = petLabel,
+                onOpenRoleGraph = { rId -> roleGraphTarget = rId to null },
+                onFilterCoRoles = { rIds ->
+                    filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, sort = filter.sort))
+                },
             )
 
             worldView != null && s != null -> WorldScreen(
@@ -1757,6 +1785,7 @@ private fun Root() {
                 },
                 onClose = { worldView = null },
                 onChanged = { tick++ },
+                onOpenRoleGraph = { roleGraphTarget = null to worldView!!.worldId },
             )
 
             artistView != null && s != null -> ArtistScreen(
