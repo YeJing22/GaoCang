@@ -1,0 +1,295 @@
+package com.yejing.artvault
+
+import androidx.compose.animation.Animatable
+import androidx.compose.animation.core.Animatable as FloatAnimatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/**
+ * 独立于系统「动画程序时长缩放」的动效引擎（借鉴 FlClash / Material 3 Expressive 手感）：
+ *
+ * Android 开发者选项关闭所有系统过渡动画（ANIMATOR_DURATION_SCALE = 0x）时，
+ * Compose 默认的 animate*AsState / AnimatedVisibility 会全部瞬间跳变（0ms）。
+ * 本文件所有原语统一在 [FixedMotionScale]（scaleFactor = 1f）下驱动 [Animatable]，
+ * 保证即使系统关闭了全部过渡动画，App 内部依然拥有丝滑的物理弹簧与淡入淡出。
+ */
+object FixedMotionScale : MotionDurationScale {
+    override val scaleFactor: Float = 1f
+}
+
+/** 通用跟手弹簧：轻微回弹、利落收尾 */
+val MotionSpring: AnimationSpec<Float> = spring(
+    dampingRatio = 0.78f,
+    stiffness = 460f,
+)
+
+/** 较柔和的弹性（用于滑块 / 胶囊切换） */
+val GlideSpring: AnimationSpec<Float> = spring(
+    dampingRatio = 0.80f,
+    stiffness = 380f,
+)
+
+/** 不受系统动画缩放影响的 Float 状态动画 */
+@Composable
+fun rememberAppFloatAsState(
+    targetValue: Float,
+    animationSpec: AnimationSpec<Float> = MotionSpring,
+): State<Float> {
+    val anim = remember { FloatAnimatable(targetValue) }
+    LaunchedEffect(targetValue) {
+        withContext(FixedMotionScale) {
+            anim.animateTo(targetValue, animationSpec)
+        }
+    }
+    return anim.asState()
+}
+
+/** 不受系统动画缩放影响的 Dp 状态动画 */
+@Composable
+fun rememberAppDpAsState(
+    targetValue: Dp,
+    animationSpec: AnimationSpec<Float> = MotionSpring,
+): State<Dp> {
+    val raw by rememberAppFloatAsState(targetValue.value, animationSpec)
+    return remember { derivedStateOf { raw.dp } }
+}
+
+/** 不受系统动画缩放影响的 Color 状态动画 */
+@Composable
+fun rememberAppColorAsState(
+    targetValue: Color,
+    durationMillis: Int = 220,
+): State<Color> {
+    val anim = remember { Animatable(targetValue) }
+    LaunchedEffect(targetValue) {
+        withContext(FixedMotionScale) {
+            anim.animateTo(targetValue, tween(durationMillis, easing = FastOutSlowInEasing))
+        }
+    }
+    return anim.asState()
+}
+
+/**
+ * 轻按缩放回弹 + 可选轻触觉反馈（FlClash 卡片/按钮按压手感）。
+ * 仅观察 InteractionSource，不消费手势，不会抢占滚动或长按。
+ */
+fun Modifier.pressBounce(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.96f,
+    hapticOnPress: Boolean = false,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(pressed) {
+        if (pressed && hapticOnPress) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val scale by rememberAppFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * 页面 / Tab 切换入场过渡容器（Shared Axis 轻淡入 + 微缩放 + 微上浮）：
+ * - 不使用双分支同时驻留的 AnimatedContent，避免 BackHandler 顺序冲突与额外内存占用；
+ * - 每次 [key] 变化时在 [FixedMotionScale] 下播放 190ms 丝滑入场动画。
+ */
+@Composable
+fun AppTransitionContainer(
+    key: Any?,
+    modifier: Modifier = Modifier,
+    liftDp: Dp = 8.dp,
+    startScale: Float = 0.985f,
+    durationMillis: Int = 190,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val alpha = remember { FloatAnimatable(1f) }
+    val progress = remember { FloatAnimatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(key) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
+        withContext(FixedMotionScale) {
+            alpha.snapTo(0.15f)
+            progress.snapTo(0f)
+            launch { alpha.animateTo(1f, tween(durationMillis, easing = FastOutSlowInEasing)) }
+            launch { progress.animateTo(1f, tween(durationMillis + 30, easing = FastOutSlowInEasing)) }
+        }
+    }
+
+    val liftPx = with(density) { liftDp.toPx() }
+    Box(
+        modifier = modifier.graphicsLayer {
+            this.alpha = alpha.value
+            val p = progress.value
+            val s = startScale + (1f - startScale) * p
+            scaleX = s
+            scaleY = s
+            translationY = liftPx * (1f - p)
+        },
+    ) {
+        content()
+    }
+}
+
+/**
+ * 仪表盘数字滚轮过渡（统计页年份/维度切换时，金额与件数轻柔上滑淡入）。
+ */
+@Composable
+fun AppRollingNumber(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = 1,
+) {
+    val density = LocalDensity.current
+    val anim = remember { FloatAnimatable(1f) }
+    var prev by remember { mutableStateOf(text) }
+
+    LaunchedEffect(text) {
+        if (text == prev) return@LaunchedEffect
+        prev = text
+        withContext(FixedMotionScale) {
+            anim.snapTo(0f)
+            anim.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val slidePx = with(density) { 10.dp.toPx() }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        fontWeight = fontWeight,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.graphicsLayer {
+            val p = anim.value
+            alpha = 0.25f + 0.75f * p
+            translationY = slidePx * (1f - p)
+        },
+    )
+}
+
+/**
+ * FlClash 风格弹性滑块分段控件：选中背景药丸带物理弹簧滑移，不受系统动画开关影响。
+ */
+@Composable
+fun AppSpringSegmentBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 40.dp,
+) {
+    if (labels.isEmpty()) return
+    val clamped = selectedIndex.coerceIn(0, labels.lastIndex)
+    val animatedIndex by rememberAppFloatAsState(clamped.toFloat(), GlideSpring)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+            .padding(3.dp),
+    ) {
+        val segW = maxWidth / labels.size
+        val density = LocalDensity.current
+        // 弹性滑块底板
+        Box(
+            Modifier
+                .offset { IntOffset((animatedIndex * with(density) { segW.toPx() }).roundToInt(), 0) }
+                .width(segW)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(11.dp))
+                .background(AccentC)
+                .border(0.8.dp, AccentC2, RoundedCornerShape(11.dp)),
+        )
+        Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+            labels.forEachIndexed { idx, label ->
+                val sel = idx == clamped
+                val txtColor by rememberAppColorAsState(if (sel) Accent else Muted, 180)
+                val interaction = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                        ) { onSelect(idx) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = T.label,
+                        color = txtColor,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}

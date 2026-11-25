@@ -159,46 +159,34 @@ fun StatsScreen(
             )
 
             Spacer(Modifier.height(14.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(CardBg)
-                    .padding(3.dp),
-            ) {
-                listOf("概览", "画师").forEachIndexed { i, label ->
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (tab == i) AccentC else Color.Transparent)
-                            .clickable { tab = i },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            style = T.bodySm,
-                            color = if (tab == i) Accent else Muted,
-                            fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
-                        )
-                    }
-                }
-            }
+            AppSpringSegmentBar(
+                labels = listOf("概览", "画师"),
+                selectedIndex = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = 16.dp),
+                height = 42.dp,
+            )
             Spacer(Modifier.height(Space.m))
         }
 
-        if (tab == 0) {
-            OverviewTab(arts = counted, tax = tax, navBottom = navBottom)
-        } else {
-            ArtistTab(
-                stats = stats,
-                noArtist = noArtist,
-                lib = lib,
-                navBottom = navBottom,
-                onOpen = onOpenArtist,
-            )
+        AppTransitionContainer(
+            key = tab,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            liftDp = 6.dp,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                if (tab == 0) {
+                    OverviewTab(arts = counted, tax = tax, navBottom = navBottom)
+                } else {
+                    ArtistTab(
+                        stats = stats,
+                        noArtist = noArtist,
+                        lib = lib,
+                        navBottom = navBottom,
+                        onOpen = onOpenArtist,
+                    )
+                }
+            }
         }
     }
 }
@@ -275,6 +263,7 @@ private fun ColumnScope.OverviewTab(arts: List<Art>, tax: Taxonomy, navBottom: D
                             Text("$n 件 · $pct%", style = T.num, color = Muted)
                         }
                         Spacer(Modifier.height(Space.xs))
+                        val animFrac by rememberAppFloatAsState(n.toFloat() / maxCount, GlideSpring)
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -284,7 +273,7 @@ private fun ColumnScope.OverviewTab(arts: List<Art>, tax: Taxonomy, navBottom: D
                         ) {
                             Box(
                                 Modifier
-                                    .fillMaxWidth(n.toFloat() / maxCount)
+                                    .fillMaxWidth(animFrac.coerceIn(0f, 1f))
                                     .height(6.dp)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(color)
@@ -314,14 +303,14 @@ private fun AssetHeroCard(
     max: Long?,
     sixMonths: SixMonthSpend,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(CardBg)
-            .border(1.dp, Accent.copy(alpha = 0.3f), shape)
-            .padding(16.dp),
+            .border(1.dp, Accent.copy(alpha = 0.28f), shape)
+            .padding(18.dp),
     ) {
         if (artCount == 0) {
             Text("还没有稿件", style = T.bodySm, color = Muted)
@@ -370,12 +359,10 @@ private fun AssetHeroCard(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                if (pricedCount == 0) "—" else "¥%,d".format(Locale.US, total),
+            AppRollingNumber(
+                text = if (pricedCount == 0) "—" else "¥%,d".format(Locale.US, total),
                 style = T.display.copy(fontFeatureSettings = "tnum"),
                 color = Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(Space.m))

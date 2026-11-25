@@ -283,33 +283,13 @@ fun TaxonomyScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(CardBg)
-                        .padding(3.dp),
-                ) {
-                    listOf("世界观·角色", "画师·标签", "文件夹").forEachIndexed { i, label ->
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (tab == i) AccentC else Color.Transparent)
-                                .clickable { tab = i },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                label,
-                                style = T.bodySm,
-                                color = if (tab == i) Accent else Muted,
-                                fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
-                            )
-                        }
-                    }
-                }
+                AppSpringSegmentBar(
+                    labels = listOf("世界观·角色", "画师·标签", "文件夹"),
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    height = 42.dp,
+                )
                 Spacer(Modifier.height(Space.m))
             }
         }

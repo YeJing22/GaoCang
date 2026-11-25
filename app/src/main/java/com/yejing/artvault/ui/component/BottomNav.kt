@@ -3,31 +3,41 @@ package com.yejing.artvault.ui.component
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yejing.artvault.Accent
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
+import com.yejing.artvault.GlideSpring
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Muted
 import com.yejing.artvault.OnAccent
@@ -36,6 +46,10 @@ import com.yejing.artvault.Paper
 import com.yejing.artvault.RimBrush
 import com.yejing.artvault.T
 import com.yejing.artvault.Warn
+import com.yejing.artvault.pressBounce
+import com.yejing.artvault.rememberAppColorAsState
+import com.yejing.artvault.rememberAppFloatAsState
+import kotlin.math.roundToInt
 
 data class NavDest(val icon: GI, val label: String)
 
@@ -109,50 +123,86 @@ fun GaoBottomBar(
     onCapture: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 5 等分槽位：[稿库=0, 分类=1, 录入=2, 账本=3, 我的=4]
+    val slot = if (selected < 2) selected else selected + 1
+    val animSlot by rememberAppFloatAsState(slot.toFloat(), GlideSpring)
+    val density = LocalDensity.current
+
     BarShell(modifier) {
-        NavItem(NavDests[0], selected == 0) { onSelect(0) }
-        NavItem(NavDests[1], selected == 1) { onSelect(1) }
-        CaptureItem(onCapture)
-        NavItem(NavDests[2], selected == 2) { onSelect(2) }
-        NavItem(NavDests[3], selected == 3) { onSelect(3) }
+        BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight()) {
+            val slotW = maxWidth / 5f
+            val pillW = (slotW - 10.dp).coerceAtLeast(48.dp)
+            val pillPad = (slotW - pillW) / 2f
+            val xPx = with(density) { (animSlot * slotW.value + pillPad.value).dp.toPx() }.roundToInt()
+
+            // FlClash / M3 风格弹性滑动药丸指示器（无视系统动画缩放）
+            Box(
+                Modifier
+                    .offset { IntOffset(xPx, 0) }
+                    .align(Alignment.CenterStart)
+                    .width(pillW)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CHigh),
+            )
+
+            Row(
+                Modifier.fillMaxWidth().fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NavItem(NavDests[0], selected == 0) { onSelect(0) }
+                NavItem(NavDests[1], selected == 1) { onSelect(1) }
+                CaptureItem(onCapture)
+                NavItem(NavDests[2], selected == 2) { onSelect(2) }
+                NavItem(NavDests[3], selected == 3) { onSelect(3) }
+            }
+        }
     }
 }
 
 @Composable
 private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Unit) {
-    // 选中用纯白而不是强调色：底栏常驻，它一亮，整屏就只剩「价格」一种被点亮的颜色
-    val tint = if (selected) Paper else Muted
+    val tint by rememberAppColorAsState(if (selected) Paper else Muted, 180)
+    val iconScale by rememberAppFloatAsState(if (selected) 1.08f else 1f)
+    val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .weight(1f)
             .height(BarHeight)
-            .clickable(onClick = onClick),
+            .pressBounce(interaction, pressedScale = 0.94f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) CHigh else Color.Transparent)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            GIcon(dest.icon, tint, size = 20.dp)
+            Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
+                GIcon(dest.icon, tint, size = 20.dp)
+            }
             Spacer(Modifier.height(3.dp))
-            Text(dest.label, fontSize = 10.sp, color = tint)
+            Text(
+                dest.label,
+                fontSize = 10.sp,
+                color = tint,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            )
         }
     }
 }
 
-/** 中间那颗：实心主色、48×40、圆角 14。没有文字，图标自己说话。 */
+/** 中间那颗：实心主色、48×40、圆角 14。带轻按缩放回弹与触觉反馈。 */
 @Composable
 private fun RowScope.CaptureItem(onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Box(Modifier.weight(1f).height(BarHeight), contentAlignment = Alignment.Center) {
         Box(
             Modifier
                 .size(width = 48.dp, height = 40.dp)
+                .pressBounce(interaction, pressedScale = 0.91f, hapticOnPress = true)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Accent)
-                .clickable(onClick = onClick),
+                .clickable(interactionSource = interaction, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             GIcon(GI.Plus, OnAccent, size = 21.dp, strokeWidth = 2.1f)

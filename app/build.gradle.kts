@@ -25,7 +25,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yejing.artvault"
+        applicationId = "com.yejing.artvault.motion"
         minSdk = 28
         targetSdk = 35
         versionCode = 4

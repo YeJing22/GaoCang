@@ -1002,6 +1002,7 @@ private fun Root() {
                 color = Accent,
             )
         } else {
+            ThemeAnimator()
             val barsVisible = !fullOpen && !detailOpen && !selecting
 
             // 稿库 Tab 始终保活在底层：切到「分类 / 统计 / 我的」时由不透明 Ink 层覆盖并拦截触摸，
@@ -1044,6 +1045,7 @@ private fun Root() {
                         .background(Ink)
                         .pointerInput(Unit) { detectTapGestures {} },
                 ) {
+                    AppTransitionContainer(key = tab, modifier = Modifier.fillMaxSize(), liftDp = 6.dp) {
                     when (tab) {
                         1 -> TaxonomyScreen(
                     tax = s.tax,
@@ -1133,6 +1135,7 @@ private fun Root() {
                     },
                 )
                     }
+                    }
                 }
             }
 
@@ -1173,6 +1176,7 @@ private fun Root() {
     if (folderView != null && s != null) folderView.let { fv ->
             val lockedFolder = fv!!.folderId ?: UNSORTED_FOLDER
             val lockedKind = if (fv.folderId != null && s.folders.byId(fv.folderId)?.system != null) KindFilter.All else null
+            AppTransitionContainer(key = fv.folderId ?: "unsorted", modifier = Modifier.fillMaxSize()) {
             FolderScreen(
             folderId = fv.folderId,
             root = s.root,
@@ -1226,9 +1230,34 @@ private fun Root() {
             savedScrolls = detailScrolls,
             onMoveVersionsToArt = ::enterMoveVersions,
             )
+            }
         }
 
-
+        val overlayKey: String? = when {
+            linkPickerSources != null && s != null -> "linkPicker"
+            versionOf != null && s != null -> "version:$versionOf"
+            showTrash && s != null -> "trash"
+            showHistory && s != null -> "history"
+            showDirPicker -> "dirPicker"
+            showMedia -> "media"
+            assignTargets != null && s != null -> "assign"
+            mergeTargets != null && s != null -> "merge"
+            editId != null && s?.root != null -> "edit:$editId"
+            picked != null && s != null -> "capture"
+            roleGraphTarget != null && s != null -> "roleGraph:$roleGraphTarget"
+            linksViewOnTop && linksViewArtId != null && s != null -> "linksTop:$linksViewArtId"
+            linkedArtId != null && s != null -> "linked:$linkedArtId"
+            linksViewArtId != null && s != null -> "links:$linksViewArtId"
+            roleViewId != null && s != null -> "role:$roleViewId"
+            worldView != null && s != null -> "world:$worldView"
+            artistView != null && s != null -> "artist:$artistView"
+            detailOpen && s != null -> "detail"
+            searchOpen && s != null -> "search"
+            showSimilar && s != null -> "similar"
+            else -> null
+        }
+        if (overlayKey != null) {
+        AppTransitionContainer(key = overlayKey, modifier = Modifier.fillMaxSize()) {
         when {
             linkPickerSources != null && s != null -> {
                 val srcIds = linkPickerSources!!
@@ -2104,6 +2133,8 @@ private fun Root() {
                 },
                 onClose = { showSimilar = false },
             )
+        }
+        }
         }
 
         // 屏幕取字：识别完先问一句。很多图早就导入过了，默认走"新建"会让人卡在选图那一步

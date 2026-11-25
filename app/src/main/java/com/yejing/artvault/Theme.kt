@@ -1,10 +1,18 @@
 package com.yejing.artvault
 
+import androidx.compose.animation.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import kotlinx.coroutines.withContext
 
 /**
  * 完整主题色板契约。
@@ -257,9 +265,57 @@ enum class ThemePreset(
 object ThemeState {
     var preset by mutableStateOf(ThemePreset.WarmPaper)
 
-    val palette: ThemePalette get() = preset.palette
+    /** 主题切换 300ms 过渡期间的插值色板；静止时为 null（零额外开销） */
+    internal var transitionPalette by mutableStateOf<ThemePalette?>(null)
+
+    val palette: ThemePalette get() = transitionPalette ?: preset.palette
 
     fun apply(id: String?) {
         preset = ThemePreset.fromId(id)
+    }
+}
+
+/**
+ * 挂载在根界面一次：监听 [ThemeState.preset] 变化，在 [FixedMotionScale] 下做 300ms 色彩平滑晕染。
+ * 静止时不产生任何重组或动画开销。
+ */
+@Composable
+fun ThemeAnimator() {
+    val target = ThemeState.preset
+    var settled by remember { mutableStateOf(target) }
+    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
+
+    LaunchedEffect(target) {
+        if (target == settled) return@LaunchedEffect
+        val from = ThemeState.transitionPalette ?: settled.palette
+        val to = target.palette
+        withContext(FixedMotionScale) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                1f,
+                tween(durationMillis = 300, easing = FastOutSlowInEasing),
+            ) {
+                val f = value
+                ThemeState.transitionPalette = to.copy(
+                    ink = lerp(from.ink, to.ink, f),
+                    cardBg = lerp(from.cardBg, to.cardBg, f),
+                    cHigh = lerp(from.cHigh, to.cHigh, f),
+                    outline = lerp(from.outline, to.outline, f),
+                    outlineSoft = lerp(from.outlineSoft, to.outlineSoft, f),
+                    paper = lerp(from.paper, to.paper, f),
+                    onMid = lerp(from.onMid, to.onMid, f),
+                    muted = lerp(from.muted, to.muted, f),
+                    accent = lerp(from.accent, to.accent, f),
+                    accentC = lerp(from.accentC, to.accentC, f),
+                    accentC2 = lerp(from.accentC2, to.accentC2, f),
+                    onAccent = lerp(from.onAccent, to.onAccent, f),
+                    mint = lerp(from.mint, to.mint, f),
+                    amber = lerp(from.amber, to.amber, f),
+                    warn = lerp(from.warn, to.warn, f),
+                )
+            }
+        }
+        ThemeState.transitionPalette = null
+        settled = target
     }
 }

@@ -69,6 +69,11 @@ import com.yejing.artvault.Paper
 import com.yejing.artvault.RimBrush
 import com.yejing.artvault.T
 import com.yejing.artvault.ThemeState
+import com.yejing.artvault.pressBounce
+import com.yejing.artvault.rememberAppColorAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 
 /** 胶囊 chip。选中 = 主色文字 + 主色容器，不再用实心亮块压眼。 */
 @Composable
@@ -83,22 +88,26 @@ fun ChipPill(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val bgColor by rememberAppColorAsState(if (selected) Accent else CardBg, 180)
+    val bdColor by rememberAppColorAsState(if (selected) Accent else Outline, 180)
+    val txtColor by rememberAppColorAsState(if (selected) OnAccent else OnMid, 180)
     val clickMod = if (onLongClick == null) {
-        Modifier.clickable(onClick = onClick)
+        Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
     } else {
-        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
     }
     Row(
         modifier = modifier
+            .pressBounce(interaction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(50))
-            // 选中 = 实心强调色 + 反色字。以前是「主色容器底 + 主色字」，必须靠一圈描边才看得出边界；
-            // 实心块是成熟产品表达「选中」的通用做法（Spotify / Apple Music / 小红书都这么干）。
-            .background(if (selected) Accent else CardBg)
-            .border(
-                1.dp,
-                if (selected) Accent else Outline,
-                RoundedCornerShape(50),
-            )
+            .background(bgColor)
+            .border(1.dp, bdColor, RoundedCornerShape(50))
             .then(clickMod)
             .padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -108,7 +117,7 @@ fun ChipPill(
         Text(
             text,
             style = T.label,
-            color = if (selected) OnAccent else OnMid,
+            color = txtColor,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -218,16 +227,18 @@ fun RoundIconButton(
     iconSize: Dp = 19.dp,
     filled: Boolean = false,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier
             .size(size)
+            .pressBounce(interaction, pressedScale = 0.90f)
             .clip(CircleShape)
             .background(background)
             .then(
                 if (background.alpha >= 0.99f) Modifier.border(1.dp, Outline, CircleShape)
                 else Modifier
             )
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { GIcon(icon, tint, size = iconSize, filled = filled) }
 }
@@ -243,13 +254,20 @@ fun PrimaryButton(
     container: Color = Accent,
     content: Color = OnAccent,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier
             .fillMaxWidth()
             .height(50.dp)
+            .pressBounce(interaction, pressedScale = 0.97f, hapticOnPress = enabled && !loading)
             .clip(RoundedCornerShape(14.dp))
             .background(if (enabled) container else CHigh)
-            .clickable(enabled = enabled && !loading, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled && !loading,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {

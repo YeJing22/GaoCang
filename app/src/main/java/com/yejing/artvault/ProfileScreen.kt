@@ -160,13 +160,14 @@ fun ProfileScreen(
         ) {
             Spacer(Modifier.height(14.dp))
 
-            // ── 库状态 ──
+            // ── 库状态（Bento 主卡）──
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(CardBg)
-                    .padding(16.dp),
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                    .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -215,8 +216,9 @@ fun ProfileScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 SettingRow(
@@ -906,6 +908,7 @@ private fun ProfileSubPage(
 ) {
     BackHandler { onBack() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    AppTransitionContainer(key = title, modifier = Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -937,6 +940,7 @@ private fun ProfileSubPage(
             content()
         }
     }
+    }
 }
 
 @Composable
@@ -944,9 +948,9 @@ private fun SubGroupCard(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(CardBg)
-            .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+            .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         content()
