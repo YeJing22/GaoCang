@@ -57,6 +57,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -165,7 +169,7 @@ fun RoleRelationEditDialog(
     editing: RoleRelation? = null,
     rolePool: List<Role> = tax.roles,
     onDismiss: () -> Unit,
-    onConfirm: (fromId: String, toId: String, label: String, directed: Boolean, note: String) -> Unit,
+    onConfirm: (fromId: String, toId: String, label: String, directed: Boolean, note: String, lineStyle: String) -> Unit,
 ) {
     var fromId by remember(fixedFromId, editing, rolePool) {
         mutableStateOf(editing?.fromId ?: fixedFromId ?: rolePool.firstOrNull()?.id.orEmpty())
@@ -177,6 +181,7 @@ fun RoleRelationEditDialog(
     var directed by remember(editing) { mutableStateOf(editing?.directed ?: false) }
     /** 有向关系时是否反转方向（B → A），便于在角色 A 页面直接添加双向各自的单向关系 */
     var reversed by remember(editing) { mutableStateOf(false) }
+    var lineStyle by remember(editing) { mutableStateOf(editing?.lineStyle ?: "solid") }
     var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
     var roleQuery by remember { mutableStateOf("") }
 
@@ -327,6 +332,16 @@ fun RoleRelationEditDialog(
                     )
                 }
 
+                Text("连线样式", style = T.micro, color = Muted)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChipPill("实线", selected = lineStyle == "solid") { lineStyle = "solid" }
+                    ChipPill("虚线", selected = lineStyle == "dashed") { lineStyle = "dashed" }
+                    ChipPill("双线", selected = lineStyle == "double") { lineStyle = "double" }
+                }
+
                 Text("备注（选填）", style = T.micro, color = Muted)
                 Box(
                     Modifier
@@ -354,7 +369,7 @@ fun RoleRelationEditDialog(
                 onClick = {
                     val actualFrom = if (directed && reversed && editing == null) toId else fromId
                     val actualTo = if (directed && reversed && editing == null) fromId else toId
-                    onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim())
+                    onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim(), lineStyle)
                 },
             ) {
                 Text("保存", style = T.body, color = if (canSave) Accent else Muted)
@@ -368,26 +383,22 @@ fun RoleRelationEditDialog(
     )
 }
 
-/** 角色页点击某条人际关系后的操作框：直达对方角色页 / 看同框稿 / 编辑 / 删除 */
+/** 角色页点击某位关联角色后的合并操作框：同时列出两人间全部关系（支持双单向各自编辑/删除/补充）+ 直达角色页 / 看同框稿 */
 @Composable
 fun RoleRelationInspectDialog(
     currentRole: Role,
     otherRole: Role,
-    relation: RoleRelation,
+    relations: List<RoleRelation>,
     coCount: Int,
     tax: Taxonomy,
     canEdit: Boolean,
     onDismiss: () -> Unit,
     onOpenOther: () -> Unit,
     onOpenCoArts: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onAddMore: () -> Unit,
+    onEdit: (RoleRelation) -> Unit,
+    onDelete: (RoleRelation) -> Unit,
 ) {
-    val dirDesc = when {
-        !relation.directed -> "${currentRole.name} ↔ ${otherRole.name}"
-        relation.fromId == currentRole.id -> "${currentRole.name} → ${otherRole.name}"
-        else -> "${otherRole.name} → ${currentRole.name}"
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
@@ -416,14 +427,59 @@ fun RoleRelationInspectDialog(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(otherRole.name, style = T.titleSm, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("$dirDesc · ${relation.label}", style = T.micro, color = Accent)
+                    Text("与「${currentRole.name}」的 ${relations.size} 条关系", style = T.micro, color = Muted)
                 }
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (relation.note.isNotBlank()) {
-                    Text(relation.note, style = T.bodySm, color = OnMid)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                relations.forEach { rel ->
+                    val dirDesc = when {
+                        !rel.directed -> "${currentRole.name} ↔ ${otherRole.name}"
+                        rel.fromId == currentRole.id -> "${currentRole.name} → ${otherRole.name}"
+                        else -> "${otherRole.name} → ${currentRole.name}"
+                    }
+                    val styleBadge = when (rel.lineStyle) {
+                        "dashed" -> "虚线"
+                        "double" -> "双线"
+                        else -> null
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Ink)
+                            .border(0.8.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(rel.label, style = T.bodySm, color = Amber, fontWeight = FontWeight.SemiBold)
+                            if (styleBadge != null) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(styleBadge, style = T.micro, color = Muted)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (canEdit) {
+                                Text(
+                                    "编辑",
+                                    style = T.micro,
+                                    color = Accent,
+                                    modifier = Modifier.clickable { onEdit(rel) }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                Text(
+                                    "删除",
+                                    style = T.micro,
+                                    color = Warn,
+                                    modifier = Modifier.clickable { onDelete(rel) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(dirDesc, style = T.micro, color = Muted)
+                        if (rel.note.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(rel.note, style = T.micro, color = OnMid)
+                        }
+                    }
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -463,13 +519,8 @@ fun RoleRelationInspectDialog(
         },
         confirmButton = {
             if (canEdit) {
-                Row {
-                    TextButton(onClick = onDelete) {
-                        Text("删除", style = T.label, color = Warn)
-                    }
-                    TextButton(onClick = onEdit) {
-                        Text("编辑", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
-                    }
+                TextButton(onClick = onAddMore) {
+                    Text("＋补充关系", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
                 }
             }
         },
@@ -848,7 +899,7 @@ fun RoleGraphScreen(
             val accentColor = Accent
             val mintColor = Mint
             val outlineColor = Outline
-            val nodeRadiusPx = with(density) { 24.dp.toPx() }
+            val nodeRadiusPx = with(density) { 30.dp.toPx() }
             val textPaint = remember(paperArgb) {
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = paperArgb
@@ -856,10 +907,11 @@ fun RoleGraphScreen(
                     typeface = Typeface.DEFAULT_BOLD
                 }
             }
-            val labelPaint = remember(mutedArgb) {
+            val nodeNamePaint = remember {
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = mutedArgb
+                    color = android.graphics.Color.WHITE
                     textAlign = Paint.Align.CENTER
+                    typeface = Typeface.DEFAULT_BOLD
                 }
             }
             val edgeLabelPaint = remember(amberArgb) {
@@ -956,8 +1008,12 @@ fun RoleGraphScreen(
                         )
                     }
 
-                    // 2) 正式关系连线 + 箭头 + 琥珀色标签胶囊（同对多条边自动向两侧对称弧分，支持 A→B 与 B→A 双单向并存）
+                    // 2) 正式关系连线（固定统一线宽 + 支持实线 / 虚线 / 双线 + 精准实心三角箭头 + 琥珀色标签胶囊）
                     val edgeGroups = formalEdges.groupBy { pairKey(it.fromId, it.toId) }
+                    val edgeDash = PathEffect.dashPathEffect(floatArrayOf(10f * density.density, 7f * density.density), 0f)
+                    val baseStrokeW = 2f * density.density
+                    val doubleHalfGap = 2.4f * density.density
+                    val curNodeRad = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f)
                     edgeGroups.forEach { (pk, group) ->
                         val pMin = nodePos[pk.first]?.let(::toScreen) ?: return@forEach
                         val pMax = nodePos[pk.second]?.let(::toScreen) ?: return@forEach
@@ -971,40 +1027,69 @@ fun RoleGraphScreen(
                             val pu = nodePos[rel.fromId]?.let(::toScreen) ?: return@forEachIndexed
                             val pv = nodePos[rel.toId]?.let(::toScreen) ?: return@forEachIndexed
                             val focus = selId == null || rel.fromId == selId || rel.toId == selId
-                            val co = coCounts[pk] ?: 0
-                            val strokeW = (1.8f + min(co, 10) * 0.3f) * density.density
-                            val lineColor = accentColor.copy(alpha = if (focus) 0.85f else 0.16f)
+                            val lineColor = accentColor.copy(alpha = if (focus) 0.88f else 0.16f)
 
                             val mid = Offset((pu.x + pv.x) / 2f, (pu.y + pv.y) / 2f)
                             val bend = if (group.size == 1) 0f else {
                                 val slot = idx - (group.size - 1) / 2f
-                                slot * 58f * density.density
+                                slot * 62f * density.density
                             }
                             val ctrl = mid + Offset(normal.x * bend, normal.y * bend)
-                            val path = Path().apply {
-                                moveTo(pu.x, pu.y)
-                                quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
-                            }
-                            drawPath(path, color = lineColor, style = Stroke(width = strokeW))
 
+                            // 按样式绘制：实线 / 虚线 / 双线（参考故事织机，取消按同框数动态变粗）
+                            when (rel.lineStyle) {
+                                "double" -> {
+                                    val strokeW = 1.5f * density.density
+                                    for (sign in listOf(-1f, 1f)) {
+                                        val off = Offset(normal.x * doubleHalfGap * sign, normal.y * doubleHalfGap * sign)
+                                        val p2 = Path().apply {
+                                            moveTo(pu.x + off.x, pu.y + off.y)
+                                            quadraticTo(ctrl.x + off.x, ctrl.y + off.y, pv.x + off.x, pv.y + off.y)
+                                        }
+                                        drawPath(p2, color = lineColor, style = Stroke(width = strokeW))
+                                    }
+                                }
+                                "dashed" -> {
+                                    val path = Path().apply {
+                                        moveTo(pu.x, pu.y)
+                                        quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
+                                    }
+                                    drawPath(path, color = lineColor, style = Stroke(width = baseStrokeW, pathEffect = edgeDash))
+                                }
+                                else -> {
+                                    val path = Path().apply {
+                                        moveTo(pu.x, pu.y)
+                                        quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
+                                    }
+                                    drawPath(path, color = lineColor, style = Stroke(width = baseStrokeW))
+                                }
+                            }
+
+                            // 精准实心三角箭头：沿二次贝塞尔曲线精确贴在目标头像外环边缘，1x 下即清晰可见
                             if (rel.directed) {
-                                val angle = atan2((pv.y - ctrl.y).toDouble(), (pv.x - ctrl.x).toDouble())
-                                val rOff = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f) + 4f * density.density
+                                val segLen = hypot(pv.x - ctrl.x, pv.y - ctrl.y) + hypot(ctrl.x - pu.x, ctrl.y - pu.y)
+                                val tTip = (1f - (curNodeRad + 3.5f * density.density) / max(1f, segLen)).coerceIn(0.55f, 0.92f)
+                                val u = 1f - tTip
                                 val tip = Offset(
-                                    pv.x - (rOff * cos(angle)).toFloat(),
-                                    pv.y - (rOff * sin(angle)).toFloat(),
+                                    u * u * pu.x + 2f * u * tTip * ctrl.x + tTip * tTip * pv.x,
+                                    u * u * pu.y + 2f * u * tTip * ctrl.y + tTip * tTip * pv.y,
                                 )
-                                val arrowLen = 10f * density.density
-                                val left = Offset(
-                                    tip.x - (arrowLen * cos(angle - 0.45)).toFloat(),
-                                    tip.y - (arrowLen * sin(angle - 0.45)).toFloat(),
-                                )
-                                val right = Offset(
-                                    tip.x - (arrowLen * cos(angle + 0.45)).toFloat(),
-                                    tip.y - (arrowLen * sin(angle + 0.45)).toFloat(),
-                                )
-                                drawLine(lineColor, tip, left, strokeWidth = strokeW)
-                                drawLine(lineColor, tip, right, strokeWidth = strokeW)
+                                val tanX = 2f * u * (ctrl.x - pu.x) + 2f * tTip * (pv.x - ctrl.x)
+                                val tanY = 2f * u * (ctrl.y - pu.y) + 2f * tTip * (pv.y - ctrl.y)
+                                val angle = atan2(tanY.toDouble(), tanX.toDouble())
+                                val arrowLen = 11.5f * density.density
+                                val arrowHalfW = 5.5f * density.density
+                                val backX = tip.x - (arrowLen * cos(angle)).toFloat()
+                                val backY = tip.y - (arrowLen * sin(angle)).toFloat()
+                                val perpX = (-sin(angle) * arrowHalfW).toFloat()
+                                val perpY = (cos(angle) * arrowHalfW).toFloat()
+                                val tri = Path().apply {
+                                    moveTo(tip.x, tip.y)
+                                    lineTo(backX + perpX, backY + perpY)
+                                    lineTo(backX - perpX, backY - perpY)
+                                    close()
+                                }
+                                drawPath(tri, color = lineColor)
                             }
 
                             if (focus) {
@@ -1035,51 +1120,71 @@ fun RoleGraphScreen(
                         }
                     }
 
-                    // 3) 角色节点（优先绘制真实圆形头像，无头像时回落首字）
+                    // 3) 角色节点（圆形头像 + 底部暗色渐变遮罩 + 头像内底部角色名 + 世界观色环）
                     graphRoles.forEach { r ->
                         val p = nodePos[r.id]?.let(::toScreen) ?: return@forEach
                         val focused = activeNeighbors == null || r.id in activeNeighbors
                         val isSel = r.id == selId
                         val ringColor = (r.worldId?.let { worldColorMap[it] } ?: outlineColor)
                             .copy(alpha = if (focused) 1f else 0.22f)
-                        val rad = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f)
+                        val rad = curNodeRad
                         val bmp = avatarBitmaps[r.id]
-                        drawCircle(
-                            color = (if (isDark) Color(0xFF222228) else Color(0xFFF6F1E9)).copy(alpha = if (focused) 1f else 0.35f),
-                            radius = rad,
-                            center = p,
-                        )
-                        if (bmp != null) {
-                            val d = (rad * 2f).roundToInt().coerceAtLeast(1)
-                            drawImage(
-                                image = bmp,
-                                dstOffset = IntOffset((p.x - rad).roundToInt(), (p.y - rad).roundToInt()),
-                                dstSize = IntSize(d, d),
-                                alpha = if (focused) 1f else 0.28f,
+                        val circlePath = Path().apply {
+                            addOval(Rect(p.x - rad, p.y - rad, p.x + rad, p.y + rad))
+                        }
+                        clipPath(circlePath) {
+                            drawCircle(
+                                color = (if (isDark) Color(0xFF222228) else Color(0xFFF6F1E9)).copy(alpha = if (focused) 1f else 0.35f),
+                                radius = rad,
+                                center = p,
                             )
-                        } else {
-                            textPaint.alpha = if (focused) 255 else 70
-                            textPaint.textSize = 13f * density.density * scale.coerceIn(0.8f, 1.2f)
+                            if (bmp != null) {
+                                val d = (rad * 2f).roundToInt().coerceAtLeast(1)
+                                drawImage(
+                                    image = bmp,
+                                    dstOffset = IntOffset((p.x - rad).roundToInt(), (p.y - rad).roundToInt()),
+                                    dstSize = IntSize(d, d),
+                                    alpha = if (focused) 1f else 0.28f,
+                                )
+                            } else {
+                                textPaint.alpha = if (focused) 255 else 70
+                                textPaint.textSize = 14f * density.density * scale.coerceIn(0.8f, 1.2f)
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    r.name.take(2),
+                                    p.x,
+                                    p.y,
+                                    textPaint,
+                                )
+                            }
+                            // 头像底部暗色渐变 + 角色名字（放在圆内底部，不与连线/箭头打架）
+                            val gradTop = p.y - rad * 0.05f
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = if (focused) 0.78f else 0.25f),
+                                    ),
+                                    startY = gradTop,
+                                    endY = p.y + rad,
+                                ),
+                                topLeft = Offset(p.x - rad, gradTop),
+                                size = Size(rad * 2f, rad * 1.05f),
+                            )
+                            nodeNamePaint.alpha = if (focused) 250 else 80
+                            nodeNamePaint.textSize = (9.5f * density.density * scale.coerceIn(0.85f, 1.15f))
+                            val shortName = if (r.name.length > 5) r.name.take(4) + "…" else r.name
                             drawContext.canvas.nativeCanvas.drawText(
-                                r.name.take(2),
+                                shortName,
                                 p.x,
-                                p.y + textPaint.textSize * 0.35f,
-                                textPaint,
+                                p.y + rad * 0.72f,
+                                nodeNamePaint,
                             )
                         }
                         drawCircle(
                             color = ringColor,
                             radius = rad,
                             center = p,
-                            style = Stroke(width = (if (isSel) 3.5f else 2f) * density.density),
-                        )
-                        labelPaint.alpha = if (focused) 235 else 65
-                        labelPaint.textSize = 11f * density.density
-                        drawContext.canvas.nativeCanvas.drawText(
-                            r.name.take(8),
-                            p.x,
-                            p.y + rad + 14f * density.density,
-                            labelPaint,
+                            style = Stroke(width = (if (isSel) 3.5f else 2.2f) * density.density),
                         )
                     }
                 }
@@ -1322,9 +1427,9 @@ fun RoleGraphScreen(
             initialTargetId = toInit,
             rolePool = scopedRoles,
             onDismiss = { addingRel = null },
-            onConfirm = { fId, tId, lbl, dir, nt ->
+            onConfirm = { fId, tId, lbl, dir, nt, style ->
                 addingRel = null
-                if (tax.addRelation(fId, tId, lbl, dir, nt) != null) {
+                if (tax.addRelation(fId, tId, lbl, dir, nt, style) != null) {
                     toast(ctx, "已添加关系：$lbl")
                     onChanged()
                 } else {
@@ -1339,9 +1444,9 @@ fun RoleGraphScreen(
             tax = tax,
             editing = rel,
             onDismiss = { editingRel = null },
-            onConfirm = { _, _, lbl, dir, nt ->
+            onConfirm = { _, _, lbl, dir, nt, style ->
                 editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt)) {
+                if (tax.updateRelation(rel.id, lbl, dir, nt, style)) {
                     toast(ctx, "已更新关系")
                     onChanged()
                 } else {

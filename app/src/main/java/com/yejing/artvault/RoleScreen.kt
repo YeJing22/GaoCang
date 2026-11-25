@@ -129,8 +129,9 @@ fun RoleScreen(
     var moving by remember(roleId) { mutableStateOf(false) }
     var picking by remember(roleId) { mutableStateOf(false) }
     var cropUri by remember(roleId) { mutableStateOf<android.net.Uri?>(null) }
+    var addingRelTarget by remember(roleId) { mutableStateOf<String?>(null) }
     var addingRel by remember(roleId) { mutableStateOf(false) }
-    var inspectingRel by remember(roleId) { mutableStateOf<Pair<RoleRelation, Role>?>(null) }
+    var inspectingOther by remember(roleId) { mutableStateOf<Role?>(null) }
     var editingRel by remember(roleId) { mutableStateOf<RoleRelation?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -401,9 +402,20 @@ fun RoleScreen(
             }
         }
 
-        // ── 人际关系横条（角色关系网入口 + 一键看同框双人稿） ──
-        val myRelations = remember(tax.relations, roleId) { tax.relationsOf(roleId) }
-        val coCounts = remember(arts) { computeCoAppearCounts(arts) }
+        // ── 人际关系横条：按对方角色合并展示（双单向合为 1 颗胶囊），最多显示前 2 位，其余省略 ──
+        val groupedRelations = remember(tax.relations, tax.roles, roleId) {
+            val byOther = LinkedHashMap<String, MutableList<RoleRelation>>()
+            tax.relationsOf(roleId).forEach { rel ->
+                val otherId = if (rel.fromId == roleId) rel.toId else rel.fromId
+                byOther.getOrPut(otherId) { ArrayList() }.add(rel)
+            }
+            byOther.entries.mapNotNull { (oid, list) ->
+                val other = tax.roles.firstOrNull { it.id == oid } ?: return@mapNotNull null
+                other to list
+            }
+        }
+        val visiblePeers = remember(groupedRelations) { groupedRelations.take(2) }
+        val hiddenPeerCount = (groupedRelations.size - visiblePeers.size).coerceAtLeast(0)
         if (!selecting && tax.roles.size >= 2) {
             LazyRow(
                 Modifier
@@ -413,17 +425,16 @@ fun RoleScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(myRelations.size, key = { myRelations[it].id }) { idx ->
-                    val rel = myRelations[idx]
-                    val otherId = if (rel.fromId == roleId) rel.toId else rel.fromId
-                    val other = tax.roles.firstOrNull { it.id == otherId } ?: return@items
+                items(visiblePeers.size, key = { visiblePeers[it].first.id }) { idx ->
+                    val (other, rels) = visiblePeers[idx]
                     val av = tax.avatarFile(other)
+                    val mergedLabel = rels.map { it.label }.distinct().joinToString(" / ")
                     Row(
                         Modifier
                             .clip(RoundedCornerShape(50))
                             .background(CardBg)
                             .border(0.8.dp, Outline, RoundedCornerShape(50))
-                            .clickable { inspectingRel = rel to other }
+                            .clickable { inspectingOther = other }
                             .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -446,8 +457,23 @@ fun RoleScreen(
                             }
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(rel.label, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
+                        Text(mergedLabel, style = T.micro, color = Amber, fontWeight = FontWeight.Medium, maxLines = 1)
                         Text(" · ${other.name}", style = T.micro, color = Paper, maxLines = 1)
+                    }
+                }
+                if (hiddenPeerCount > 0) {
+                    item(key = "rel_more") {
+                        Text(
+                            "+$hiddenPeerCount",
+                            style = T.micro,
+                            color = OnMid,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(CHigh)
+                                .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                .clickable { onOpenRoleGraph(roleId) }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
                     }
                 }
                 if (root != null) {
@@ -461,7 +487,10 @@ fun RoleScreen(
                                 .clip(RoundedCornerShape(50))
                                 .background(AccentC)
                                 .border(0.8.dp, AccentC2, RoundedCornerShape(50))
-                                .clickable { addingRel = true }
+                                .clickable {
+                                    addingRelTarget = null
+                                    addingRel = true
+                                }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
@@ -641,10 +670,15 @@ fun RoleScreen(
         RoleRelationEditDialog(
             tax = tax,
             fixedFromId = roleId,
-            onDismiss = { addingRel = false },
-            onConfirm = { fId, tId, lbl, dir, nt ->
+            initialTargetId = addingRelTarget,
+            onDismiss = {
                 addingRel = false
-                if (tax.addRelation(fId, tId, lbl, dir, nt) != null) {
+                addingRelTarget = null
+            },
+            onConfirm = { fId, tId, lbl, dir, nt, style ->
+                addingRel = false
+                addingRelTarget = null
+                if (tax.addRelation(fId, tId, lbl, dir, nt, style) != null) {
                     toast(ctx, "已添加关系：$lbl")
                     onChanged()
                 } else {
@@ -654,34 +688,42 @@ fun RoleScreen(
         )
     }
 
-    inspectingRel?.let { (rel, other) ->
+    inspectingOther?.let { other ->
+        val pairRels = remember(tax.relations, roleId, other.id) {
+            tax.relationsOf(roleId).filter { it.fromId == other.id || it.toId == other.id }
+        }
         val co = remember(arts, roleId, other.id) {
             arts.count { roleId in it.roleIds && other.id in it.roleIds }
         }
         RoleRelationInspectDialog(
             currentRole = role,
             otherRole = other,
-            relation = rel,
+            relations = pairRels,
             coCount = co,
             tax = tax,
             canEdit = root != null,
-            onDismiss = { inspectingRel = null },
+            onDismiss = { inspectingOther = null },
             onOpenOther = {
-                inspectingRel = null
+                inspectingOther = null
                 onOpenRole(other.id)
             },
             onOpenCoArts = {
-                inspectingRel = null
+                inspectingOther = null
                 onFilterCoRoles(setOf(roleId, other.id))
             },
-            onEdit = {
-                inspectingRel = null
+            onAddMore = {
+                inspectingOther = null
+                addingRelTarget = other.id
+                addingRel = true
+            },
+            onEdit = { rel ->
+                inspectingOther = null
                 editingRel = rel
             },
-            onDelete = {
-                inspectingRel = null
+            onDelete = { rel ->
                 if (tax.deleteRelation(rel.id)) {
                     toast(ctx, "已删除关系")
+                    if (pairRels.size <= 1) inspectingOther = null
                     onChanged()
                 } else {
                     toast(ctx, "删除失败")
@@ -695,9 +737,9 @@ fun RoleScreen(
             tax = tax,
             editing = rel,
             onDismiss = { editingRel = null },
-            onConfirm = { _, _, lbl, dir, nt ->
+            onConfirm = { _, _, lbl, dir, nt, style ->
                 editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt)) {
+                if (tax.updateRelation(rel.id, lbl, dir, nt, style)) {
                     toast(ctx, "已更新关系")
                     onChanged()
                 } else {

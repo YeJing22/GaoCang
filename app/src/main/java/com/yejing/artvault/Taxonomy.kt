@@ -21,6 +21,7 @@ data class Role(
  * 角色关系边（落在 `meta/taxonomy.json` 顶层 `relations` 数组，天然支持跨世界观角色互链）。
  * - `directed = false`：对称无向关系（如 CP / 亲友 / 搭档 / 亲属 / 敌对）
  * - `directed = true` ：有向关系（如 师徒 / 主仆 / 上司 / 暗恋，方向 fromId → toId）
+ * - `lineStyle`：连线样式 `"solid"`（实线，默认）/ `"dashed"`（虚线）/ `"double"`（双线）
  */
 data class RoleRelation(
     val id: String,
@@ -29,6 +30,7 @@ data class RoleRelation(
     val label: String,
     val directed: Boolean = false,
     val note: String = "",
+    val lineStyle: String = "solid",
 )
 
 /** 角色关系内置快捷标签 */
@@ -80,6 +82,9 @@ class Taxonomy(private val file: File?) {
                     label = label,
                     directed = it.optBoolean("directed", false),
                     note = it.strOrNull("note").orEmpty(),
+                    lineStyle = it.strOrNull("line_style")
+                        ?.takeIf { s -> s == "solid" || s == "dashed" || s == "double" }
+                        ?: "solid",
                 )
             }
         }
@@ -119,6 +124,7 @@ class Taxonomy(private val file: File?) {
                             .apply {
                                 if (rel.directed) put("directed", true)
                                 if (rel.note.isNotBlank()) put("note", rel.note)
+                                if (rel.lineStyle != "solid") put("line_style", rel.lineStyle)
                             }
                     )
                 }
@@ -283,10 +289,12 @@ class Taxonomy(private val file: File?) {
         label: String,
         directed: Boolean = false,
         note: String = "",
+        lineStyle: String = "solid",
     ): RoleRelation? {
         val lbl = label.trim()
         if (fromId.isBlank() || toId.isBlank() || fromId == toId || lbl.isEmpty()) return null
-        val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim())
+        val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
+        val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim(), style)
         val before = relations
         relations = relations + rel
         if (!persist()) {
@@ -296,13 +304,20 @@ class Taxonomy(private val file: File?) {
         return rel
     }
 
-    fun updateRelation(id: String, label: String, directed: Boolean, note: String): Boolean {
+    fun updateRelation(
+        id: String,
+        label: String,
+        directed: Boolean,
+        note: String,
+        lineStyle: String = "solid",
+    ): Boolean {
         val lbl = label.trim()
         if (lbl.isEmpty()) return false
         val before = relations
         if (before.none { it.id == id }) return false
+        val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
         relations = before.map {
-            if (it.id == id) it.copy(label = lbl, directed = directed, note = note.trim()) else it
+            if (it.id == id) it.copy(label = lbl, directed = directed, note = note.trim(), lineStyle = style) else it
         }
         if (!persist()) {
             relations = before
