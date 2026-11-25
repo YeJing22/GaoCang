@@ -85,6 +85,36 @@ import java.io.File
 
 private data class UndoState(val opId: String, val label: String)
 
+private data class FolderSnap(val folderId: String?, val openArtId: String?)
+
+/** 全屏二级页不可变快照路由：保证退出滑出 210ms 期间原页面状态与布局 100% 稳定，且页内翻页不改变路由 key */
+private sealed interface OverlaySnap {
+    val routeKey: String
+    data class LinkPicker(val srcIds: List<String>) : OverlaySnap { override val routeKey = "linkPicker" }
+    data class Version(val artId: String) : OverlaySnap { override val routeKey = "version:$artId" }
+    data object History : OverlaySnap { override val routeKey = "history" }
+    data object Trash : OverlaySnap { override val routeKey = "trash" }
+    data class Assign(val targets: List<Art>) : OverlaySnap { override val routeKey = "assign" }
+    data class Edit(val artId: String) : OverlaySnap { override val routeKey = "edit:$artId" }
+    data class Capture(val items: List<MediaItem>, val isNewDerived: Boolean, val sourceId: String?) : OverlaySnap {
+        override val routeKey = "capture"
+    }
+    data object Media : OverlaySnap { override val routeKey = "media" }
+    data class LinksTop(val artId: String) : OverlaySnap { override val routeKey = "linksTop:$artId" }
+    data class Linked(val artId: String) : OverlaySnap { override val routeKey = "linked:$artId" }
+    data class Links(val artId: String) : OverlaySnap { override val routeKey = "links:$artId" }
+    data class RoleGraph(val focusRoleId: String?, val initWorldId: String?) : OverlaySnap {
+        override val routeKey = "roleGraph:${focusRoleId.orEmpty()}|${initWorldId.orEmpty()}"
+    }
+    data class Role(val roleId: String, val openArtId: String?) : OverlaySnap { override val routeKey = "role:$roleId" }
+    data class World(val worldId: String?) : OverlaySnap { override val routeKey = "world:${worldId ?: "UNASSIGNED"}" }
+    data class Artist(val artistId: String, val openArtId: String?) : OverlaySnap { override val routeKey = "artist:$artistId" }
+    /** 注意：routeKey 固定为 "detail"，绝不含 detailId —— 页内左右滑切上下张由 HorizontalPager 处理，不触发外层整屏转场 */
+    data class Detail(val activeArtId: String) : OverlaySnap { override val routeKey = "detail" }
+    data object Search : OverlaySnap { override val routeKey = "search" }
+    data object Similar : OverlaySnap { override val routeKey = "similar" }
+}
+
 /** 打开媒体选择器的意图：合为单一状态，避免新旧状态漏复位 */
 private sealed interface MediaMode {
     data object NewArtwork : MediaMode
@@ -1003,7 +1033,9 @@ private fun Root() {
             )
         } else {
             ThemeAnimator()
-            val barsVisible = !fullOpen && !detailOpen && !selecting
+            // 底栏仅在稿库自身进入多选态（切换成动作条）时收起；
+            // 打开任何二级全屏页时底栏都保留在底层主屏原地不动，由上层二级页自然滑入遮盖、滑出显露，消除「底栏先消失闪图」
+            val barsVisible = !selecting
 
             // 稿库 Tab 始终保活在底层：切到「分类 / 统计 / 我的」时由不透明 Ink 层覆盖并拦截触摸，
             // 切回稿库 0ms 瞬切、不重建 2000 件月份分组与网格、完整保留滚动进度。
@@ -1176,13 +1208,17 @@ private fun Root() {
             )
         }
 
-        // 文件夹二级页放在「垫子之上、覆盖层之下」：使用 AppSlidePageHost 实现进出双向滑移（退出时保留内容 200ms 滑出）
+        // 文件夹二级页放在「垫子之上、覆盖层之下」：使用快照式 AppSlidePageHost 保证进出双向不透明滑移
+        val folderSnap = if (folderView != null && s != null) {
+            FolderSnap(folderView!!.folderId, folderOpenId)
+        } else null
         AppSlidePageHost(
-            activeKey = if (folderView != null && s != null) (folderView!!.folderId ?: UNSORTED_FOLDER) else null,
+            target = folderSnap,
+            keyOf = { "folder:${it.folderId ?: UNSORTED_FOLDER}" },
             modifier = Modifier.fillMaxSize(),
-        ) { fKey ->
+        ) { fSnap ->
             val sc = s ?: return@AppSlidePageHost
-            val fid = if (fKey == UNSORTED_FOLDER) null else fKey
+            val fid = fSnap.folderId
             val lockedFolder = fid ?: UNSORTED_FOLDER
             val lockedKind = if (fid != null && sc.folders.byId(fid)?.system != null) KindFilter.All else null
             FolderScreen(
@@ -1197,7 +1233,7 @@ private fun Root() {
             filter = folderFilter ?: Filter(folderId = lockedFolder, kind = lockedKind ?: KindFilter.Artwork),
             onFilter = { folderFilter = it.copy(folderId = lockedFolder, kind = lockedKind ?: it.kind) },
             onOpenFilter = { showFilter = true },
-            openId = folderOpenId,
+            openId = fSnap.openArtId,
             onOpenId = {
                 val prev = folderOpenId
                 folderOpenId = it
@@ -1240,51 +1276,56 @@ private fun Root() {
             )
         }
 
-        val fullScreenKey: String? = when {
-            linkPickerSources != null && s != null -> "linkPicker"
-            versionOf != null && s != null -> "version:$versionOf"
-            showTrash && s != null -> "trash"
-            showHistory && s != null -> "history"
-            showDirPicker -> "dirPicker"
-            assignTargets != null && s != null -> "assign"
-            editId != null && s?.root != null -> "edit:$editId"
-            picked != null && s != null -> "capture"
-            showMedia && s != null -> "media"
-            linksViewOnTop && linksViewArtId != null && s != null -> "linksTop:$linksViewArtId"
-            linkedArtId != null && s != null -> "linked:$linkedArtId"
-            linksViewArtId != null && s != null -> "links:$linksViewArtId"
-            roleGraphTarget != null && s != null -> "roleGraph:${roleGraphTarget!!.first.orEmpty()}|${roleGraphTarget!!.second.orEmpty()}"
-            roleViewId != null && s != null -> "role:$roleViewId"
-            worldView != null && s != null -> "world:${worldView!!.worldId ?: "UNASSIGNED"}"
-            artistView != null && s != null -> "artist:$artistView"
-            detailOpen && s != null -> "detail:${detailId.orEmpty()}"
-            searchOpen && s != null -> "search"
-            showSimilar && s != null -> "similar"
+        val fullScreenSnap: OverlaySnap? = when {
+            linkPickerSources != null && s != null -> OverlaySnap.LinkPicker(linkPickerSources!!)
+            versionOf != null && s != null -> OverlaySnap.Version(versionOf!!)
+            showHistory && s?.root != null -> OverlaySnap.History
+            showTrash && s?.root != null -> OverlaySnap.Trash
+            assignTargets != null && s != null -> OverlaySnap.Assign(assignTargets!!)
+            editId != null && s?.root != null -> OverlaySnap.Edit(editId!!)
+            sel != null && s != null -> OverlaySnap.Capture(
+                items = sel,
+                isNewDerived = mediaMode is MediaMode.NewDerived,
+                sourceId = (mediaMode as? MediaMode.NewDerived)?.sourceId,
+            )
+            showMedia && s != null -> OverlaySnap.Media
+            linksViewOnTop && linksViewArtId != null && s != null -> OverlaySnap.LinksTop(linksViewArtId!!)
+            linkedArtId != null && s != null -> OverlaySnap.Linked(linkedArtId!!)
+            linksViewArtId != null && s != null -> OverlaySnap.Links(linksViewArtId!!)
+            roleGraphTarget != null && s != null -> OverlaySnap.RoleGraph(roleGraphTarget!!.first, roleGraphTarget!!.second)
+            roleViewId != null && s != null -> OverlaySnap.Role(roleViewId!!, roleOpenId)
+            worldView != null && s != null -> OverlaySnap.World(worldView!!.worldId)
+            artistView != null && s != null -> OverlaySnap.Artist(artistView!!, artistOpenId)
+            detailOpen && detailId != null && s != null -> OverlaySnap.Detail(detailId!!)
+            searchOpen && s != null -> OverlaySnap.Search
+            showSimilar && s != null -> OverlaySnap.Similar
             else -> null
         }
         AppSlidePageHost(
-            activeKey = fullScreenKey,
+            target = fullScreenSnap,
+            keyOf = { it.routeKey },
             modifier = Modifier.fillMaxSize(),
-        ) { pageKey ->
-        when {
-            pageKey == "linkPicker" && linkPickerSources != null && s != null -> {
-                val srcIds = linkPickerSources!!
-                val sources = srcIds.mapNotNull { id -> s.arts.firstOrNull { it.id == id } }
+        ) { snap ->
+        val sc = s ?: return@AppSlidePageHost
+        when (snap) {
+            is OverlaySnap.LinkPicker -> {
+                val srcIds = snap.srcIds
+                val sources = srcIds.mapNotNull { id -> sc.arts.firstOrNull { it.id == id } }
                 if (sources.isEmpty()) {
                     LaunchedEffect(srcIds) { linkPickerSources = null }
                 } else {
                     ArtLinkPicker(
                         sourceArts = sources,
-                        allArts = s.arts,
-                        lib = s.lib,
-                        tax = s.tax,
+                        allArts = sc.arts,
+                        lib = sc.lib,
+                        tax = sc.tax,
                         names = names!!,
-                        tags = s.tags,
-                        folders = s.folders,
+                        tags = sc.tags,
+                        folders = sc.folders,
                         prefs = prefs,
                         onClose = { linkPickerSources = null },
                         onConfirm = { links, reverse, revLbl ->
-                            val r = s.root
+                            val r = sc.root
                             if (r == null) {
                                 toast(ctx, "演示库不能改")
                                 return@ArtLinkPicker
@@ -1350,8 +1391,8 @@ private fun Root() {
                 }
             }
 
-            pageKey.startsWith("version:") && s != null -> {
-                val vid = pageKey.removePrefix("version:")
+            is OverlaySnap.Version -> {
+                val vid = snap.artId
                 val target = s.arts.firstOrNull { it.id == vid }
                 if (target == null) {
                     // 稿件被删/合并掉了：不能在这里直接写 state（组合期间赋值会抖），走副作用
@@ -1384,7 +1425,7 @@ private fun Root() {
                 }
             }
 
-            pageKey == "history" && s?.root != null -> HistoryScreen(
+            OverlaySnap.History -> if (s.root != null) HistoryScreen(
                 root = s.root,
                 onClose = { showHistory = false },
                 onChanged = { tick++ },
@@ -1394,7 +1435,7 @@ private fun Root() {
                 },
             )
 
-            pageKey == "trash" && s?.root != null -> TrashScreen(
+            OverlaySnap.Trash -> if (s.root != null) TrashScreen(
                 root = s.root,
                 lib = s.lib,
                 names = VaultNames(s.artists, s.tags),
@@ -1402,8 +1443,8 @@ private fun Root() {
                 onChanged = { tick++ },
             )
 
-            pageKey == "assign" && assignTargets != null && s != null -> {
-                val tg = assignTargets!!
+            is OverlaySnap.Assign -> {
+                val tg = snap.targets
                 val root = s.root
                 AssignScreen(
                     arts = s.arts,
@@ -1462,8 +1503,8 @@ private fun Root() {
                 )
             }
 
-            pageKey.startsWith("edit:") && s?.root != null -> {
-                val eid = pageKey.removePrefix("edit:")
+            is OverlaySnap.Edit -> if (s.root != null) {
+                val eid = snap.artId
                 val target = s.arts.firstOrNull { it.id == eid }
                 if (target == null) {
                     editId = null
@@ -1504,13 +1545,13 @@ private fun Root() {
                 }
             }
 
-            sel != null && s != null -> {
-                val derivedSource = (mediaMode as? MediaMode.NewDerived)?.let { m ->
-                    s.arts.firstOrNull { it.id == m.sourceId }
+            is OverlaySnap.Capture -> {
+                val derivedSource = snap.sourceId?.let { srcId ->
+                    s.arts.firstOrNull { it.id == srcId }
                 }
-                val isNewDerived = mediaMode is MediaMode.NewDerived
+                val isNewDerived = snap.isNewDerived
                 CaptureScreen(
-                    items = sel,
+                    items = snap.items,
                     root = if (s.demo) null else s.root,
                     lib = s.lib,
                     tax = s.tax,
@@ -1541,7 +1582,7 @@ private fun Root() {
                 )
             }
 
-            pageKey == "media" && s != null -> {
+            OverlaySnap.Media -> {
             MediaPickerScreen(
                 // 库内自产目录不进选择器：镜像刚写完就是最新的 DATE_ADDED，
                 // 不排除会整屏堆在最前面（用户实际踩到）
@@ -1600,8 +1641,8 @@ private fun Root() {
             }
             }
 
-            pageKey.startsWith("linksTop:") && s != null -> {
-                val anchor = s.arts.firstOrNull { it.id == pageKey.removePrefix("linksTop:") }
+            is OverlaySnap.LinksTop -> {
+                val anchor = s.arts.firstOrNull { it.id == snap.artId }
                 if (anchor == null) {
                     LaunchedEffect(linksViewArtId) {
                         linksViewArtId = null
@@ -1632,8 +1673,8 @@ private fun Root() {
                 }
             }
 
-            pageKey.startsWith("linked:") && s != null -> {
-                val target = s.arts.firstOrNull { it.id == pageKey.removePrefix("linked:") }
+            is OverlaySnap.Linked -> {
+                val target = s.arts.firstOrNull { it.id == snap.artId }
                 if (target == null) {
                     LaunchedEffect(linkedArtId) { linkedArtId = null }
                 } else {
@@ -1681,8 +1722,8 @@ private fun Root() {
                 }
             }
 
-            pageKey.startsWith("links:") && s != null -> {
-                val anchor = s.arts.firstOrNull { it.id == pageKey.removePrefix("links:") }
+            is OverlaySnap.Links -> {
+                val anchor = s.arts.firstOrNull { it.id == snap.artId }
                 if (anchor == null) {
                     LaunchedEffect(linksViewArtId) { linksViewArtId = null }
                 } else {
@@ -1710,10 +1751,9 @@ private fun Root() {
                 }
             }
 
-            pageKey.startsWith("roleGraph:") && s != null -> {
-                val parts = pageKey.removePrefix("roleGraph:").split("|", limit = 2)
-                val focusRoleId = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
-                val initWorldId = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+            is OverlaySnap.RoleGraph -> {
+                val focusRoleId = snap.focusRoleId
+                val initWorldId = snap.initWorldId
                 RoleGraphScreen(
                     root = s.root,
                     lib = s.lib,
@@ -1736,8 +1776,8 @@ private fun Root() {
                 )
             }
 
-            pageKey.startsWith("role:") && s != null -> RoleScreen(
-                roleId = pageKey.removePrefix("role:"),
+            is OverlaySnap.Role -> RoleScreen(
+                roleId = snap.roleId,
                 root = s.root,
                 folders = s.folders,
                 arts = s.arts,
@@ -1745,7 +1785,7 @@ private fun Root() {
                 tax = s.tax,
                 columns = columns,
                 names = names!!,
-                openId = roleOpenId,
+                openId = snap.openArtId,
                 onOpenId = {
                     val prev = roleOpenId
                     roleOpenId = it
@@ -1791,8 +1831,8 @@ private fun Root() {
                 },
             )
 
-            pageKey.startsWith("world:") && s != null -> WorldScreen(
-                worldId = pageKey.removePrefix("world:").takeIf { it != "UNASSIGNED" },
+            is OverlaySnap.World -> WorldScreen(
+                worldId = snap.worldId,
                 root = s.root,
                 arts = s.arts,
                 tax = s.tax,
@@ -1802,12 +1842,12 @@ private fun Root() {
                 },
                 onClose = { worldView = null },
                 onChanged = { tick++ },
-                onOpenRoleGraph = { roleGraphTarget = null to worldView!!.worldId },
+                onOpenRoleGraph = { roleGraphTarget = null to snap.worldId },
             )
 
-            pageKey.startsWith("artist:") && s != null -> ArtistScreen(
+            is OverlaySnap.Artist -> ArtistScreen(
                 // artistView 存的是画师实体 id：改名只动实体，这个 id 永远不变
-                artistId = pageKey.removePrefix("artist:"),
+                artistId = snap.artistId,
                 root = s.root,
                 folders = s.folders,
                 arts = s.arts,
@@ -1816,7 +1856,7 @@ private fun Root() {
                 columns = columns,
                 artists = s.artists,
                 names = names!!,
-                openId = artistOpenId,
+                openId = snap.openArtId,
                 onOpenId = {
                     val prev = artistOpenId
                     artistOpenId = it
@@ -1854,8 +1894,8 @@ private fun Root() {
             onMoveVersionsToArt = ::enterMoveVersions,
             )
 
-            pageKey.startsWith("detail:") && s != null -> {
-                val did = pageKey.removePrefix("detail:")
+            is OverlaySnap.Detail -> {
+                val did = detailId ?: snap.activeArtId
                 val dIdx = shown.indexOfFirst { it.id == did }
                 val dSolo = if (dIdx < 0) s.arts.firstOrNull { it.id == did } else null
                 if (dIdx >= 0 || dSolo != null) {
@@ -1911,7 +1951,7 @@ private fun Root() {
 
             // 搜索页放在详情之后：从搜索结果进详情时，详情盖在上面；
             // 从详情返回，searchOpen 仍为 true，自然回到搜索结果。
-            pageKey == "search" && s != null -> {
+            OverlaySnap.Search -> {
                 var searchHistory by remember { mutableStateOf(prefs.searchHistory) }
                 SearchScreen(
                     query = filter.query,
@@ -1936,7 +1976,7 @@ private fun Root() {
             }
 
             // 相似/重复图二级页放在详情之后：点卡片进详情整理，返回后自动回到本页并实时刷新结果。
-            pageKey == "similar" && s != null -> SimilarScreen(
+            OverlaySnap.Similar -> SimilarScreen(
                 arts = s.arts,
                 lib = s.lib,
                 folders = s.folders,

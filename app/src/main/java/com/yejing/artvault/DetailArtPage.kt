@@ -681,10 +681,15 @@ private fun VersionStrip(
     onAdd: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val pillBounds = remember(versions.size) { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Float, Float>>() }
+    // 按版本 id 列表重置测量缓存，避免翻到另一张同版本数但字长不同的稿件时沿用旧宽度
+    val verKeys = remember(versions) { versions.map { it.id } }
+    val pillBounds = remember(verKeys) {
+        androidx.compose.runtime.mutableStateMapOf<Int, Triple<Float, Float, Float>>()
+    }
     val activeBounds = pillBounds[current]
     val animX by rememberAppFloatAsState(activeBounds?.first ?: 0f, GlideSpring)
     val animW by rememberAppFloatAsState(activeBounds?.second ?: 0f, GlideSpring)
+    val animH = activeBounds?.third ?: 0f
 
     Row(
         Modifier
@@ -712,13 +717,15 @@ private fun VersionStrip(
                 )
                 .horizontalScroll(rememberScrollState()),
         ) {
-            // 与底栏同款物理弹簧滑块（支持不等宽版本胶囊，无视系统动画关闭）
-            if (activeBounds != null && animW > 0f) {
+            // 精确按目标胶囊真实宽高绘制弹簧滑块（严禁加 matchParentSize，否则会被撑满整条容器）
+            if (activeBounds != null && animW > 0f && animH > 0f) {
                 Box(
                     Modifier
                         .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
-                        .width(with(density) { animW.toDp() })
-                        .matchParentSize()
+                        .size(
+                            width = with(density) { animW.toDp() },
+                            height = with(density) { animH.toDp() },
+                        )
                         .clip(RoundedCornerShape(50))
                         .background(AccentC)
                         .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
@@ -733,7 +740,9 @@ private fun VersionStrip(
                             .onGloballyPositioned { coords ->
                                 val x = coords.positionInParent().x
                                 val w = coords.size.width.toFloat()
-                                if (pillBounds[i] != (x to w)) pillBounds[i] = x to w
+                                val h = coords.size.height.toFloat()
+                                val curTriple = Triple(x, w, h)
+                                if (pillBounds[i] != curTriple) pillBounds[i] = curTriple
                             }
                             .clip(RoundedCornerShape(50))
                             .clickable(
