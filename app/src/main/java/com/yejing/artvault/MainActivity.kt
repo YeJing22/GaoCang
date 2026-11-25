@@ -1705,8 +1705,10 @@ private fun Root() {
                 val (focusRoleId, initWorldId) = roleGraphTarget!!
                 RoleGraphScreen(
                     root = s.root,
+                    lib = s.lib,
                     tax = s.tax,
                     arts = s.arts,
+                    petLabel = petLabel,
                     initialFocusRoleId = focusRoleId,
                     initialWorldId = initWorldId,
                     onClose = { roleGraphTarget = null },

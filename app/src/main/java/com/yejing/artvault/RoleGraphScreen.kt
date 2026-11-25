@@ -1,6 +1,10 @@
 package com.yejing.artvault
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -54,9 +58,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -67,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -75,6 +82,8 @@ import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
 import com.yejing.artvault.ui.component.RoundIconButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -82,6 +91,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** 计算一对角色在库里的同框稿件数（不含顺序，A+B == B+A） */
@@ -111,6 +121,37 @@ private val WORLD_RING_COLORS = listOf(
     Color(0xFFC49A6C),
 )
 
+/** 从头像或缩略图文件快速解码并裁成圆形小图，供关系网 Canvas 节点直接绘制 */
+private fun decodeCircleAvatar(file: File, sizePx: Int = 144): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    val bw = bounds.outWidth
+    val bh = bounds.outHeight
+    if (bw <= 0 || bh <= 0) return@runCatching null
+    var sample = 1
+    while (min(bw, bh) / (sample * 2) >= sizePx) sample *= 2
+    val src = BitmapFactory.decodeFile(
+        file.absolutePath,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    ) ?: return@runCatching null
+    val side = min(src.width, src.height)
+    val x0 = (src.width - side) / 2
+    val y0 = (src.height - side) / 2
+    val cropped = Bitmap.createBitmap(src, x0, y0, side, side)
+    if (cropped !== src) src.recycle()
+    val scaled = if (side != sizePx) Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true) else cropped
+    if (scaled !== cropped) cropped.recycle()
+    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(out)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    }
+    val r = sizePx / 2f
+    canvas.drawCircle(r, r, r, paint)
+    scaled.recycle()
+    out.asImageBitmap()
+}.getOrNull()
+
 /**
  * 角色关系新增 / 编辑弹窗（角色页与角色关系网共用）。
  * - [editing] 非空为编辑已有关系；为空为新建关系（[fixedFromId] 为发起角色，[initialTargetId] 可预填目标角色）。
@@ -122,11 +163,12 @@ fun RoleRelationEditDialog(
     fixedFromId: String? = null,
     initialTargetId: String? = null,
     editing: RoleRelation? = null,
+    rolePool: List<Role> = tax.roles,
     onDismiss: () -> Unit,
     onConfirm: (fromId: String, toId: String, label: String, directed: Boolean, note: String) -> Unit,
 ) {
-    var fromId by remember(fixedFromId, editing) {
-        mutableStateOf(editing?.fromId ?: fixedFromId ?: tax.roles.firstOrNull()?.id.orEmpty())
+    var fromId by remember(fixedFromId, editing, rolePool) {
+        mutableStateOf(editing?.fromId ?: fixedFromId ?: rolePool.firstOrNull()?.id.orEmpty())
     }
     var toId by remember(initialTargetId, editing) {
         mutableStateOf(editing?.toId ?: initialTargetId.orEmpty())
@@ -142,9 +184,9 @@ fun RoleRelationEditDialog(
             .distinct()
             .take(8)
     }
-    val selectableTargets = remember(tax.roles, fromId, roleQuery) {
+    val selectableTargets = remember(rolePool, fromId, roleQuery) {
         val q = roleQuery.trim().lowercase()
-        tax.roles.filter { r ->
+        rolePool.filter { r ->
             r.id != fromId && (q.isEmpty() || r.name.lowercase().contains(q))
         }
     }
@@ -166,7 +208,7 @@ fun RoleRelationEditDialog(
                 if (editing == null && fixedFromId == null) {
                     Text("角色 A（发起方）", style = T.micro, color = Muted)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(tax.roles, key = { "from_${it.id}" }) { r ->
+                        items(rolePool, key = { "from_${it.id}" }) { r ->
                             ChipPill(r.name, selected = fromId == r.id) {
                                 fromId = r.id
                                 if (toId == r.id) toId = ""
@@ -180,7 +222,7 @@ fun RoleRelationEditDialog(
                         style = T.micro,
                         color = Muted,
                     )
-                    if (tax.roles.size > 8) {
+                    if (rolePool.size > 8) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -427,8 +469,10 @@ fun RoleRelationInspectDialog(
 @Composable
 fun RoleGraphScreen(
     root: File?,
+    lib: Library,
     tax: Taxonomy,
     arts: List<Art>,
+    petLabel: String = "附属",
     initialFocusRoleId: String? = null,
     initialWorldId: String? = null,
     onClose: () -> Unit,
@@ -442,9 +486,18 @@ fun RoleGraphScreen(
     val density = LocalDensity.current
 
     var viewMode by remember { mutableIntStateOf(0) } // 0 = 图谱，1 = 列表
+    // 默认排除附属角色；附属角色拥有自己独立的关系网（从附属角色页进入时自动切入附属关系网）
+    var petOnly by remember(initialFocusRoleId) {
+        mutableStateOf(initialFocusRoleId?.let { id -> tax.roles.firstOrNull { it.id == id }?.pet } ?: false)
+    }
     var worldFilter by remember(initialWorldId) { mutableStateOf(initialWorldId) }
     var labelFilter by remember { mutableStateOf<String?>(null) }
     var showInferred by remember { mutableStateOf(false) }
+    /** 从某个角色页进入时，默认只看该角色的一度关系网，点胶囊可切回全网 */
+    var focusOnly by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId != null) }
+    val focusRoleName = remember(initialFocusRoleId, tax.roles) {
+        initialFocusRoleId?.let { tax.roleName(it) }
+    }
     var selectedRoleId by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId) }
     var addingRel by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var editingRel by remember { mutableStateOf<RoleRelation?>(null) }
@@ -453,49 +506,98 @@ fun RoleGraphScreen(
     val worldColorMap = remember(tax.worlds) {
         tax.worlds.mapIndexed { idx, w -> w.id to WORLD_RING_COLORS[idx % WORLD_RING_COLORS.size] }.toMap()
     }
+    val hasPetRoles = remember(tax.roles) { tax.roles.any { it.pet } }
 
-    val visibleRoles = remember(tax.roles, worldFilter) {
-        if (worldFilter == null) tax.roles else tax.roles.filter { it.worldId == worldFilter }
+    // 按当前网络（主角色网 / 附属角色网）+ 世界观过滤角色池
+    val scopedRoles = remember(tax.roles, petOnly, worldFilter) {
+        tax.roles.filter { r -> r.pet == petOnly && (worldFilter == null || r.worldId == worldFilter) }
     }
-    val visibleRoleIds = remember(visibleRoles) { visibleRoles.mapTo(HashSet()) { it.id } }
+    val scopedRoleIds = remember(scopedRoles) { scopedRoles.mapTo(HashSet()) { it.id } }
 
-    val formalEdges = remember(tax.relations, visibleRoleIds, labelFilter) {
+    val formalEdges = remember(tax.relations, scopedRoleIds, labelFilter, focusOnly, initialFocusRoleId) {
         tax.relations.filter { rel ->
-            rel.fromId in visibleRoleIds && rel.toId in visibleRoleIds &&
-                (labelFilter == null || rel.label == labelFilter)
+            rel.fromId in scopedRoleIds && rel.toId in scopedRoleIds &&
+                (labelFilter == null || rel.label == labelFilter) &&
+                (!focusOnly || initialFocusRoleId == null || rel.fromId == initialFocusRoleId || rel.toId == initialFocusRoleId)
         }
     }
     val existingPairs = remember(tax.relations) {
         tax.relations.mapTo(HashSet()) { pairKey(it.fromId, it.toId) }
     }
-    val inferredPairs = remember(coCounts, visibleRoleIds, existingPairs, showInferred) {
+    val inferredPairs = remember(coCounts, scopedRoleIds, existingPairs, showInferred, focusOnly, initialFocusRoleId) {
         if (!showInferred) emptyList()
         else coCounts.entries
             .filter { (k, cnt) ->
-                cnt >= 2 && k.first in visibleRoleIds && k.second in visibleRoleIds && k !in existingPairs
+                cnt >= 2 && k.first in scopedRoleIds && k.second in scopedRoleIds && k !in existingPairs &&
+                    (!focusOnly || initialFocusRoleId == null || k.first == initialFocusRoleId || k.second == initialFocusRoleId)
             }
             .sortedByDescending { it.value }
             .take(30)
             .map { Triple(it.key.first, it.key.second, it.value) }
     }
-    val allLabels = remember(tax.relations) {
-        tax.relations.groupingBy { it.label }.eachCount().entries.sortedByDescending { it.value }.map { it.key to it.value }
+    val allLabels = remember(tax.relations, scopedRoleIds) {
+        tax.relations
+            .filter { it.fromId in scopedRoleIds && it.toId in scopedRoleIds }
+            .groupingBy { it.label }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
+
+    // 图谱节点：只显示「至少存在一条关系（或同框推断边）」的角色，避免海量孤立节点挤爆画布
+    val connectedRoleIds = remember(formalEdges, inferredPairs) {
+        buildSet<String> {
+            formalEdges.forEach { add(it.fromId); add(it.toId) }
+            inferredPairs.forEach { add(it.first); add(it.second) }
+        }
+    }
+    val graphRoles = remember(scopedRoles, connectedRoleIds) {
+        scopedRoles.filter { it.id in connectedRoleIds }
+    }
+
+    // 无独立头像时的兜底缩略图（取该角色最近一张有图的稿件缩略图）
+    val fallbackThumbByRole = remember(arts, graphRoles, lib) {
+        val need = graphRoles.filter { tax.avatarFile(it) == null }.mapTo(HashSet()) { it.id }
+        val out = HashMap<String, File>()
+        if (need.isNotEmpty()) {
+            for (a in arts.sortedByDescending { Dates.sortKey(it.receivedAt) }) {
+                if (need.isEmpty()) break
+                val pv = a.primary ?: continue
+                val tf = lib.thumb(pv)
+                if (!tf.isFile) continue
+                a.roleIds.forEach { rid -> if (need.remove(rid)) out[rid] = tf }
+            }
+        }
+        out
+    }
+
+    // 异步解码并缓存图谱节点的圆形头像 ImageBitmap（仅解码当前画布上的角色，内存极轻）
+    val avatarBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+    LaunchedEffect(graphRoles, fallbackThumbByRole) {
+        val toLoad = graphRoles.filter { it.id !in avatarBitmaps }
+        if (toLoad.isEmpty()) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            toLoad.mapNotNull { r ->
+                val f = tax.avatarFile(r) ?: fallbackThumbByRole[r.id] ?: return@mapNotNull null
+                decodeCircleAvatar(f)?.let { r.id to it }
+            }
+        }
+        loaded.forEach { (id, bmp) -> avatarBitmaps[id] = bmp }
     }
 
     // 节点坐标表（逻辑坐标系：以 (0,0) 为中心，半径 ~260）
     val nodePos = remember { mutableStateMapOf<String, Offset>() }
-    LaunchedEffect(visibleRoles, formalEdges, inferredPairs) {
-        val n = visibleRoles.size
+    LaunchedEffect(graphRoles, formalEdges, inferredPairs) {
+        val n = graphRoles.size
         if (n == 0) return@LaunchedEffect
-        val radius = max(140f, n * 24f).coerceAtMost(320f)
-        visibleRoles.forEachIndexed { idx, r ->
+        val radius = max(130f, n * 24f).coerceAtMost(320f)
+        graphRoles.forEachIndexed { idx, r ->
             if (r.id !in nodePos) {
                 val angle = (2.0 * PI * idx / n) - PI / 2.0
                 nodePos[r.id] = Offset((radius * cos(angle)).toFloat(), (radius * sin(angle)).toFloat())
             }
         }
         // 轻量力导向微调（36 轮），让关联节点自然靠拢、互不重叠
-        val ids = visibleRoles.map { it.id }
+        val ids = graphRoles.map { it.id }
         val pos = ids.associateWith { nodePos[it] ?: Offset.Zero }.toMutableMap()
         val edges = formalEdges.map { it.fromId to it.toId } + inferredPairs.map { it.first to it.second }
         repeat(36) {
@@ -555,9 +657,9 @@ fun RoleGraphScreen(
             RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
             Column(Modifier.weight(1f)) {
-                Text("角色关系网", style = T.titleSm, color = Paper)
+                Text(if (petOnly) "${petLabel}关系网" else "角色关系网", style = T.titleSm, color = Paper)
                 Text(
-                    "${visibleRoles.size} 位角色 · ${formalEdges.size} 条关系",
+                    "${graphRoles.size} 位已关联 · ${formalEdges.size} 条关系",
                     style = T.micro,
                     color = Muted,
                 )
@@ -598,11 +700,43 @@ fun RoleGraphScreen(
             }
         }
 
-        // 世界观 + 同框发现筛选条
+        // 附属角色独立关系网切换 + 只看当前角色 + 世界观 + 同框发现筛选条
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (initialFocusRoleId != null && focusRoleName != null) {
+                item {
+                    ChipPill("只看 $focusRoleName", selected = focusOnly) {
+                        focusOnly = !focusOnly
+                        nodePos.clear()
+                    }
+                }
+            }
+            if (hasPetRoles) {
+                item {
+                    ChipPill("主角色", selected = !petOnly) {
+                        if (petOnly) {
+                            petOnly = false
+                            focusOnly = false
+                            selectedRoleId = null
+                            labelFilter = null
+                            nodePos.clear()
+                        }
+                    }
+                }
+                item {
+                    ChipPill(petLabel, selected = petOnly) {
+                        if (!petOnly) {
+                            petOnly = true
+                            focusOnly = false
+                            selectedRoleId = null
+                            labelFilter = null
+                            nodePos.clear()
+                        }
+                    }
+                }
+            }
             item {
                 ChipPill("同框推断", selected = showInferred) { showInferred = !showInferred }
             }
@@ -635,15 +769,26 @@ fun RoleGraphScreen(
         Spacer(Modifier.height(4.dp))
         HairLine(color = OutlineSoft)
 
-        if (visibleRoles.isEmpty()) {
+        if (scopedRoles.isEmpty()) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                EmptyState(title = "还没有角色", sub = "先在「分类 → 世界观·角色」中创建角色")
+                EmptyState(
+                    title = if (petOnly) "还没有${petLabel}角色" else "还没有角色",
+                    sub = "先在「分类 → 世界观·角色」中创建角色",
+                )
+            }
+        } else if (viewMode == 0 && graphRoles.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                EmptyState(
+                    title = "图谱里还没有已关联的角色",
+                    sub = "只显示已建立关系的角色头像；点右上角「＋关系」添加，或打开「同框推断」自动发现",
+                )
             }
         } else if (viewMode == 0) {
             // ── 图谱画布视图 ──
             val isDark = ThemeState.palette.isDark
             val paperArgb = Paper.toArgb()
             val mutedArgb = Muted.toArgb()
+            val amberArgb = Amber.toArgb()
             val cardArgb = CardBg.toArgb()
             val accentColor = Accent
             val mintColor = Mint
@@ -662,6 +807,13 @@ fun RoleGraphScreen(
                     textAlign = Paint.Align.CENTER
                 }
             }
+            val edgeLabelPaint = remember(amberArgb) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = amberArgb
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+            }
             val pillPaint = remember(cardArgb) {
                 Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardArgb }
             }
@@ -671,12 +823,12 @@ fun RoleGraphScreen(
                     Modifier
                         .fillMaxSize()
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(visibleRoles) {
+                        .pointerInput(graphRoles) {
                             awaitEachGesture {
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                                 val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
                                 fun screenOf(logical: Offset) = center + pan + logical * scale
-                                val hitNode = visibleRoles.firstOrNull { r ->
+                                val hitNode = graphRoles.firstOrNull { r ->
                                     val p = nodePos[r.id] ?: return@firstOrNull false
                                     hypot(
                                         firstDown.position.x - screenOf(p).x,
@@ -794,15 +946,15 @@ fun RoleGraphScreen(
                                 0.25f * pu.x + 0.5f * ctrl.x + 0.25f * pv.x,
                                 0.25f * pu.y + 0.5f * ctrl.y + 0.25f * pv.y,
                             )
-                            labelPaint.textSize = 10.5f * density.density
-                            val tw = labelPaint.measureText(rel.label)
-                            val padX = 6f * density.density
-                            val padY = 3.5f * density.density
+                            edgeLabelPaint.textSize = 11f * density.density
+                            val tw = edgeLabelPaint.measureText(rel.label)
+                            val padX = 7f * density.density
+                            val padY = 4f * density.density
                             drawContext.canvas.nativeCanvas.drawRoundRect(
                                 labelPos.x - tw / 2f - padX,
-                                labelPos.y - labelPaint.textSize / 2f - padY,
+                                labelPos.y - edgeLabelPaint.textSize / 2f - padY,
                                 labelPos.x + tw / 2f + padX,
-                                labelPos.y + labelPaint.textSize / 2f + padY,
+                                labelPos.y + edgeLabelPaint.textSize / 2f + padY,
                                 12f,
                                 12f,
                                 pillPaint,
@@ -810,38 +962,49 @@ fun RoleGraphScreen(
                             drawContext.canvas.nativeCanvas.drawText(
                                 rel.label,
                                 labelPos.x,
-                                labelPos.y + labelPaint.textSize * 0.35f,
-                                labelPaint,
+                                labelPos.y + edgeLabelPaint.textSize * 0.35f,
+                                edgeLabelPaint,
                             )
                         }
                     }
 
-                    // 3) 角色节点
-                    visibleRoles.forEach { r ->
+                    // 3) 角色节点（优先绘制真实圆形头像，无头像时回落首字）
+                    graphRoles.forEach { r ->
                         val p = nodePos[r.id]?.let(::toScreen) ?: return@forEach
                         val focused = activeNeighbors == null || r.id in activeNeighbors
                         val isSel = r.id == selId
                         val ringColor = (r.worldId?.let { worldColorMap[it] } ?: outlineColor)
                             .copy(alpha = if (focused) 1f else 0.22f)
                         val rad = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f)
+                        val bmp = avatarBitmaps[r.id]
                         drawCircle(
                             color = (if (isDark) Color(0xFF222228) else Color(0xFFF6F1E9)).copy(alpha = if (focused) 1f else 0.35f),
                             radius = rad,
                             center = p,
                         )
+                        if (bmp != null) {
+                            val d = (rad * 2f).roundToInt().coerceAtLeast(1)
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset((p.x - rad).roundToInt(), (p.y - rad).roundToInt()),
+                                dstSize = IntSize(d, d),
+                                alpha = if (focused) 1f else 0.28f,
+                            )
+                        } else {
+                            textPaint.alpha = if (focused) 255 else 70
+                            textPaint.textSize = 13f * density.density * scale.coerceIn(0.8f, 1.2f)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                r.name.take(2),
+                                p.x,
+                                p.y + textPaint.textSize * 0.35f,
+                                textPaint,
+                            )
+                        }
                         drawCircle(
                             color = ringColor,
                             radius = rad,
                             center = p,
                             style = Stroke(width = (if (isSel) 3.5f else 2f) * density.density),
-                        )
-                        textPaint.alpha = if (focused) 255 else 70
-                        textPaint.textSize = 13f * density.density * scale.coerceIn(0.8f, 1.2f)
-                        drawContext.canvas.nativeCanvas.drawText(
-                            r.name.take(2),
-                            p.x,
-                            p.y + textPaint.textSize * 0.35f,
-                            textPaint,
                         )
                         labelPaint.alpha = if (focused) 235 else 65
                         labelPaint.textSize = 11f * density.density
@@ -855,7 +1018,7 @@ fun RoleGraphScreen(
                 }
 
                 // 选中节点时的底部详情浮卡
-                val selRole = selectedRoleId?.let { id -> visibleRoles.firstOrNull { it.id == id } }
+                val selRole = selectedRoleId?.let { id -> graphRoles.firstOrNull { it.id == id } }
                 if (selRole != null) {
                     val myRels = formalEdges.filter { it.fromId == selRole.id || it.toId == selRole.id }
                     val myInferred = inferredPairs.filter { it.first == selRole.id || it.second == selRole.id }
@@ -1090,6 +1253,7 @@ fun RoleGraphScreen(
             tax = tax,
             fixedFromId = fromInit,
             initialTargetId = toInit,
+            rolePool = scopedRoles,
             onDismiss = { addingRel = null },
             onConfirm = { fId, tId, lbl, dir, nt ->
                 addingRel = null
