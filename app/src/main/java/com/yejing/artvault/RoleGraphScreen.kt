@@ -175,6 +175,8 @@ fun RoleRelationEditDialog(
     }
     var label by remember(editing) { mutableStateOf(editing?.label.orEmpty()) }
     var directed by remember(editing) { mutableStateOf(editing?.directed ?: false) }
+    /** 有向关系时是否反转方向（B → A），便于在角色 A 页面直接添加双向各自的单向关系 */
+    var reversed by remember(editing) { mutableStateOf(false) }
     var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
     var roleQuery by remember { mutableStateOf("") }
 
@@ -304,9 +306,25 @@ fun RoleRelationEditDialog(
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ChipPill("无向（对称）", selected = !directed) { directed = false }
-                    ChipPill("有向（A → B）", selected = directed) { directed = true }
+                    ChipPill("无向（对称）", selected = !directed) {
+                        directed = false
+                        reversed = false
+                    }
+                    ChipPill("单向箭头", selected = directed) { directed = true }
+                    if (directed && editing == null && fromId.isNotBlank() && toId.isNotBlank()) {
+                        ChipPill("互换方向", selected = reversed) { reversed = !reversed }
+                    }
+                }
+                if (directed && editing == null && fromId.isNotBlank() && toId.isNotBlank()) {
+                    val fName = tax.roleName(if (reversed) toId else fromId) ?: "A"
+                    val tName = tax.roleName(if (reversed) fromId else toId) ?: "B"
+                    Text(
+                        "方向：$fName → $tName（可再添加一条反向单向关系）",
+                        style = T.micro,
+                        color = Amber,
+                    )
                 }
 
                 Text("备注（选填）", style = T.micro, color = Muted)
@@ -333,7 +351,11 @@ fun RoleRelationEditDialog(
         confirmButton = {
             TextButton(
                 enabled = canSave,
-                onClick = { onConfirm(fromId, toId, label.trim(), directed, note.trim()) },
+                onClick = {
+                    val actualFrom = if (directed && reversed && editing == null) toId else fromId
+                    val actualTo = if (directed && reversed && editing == null) fromId else toId
+                    onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim())
+                },
             ) {
                 Text("保存", style = T.body, color = if (canSave) Accent else Muted)
             }
@@ -508,15 +530,32 @@ fun RoleGraphScreen(
     }
     val hasPetRoles = remember(tax.roles) { tax.roles.any { it.pet } }
 
-    // 按当前网络（主角色网 / 附属角色网）+ 世界观过滤角色池
-    val scopedRoles = remember(tax.roles, petOnly, worldFilter) {
-        tax.roles.filter { r -> r.pet == petOnly && (worldFilter == null || r.worldId == worldFilter) }
+    val roleById = remember(tax.roles) { tax.roles.associateBy { it.id } }
+    val worldRoleIds = remember(tax.roles, worldFilter) {
+        (if (worldFilter == null) tax.roles else tax.roles.filter { it.worldId == worldFilter })
+            .mapTo(HashSet()) { it.id }
     }
-    val scopedRoleIds = remember(scopedRoles) { scopedRoles.mapTo(HashSet()) { it.id } }
+    /**
+     * 网络分流口径：
+     * - 主角色网（petOnly = false）：只含「主角色 ↔ 主角色」的边（不含附属角色）
+     * - 附属角色网（petOnly = true）：含所有「涉及附属角色」的边（附属↔主角色、附属↔附属），
+     *   既支持主角色与附属角色互连，又保持两张关系网干净分开。
+     */
+    fun edgeMatchesNet(aId: String, bId: String): Boolean {
+        val ra = roleById[aId] ?: return false
+        val rb = roleById[bId] ?: return false
+        val involvesPet = ra.pet || rb.pet
+        return if (petOnly) involvesPet else !involvesPet
+    }
 
-    val formalEdges = remember(tax.relations, scopedRoleIds, labelFilter, focusOnly, initialFocusRoleId) {
+    val scopedRoles = remember(tax.roles, petOnly, worldFilter) {
+        tax.roles.filter { r -> (petOnly || !r.pet) && (worldFilter == null || r.worldId == worldFilter) }
+    }
+
+    val formalEdges = remember(tax.relations, worldRoleIds, petOnly, labelFilter, focusOnly, initialFocusRoleId) {
         tax.relations.filter { rel ->
-            rel.fromId in scopedRoleIds && rel.toId in scopedRoleIds &&
+            rel.fromId in worldRoleIds && rel.toId in worldRoleIds &&
+                edgeMatchesNet(rel.fromId, rel.toId) &&
                 (labelFilter == null || rel.label == labelFilter) &&
                 (!focusOnly || initialFocusRoleId == null || rel.fromId == initialFocusRoleId || rel.toId == initialFocusRoleId)
         }
@@ -524,20 +563,21 @@ fun RoleGraphScreen(
     val existingPairs = remember(tax.relations) {
         tax.relations.mapTo(HashSet()) { pairKey(it.fromId, it.toId) }
     }
-    val inferredPairs = remember(coCounts, scopedRoleIds, existingPairs, showInferred, focusOnly, initialFocusRoleId) {
+    val inferredPairs = remember(coCounts, worldRoleIds, petOnly, existingPairs, showInferred, focusOnly, initialFocusRoleId) {
         if (!showInferred) emptyList()
         else coCounts.entries
             .filter { (k, cnt) ->
-                cnt >= 2 && k.first in scopedRoleIds && k.second in scopedRoleIds && k !in existingPairs &&
+                cnt >= 2 && k.first in worldRoleIds && k.second in worldRoleIds &&
+                    edgeMatchesNet(k.first, k.second) && k !in existingPairs &&
                     (!focusOnly || initialFocusRoleId == null || k.first == initialFocusRoleId || k.second == initialFocusRoleId)
             }
             .sortedByDescending { it.value }
             .take(30)
             .map { Triple(it.key.first, it.key.second, it.value) }
     }
-    val allLabels = remember(tax.relations, scopedRoleIds) {
+    val allLabels = remember(tax.relations, worldRoleIds, petOnly) {
         tax.relations
-            .filter { it.fromId in scopedRoleIds && it.toId in scopedRoleIds }
+            .filter { it.fromId in worldRoleIds && it.toId in worldRoleIds && edgeMatchesNet(it.fromId, it.toId) }
             .groupingBy { it.label }.eachCount()
             .entries.sortedByDescending { it.value }
             .map { it.key to it.value }
@@ -550,8 +590,8 @@ fun RoleGraphScreen(
             inferredPairs.forEach { add(it.first); add(it.second) }
         }
     }
-    val graphRoles = remember(scopedRoles, connectedRoleIds) {
-        scopedRoles.filter { it.id in connectedRoleIds }
+    val graphRoles = remember(tax.roles, connectedRoleIds) {
+        tax.roles.filter { it.id in connectedRoleIds }
     }
 
     // 无独立头像时的兜底缩略图（取该角色最近一张有图的稿件缩略图）
@@ -584,31 +624,46 @@ fun RoleGraphScreen(
         loaded.forEach { (id, bmp) -> avatarBitmaps[id] = bmp }
     }
 
-    // 节点坐标表（逻辑坐标系：以 (0,0) 为中心，半径 ~260）
+    // 节点坐标表（按 density 换算真实 dp，确保高分屏头像之间留足舒适间距）
     val nodePos = remember { mutableStateMapOf<String, Offset>() }
-    LaunchedEffect(graphRoles, formalEdges, inferredPairs) {
+    val dpScale = density.density
+    LaunchedEffect(graphRoles, formalEdges, inferredPairs, focusOnly, initialFocusRoleId) {
         val n = graphRoles.size
         if (n == 0) return@LaunchedEffect
-        val radius = max(130f, n * 24f).coerceAtMost(320f)
+        // 聚焦单角色时：把中心角色固定在 (0, 0)，邻居均匀排在 145dp 外圈，视觉最舒展
+        if (focusOnly && initialFocusRoleId != null && graphRoles.any { it.id == initialFocusRoleId }) {
+            val others = graphRoles.filter { it.id != initialFocusRoleId }
+            val ringR = max(145f, others.size * 30f).coerceAtMost(240f) * dpScale
+            nodePos[initialFocusRoleId] = Offset.Zero
+            others.forEachIndexed { idx, r ->
+                val angle = (2.0 * PI * idx / max(1, others.size)) - PI / 2.0
+                nodePos[r.id] = Offset((ringR * cos(angle)).toFloat(), (ringR * sin(angle)).toFloat())
+            }
+            return@LaunchedEffect
+        }
+        val radius = max(135f, n * 34f).coerceAtMost(320f) * dpScale
         graphRoles.forEachIndexed { idx, r ->
             if (r.id !in nodePos) {
                 val angle = (2.0 * PI * idx / n) - PI / 2.0
                 nodePos[r.id] = Offset((radius * cos(angle)).toFloat(), (radius * sin(angle)).toFloat())
             }
         }
-        // 轻量力导向微调（36 轮），让关联节点自然靠拢、互不重叠
+        // 按 dp 缩放的力导向排布（44 轮），保证头像间理想距离 ~155dp
         val ids = graphRoles.map { it.id }
         val pos = ids.associateWith { nodePos[it] ?: Offset.Zero }.toMutableMap()
         val edges = formalEdges.map { it.fromId to it.toId } + inferredPairs.map { it.first to it.second }
-        repeat(36) {
+        val idealDist = 155f * dpScale
+        val repK = 42000f * dpScale * dpScale
+        val maxStep = 26f * dpScale
+        repeat(44) {
             val disp = ids.associateWith { Offset.Zero }.toMutableMap()
             for (i in ids.indices) {
                 for (j in i + 1 until ids.size) {
                     val u = ids[i]
                     val v = ids[j]
                     val d = pos.getValue(u) - pos.getValue(v)
-                    val dist = max(12f, hypot(d.x, d.y))
-                    val rep = 14000f / (dist * dist)
+                    val dist = max(18f * dpScale, hypot(d.x, d.y))
+                    val rep = repK / (dist * dist)
                     val f = Offset(d.x / dist * rep, d.y / dist * rep)
                     disp[u] = disp.getValue(u) + f
                     disp[v] = disp.getValue(v) - f
@@ -619,17 +674,17 @@ fun RoleGraphScreen(
                 val pv = pos[v] ?: return@forEach
                 val d = pu - pv
                 val dist = max(1f, hypot(d.x, d.y))
-                val attr = (dist - 135f) * 0.045f
+                val attr = (dist - idealDist) * 0.055f
                 val f = Offset(d.x / dist * attr, d.y / dist * attr)
                 disp[u] = disp.getValue(u) - f
                 disp[v] = disp.getValue(v) + f
             }
             ids.forEach { id ->
                 val p = pos.getValue(id)
-                val pull = Offset(-p.x * 0.015f, -p.y * 0.015f)
+                val pull = Offset(-p.x * 0.012f, -p.y * 0.012f)
                 val step = disp.getValue(id) + pull
                 val mag = hypot(step.x, step.y)
-                val clamped = if (mag > 22f) Offset(step.x / mag * 22f, step.y / mag * 22f) else step
+                val clamped = if (mag > maxStep) Offset(step.x / mag * maxStep, step.y / mag * maxStep) else step
                 pos[id] = p + clamped
             }
         }
@@ -901,70 +956,82 @@ fun RoleGraphScreen(
                         )
                     }
 
-                    // 2) 正式关系连线 + 箭头 + 标签胶囊
-                    formalEdges.forEach { rel ->
-                        val pu = nodePos[rel.fromId]?.let(::toScreen) ?: return@forEach
-                        val pv = nodePos[rel.toId]?.let(::toScreen) ?: return@forEach
-                        val focus = selId == null || rel.fromId == selId || rel.toId == selId
-                        val co = coCounts[pairKey(rel.fromId, rel.toId)] ?: 0
-                        val strokeW = (1.8f + min(co, 10) * 0.3f) * density.density
-                        val lineColor = accentColor.copy(alpha = if (focus) 0.85f else 0.16f)
+                    // 2) 正式关系连线 + 箭头 + 琥珀色标签胶囊（同对多条边自动向两侧对称弧分，支持 A→B 与 B→A 双单向并存）
+                    val edgeGroups = formalEdges.groupBy { pairKey(it.fromId, it.toId) }
+                    edgeGroups.forEach { (pk, group) ->
+                        val pMin = nodePos[pk.first]?.let(::toScreen) ?: return@forEach
+                        val pMax = nodePos[pk.second]?.let(::toScreen) ?: return@forEach
+                        val cdx = pMax.x - pMin.x
+                        val cdy = pMax.y - pMin.y
+                        val cDist = max(1f, hypot(cdx, cdy))
+                        // 统一法向量基准：确保同对的 A→B 和 B→A 总是向相反两侧张开，绝不重叠
+                        val normal = Offset(-cdy / cDist, cdx / cDist)
 
-                        val mid = Offset((pu.x + pv.x) / 2f, (pu.y + pv.y) / 2f)
-                        val dx = pv.x - pu.x
-                        val dy = pv.y - pu.y
-                        val dist = max(1f, hypot(dx, dy))
-                        val ctrl = mid + Offset(-dy / dist * 16f, dx / dist * 16f)
-                        val path = Path().apply {
-                            moveTo(pu.x, pu.y)
-                            quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
-                        }
-                        drawPath(path, color = lineColor, style = Stroke(width = strokeW))
+                        group.forEachIndexed { idx, rel ->
+                            val pu = nodePos[rel.fromId]?.let(::toScreen) ?: return@forEachIndexed
+                            val pv = nodePos[rel.toId]?.let(::toScreen) ?: return@forEachIndexed
+                            val focus = selId == null || rel.fromId == selId || rel.toId == selId
+                            val co = coCounts[pk] ?: 0
+                            val strokeW = (1.8f + min(co, 10) * 0.3f) * density.density
+                            val lineColor = accentColor.copy(alpha = if (focus) 0.85f else 0.16f)
 
-                        if (rel.directed) {
-                            val angle = atan2((pv.y - ctrl.y).toDouble(), (pv.x - ctrl.x).toDouble())
-                            val rOff = nodeRadiusPx * scale + 4f
-                            val tip = Offset(
-                                pv.x - (rOff * cos(angle)).toFloat(),
-                                pv.y - (rOff * sin(angle)).toFloat(),
-                            )
-                            val arrowLen = 10f * density.density
-                            val left = Offset(
-                                tip.x - (arrowLen * cos(angle - 0.45)).toFloat(),
-                                tip.y - (arrowLen * sin(angle - 0.45)).toFloat(),
-                            )
-                            val right = Offset(
-                                tip.x - (arrowLen * cos(angle + 0.45)).toFloat(),
-                                tip.y - (arrowLen * sin(angle + 0.45)).toFloat(),
-                            )
-                            drawLine(lineColor, tip, left, strokeWidth = strokeW)
-                            drawLine(lineColor, tip, right, strokeWidth = strokeW)
-                        }
+                            val mid = Offset((pu.x + pv.x) / 2f, (pu.y + pv.y) / 2f)
+                            val bend = if (group.size == 1) 0f else {
+                                val slot = idx - (group.size - 1) / 2f
+                                slot * 58f * density.density
+                            }
+                            val ctrl = mid + Offset(normal.x * bend, normal.y * bend)
+                            val path = Path().apply {
+                                moveTo(pu.x, pu.y)
+                                quadraticTo(ctrl.x, ctrl.y, pv.x, pv.y)
+                            }
+                            drawPath(path, color = lineColor, style = Stroke(width = strokeW))
 
-                        if (focus) {
-                            val labelPos = Offset(
-                                0.25f * pu.x + 0.5f * ctrl.x + 0.25f * pv.x,
-                                0.25f * pu.y + 0.5f * ctrl.y + 0.25f * pv.y,
-                            )
-                            edgeLabelPaint.textSize = 11f * density.density
-                            val tw = edgeLabelPaint.measureText(rel.label)
-                            val padX = 7f * density.density
-                            val padY = 4f * density.density
-                            drawContext.canvas.nativeCanvas.drawRoundRect(
-                                labelPos.x - tw / 2f - padX,
-                                labelPos.y - edgeLabelPaint.textSize / 2f - padY,
-                                labelPos.x + tw / 2f + padX,
-                                labelPos.y + edgeLabelPaint.textSize / 2f + padY,
-                                12f,
-                                12f,
-                                pillPaint,
-                            )
-                            drawContext.canvas.nativeCanvas.drawText(
-                                rel.label,
-                                labelPos.x,
-                                labelPos.y + edgeLabelPaint.textSize * 0.35f,
-                                edgeLabelPaint,
-                            )
+                            if (rel.directed) {
+                                val angle = atan2((pv.y - ctrl.y).toDouble(), (pv.x - ctrl.x).toDouble())
+                                val rOff = nodeRadiusPx * scale.coerceIn(0.75f, 1.35f) + 4f * density.density
+                                val tip = Offset(
+                                    pv.x - (rOff * cos(angle)).toFloat(),
+                                    pv.y - (rOff * sin(angle)).toFloat(),
+                                )
+                                val arrowLen = 10f * density.density
+                                val left = Offset(
+                                    tip.x - (arrowLen * cos(angle - 0.45)).toFloat(),
+                                    tip.y - (arrowLen * sin(angle - 0.45)).toFloat(),
+                                )
+                                val right = Offset(
+                                    tip.x - (arrowLen * cos(angle + 0.45)).toFloat(),
+                                    tip.y - (arrowLen * sin(angle + 0.45)).toFloat(),
+                                )
+                                drawLine(lineColor, tip, left, strokeWidth = strokeW)
+                                drawLine(lineColor, tip, right, strokeWidth = strokeW)
+                            }
+
+                            if (focus) {
+                                val labelPos = Offset(
+                                    0.25f * pu.x + 0.5f * ctrl.x + 0.25f * pv.x,
+                                    0.25f * pu.y + 0.5f * ctrl.y + 0.25f * pv.y,
+                                )
+                                edgeLabelPaint.textSize = 11f * density.density
+                                val tw = edgeLabelPaint.measureText(rel.label)
+                                val padX = 7f * density.density
+                                val padY = 4f * density.density
+                                drawContext.canvas.nativeCanvas.drawRoundRect(
+                                    labelPos.x - tw / 2f - padX,
+                                    labelPos.y - edgeLabelPaint.textSize / 2f - padY,
+                                    labelPos.x + tw / 2f + padX,
+                                    labelPos.y + edgeLabelPaint.textSize / 2f + padY,
+                                    12f,
+                                    12f,
+                                    pillPaint,
+                                )
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    rel.label,
+                                    labelPos.x,
+                                    labelPos.y + edgeLabelPaint.textSize * 0.35f,
+                                    edgeLabelPaint,
+                                )
+                            }
                         }
                     }
 
