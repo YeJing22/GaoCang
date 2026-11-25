@@ -85,11 +85,10 @@ data class Sort(val key: SortKey = SortKey.Received, val dir: SortDir = SortDir.
  */
 const val UNSORTED_FOLDER = ""
 
-/** 稿件类型筛选维度。默认只看普通稿，避免制品/制图混进日常浏览 */
+/** 稿件类型筛选维度。默认只看稿件，搜索结果默认排除非稿件 */
 enum class KindFilter(val label: String) {
-    Artwork("普通稿"),
-    Derived("制品"),
-    Fill("制图"),
+    Artwork("稿件"),
+    NonArt("非稿件"),
     All("全部"),
 }
 
@@ -208,8 +207,7 @@ data class Filter(
     fun apply(arts: List<Art>, names: VaultNames, tax: Taxonomy): List<Art> {
         var out = when (kind) {
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
-            KindFilter.Derived -> arts.filter { it.kind == ArtKind.Derived }
-            KindFilter.Fill -> arts.filter { it.kind == ArtKind.Fill }
+            KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
             KindFilter.All -> arts
         }
 

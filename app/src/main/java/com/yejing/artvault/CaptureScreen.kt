@@ -97,25 +97,30 @@ fun CaptureScreen(
 
     var curKind by remember(kind) { mutableStateOf(kind) }
     val isArtwork = curKind == ArtKind.Artwork
-    val isDerived = curKind == ArtKind.Derived
-    val isFill = curKind == ArtKind.Fill
+    val isNonArt = curKind == ArtKind.NonArt
 
-    // 非普通稿的归档钉死在系统归档；取不到先自愈一次
-    val sysFolderId = remember(curKind, folders) {
-        if (curKind == ArtKind.Artwork) null
-        else folders.systemFolder(curKind)?.id
-            ?: run { folders.ensureSystem(); folders.systemFolder(curKind)?.id }
+    val userFolders = remember(folders.all) { folders.artworkFolders }
+    val nonArtFolders = remember(folders.all) {
+        folders.nonArtFolders.ifEmpty {
+            folders.ensureSystem()
+            folders.nonArtFolders
+        }
     }
-    val sysFolderMissing = curKind != ArtKind.Artwork && sysFolderId == null
-    val derivedNoSource = isDerived && sourceArt == null
-    val userFolders = remember(folders.all) { folders.all.filter { it.system == null } }
 
     var worldId by remember {
-        mutableStateOf(if (tax.worlds.size == 1) tax.worlds.first().id else null)
+        mutableStateOf(
+            sourceArt?.worldId ?: if (tax.worlds.size == 1) tax.worlds.first().id else null
+        )
     }
-    /** 归档分类（导出文件夹），与世界观无关 */
+    /** 普通稿归档文件夹，与世界观无关 */
     var folderId by remember { mutableStateOf<String?>(null) }
-    var roleIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    /** 非稿件二级分类（制品 / 捏人 / 表格 / 自定义），默认落在「制品」 */
+    var nonArtFolderId by remember(nonArtFolders) {
+        mutableStateOf(
+            folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
+        )
+    }
+    var roleIds by remember { mutableStateOf(sourceArt?.roleIds ?: emptyList()) }
     var title by remember { mutableStateOf(draft?.title.orEmpty()) }
     // 制品只取 draft 的标题与时间，忽略画师 / 价格 / 平台
     var artist by remember { mutableStateOf(if (kind == ArtKind.Artwork) draft?.artist.orEmpty() else "") }
@@ -185,25 +190,27 @@ fun CaptureScreen(
      * 必须完全一样，抄第二份迟早漂。
      */
     fun save(oneSlot: Boolean) {
-        if (root == null || derivedNoSource || sysFolderMissing) return
+        if (root == null) return
+        val chosenFolder = if (isArtwork) folderId else nonArtFolderId
+        val linkLabel = if (isNonArt) folders.byId(chosenFolder)?.name.orEmpty() else ""
         busy = true
         err = null
         val form = ImportForm(
-            worldId = if (isDerived) null else worldId,
-            folderId = if (isArtwork) folderId else sysFolderId,
-            roleIds = if (isDerived) emptyList() else roleIds,
+            worldId = worldId,
+            folderId = chosenFolder,
+            roleIds = roleIds,
             title = title,
             artist = if (isArtwork) artist else "",
             selfMade = if (isArtwork) selfMade else false,
             platform = if (isArtwork) platform else "",
             note = note,
-            // 制品/制图绝不写 price_total（保持 null，0 是有效价格）
+            // 非稿件绝不写 price_total（保持 null，0 是有效价格）
             priceTotal = if (isArtwork) priceVal else null,
             receivedAt = date.trim().ifBlank { Dates.now() },
             dateGuessed = !dateTouched,
             tags = tagList(tagStr).distinct(),
             kind = curKind,
-            sourceArtId = if (isDerived) sourceArt?.id else null,
+            links = sourceArt?.let { listOf(ArtLink(it.id, linkLabel)) } ?: emptyList(),
         )
         scope.launch {
             val hits = withContext(Dispatchers.IO) {
@@ -295,107 +302,69 @@ fun CaptureScreen(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        ChipPill("普通稿", selected = isArtwork) { curKind = ArtKind.Artwork }
-                        ChipPill("制图", selected = isFill) { curKind = ArtKind.Fill }
-                        // 制品置灰：只能从原稿详情页「＋制品」进（不变式）
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(CardBg.copy(alpha = 0.55f))
-                                .clickable { toast(ctx, "制品请从原稿详情页的「＋制品」进入") }
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                        ) {
-                            Text("制品", style = T.label, color = Muted.copy(alpha = 0.55f))
-                        }
+                        ChipPill("稿件", selected = isArtwork) { curKind = ArtKind.Artwork }
+                        ChipPill("非稿件", selected = isNonArt) { curKind = ArtKind.NonArt }
                     }
                 }
 
-                if (sysFolderMissing) {
-                    Spacer(Modifier.height(Space.s))
-                    Text(
-                        "系统归档缺失，请重启一次",
-                        style = T.label,
-                        color = Warn,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WarnC)
-                            .padding(13.dp),
-                    )
-                }
-
-                if (isDerived) {
-                    Spacer(Modifier.height(Space.s))
-                    if (sourceArt == null) {
-                        Text(
-                            "制品必须关联原稿",
-                            style = T.label,
-                            color = Warn,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(WarnC)
-                                .padding(13.dp),
-                        )
-                    } else {
-                        val srcWorld = sourceArt.worldId?.let { tax.worldName(it) }
-                        val srcRoles = sourceArt.roleIds.mapNotNull { tax.roleName(it) }.joinToString("/")
-                        val srcArtist = when {
-                            sourceArt.selfMade -> "自制"
-                            sourceArt.artistId != null -> artists.byId(sourceArt.artistId)?.name
-                            else -> null
-                        }
-                        val metaSummary = listOfNotNull(
-                            srcWorld,
-                            srcRoles.takeIf { it.isNotBlank() },
-                            srcArtist,
-                        ).joinToString(" · ")
-                        val srcTitle = sourceArt.title.ifBlank { "未命名" }
-                        Text(
-                            if (metaSummary.isNotBlank()) "继承自：$srcTitle（$metaSummary）"
-                            else "继承自：$srcTitle",
-                            style = T.micro,
-                            color = OnMid,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CardBg)
-                                .padding(horizontal = 13.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-
-                if (!isDerived) {
-                    if (tax.worlds.isEmpty()) {
-                        Spacer(Modifier.height(Space.l))
-                        Text(
-                            "还没有世界观和角色。可以先保存，也能现在去建。",
-                            style = T.label,
-                            color = Amber,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AmberC)
-                                .padding(13.dp),
-                        )
-                    } else {
-                        Label("世界观")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            tax.worlds.forEach { w ->
-                                ChipPill(w.name, selected = worldId == w.id) {
-                                    // 换世界观**不清角色**：角色可以跨世界观，清掉反而毁掉联动图
-                                    worldId = if (worldId == w.id) null else w.id
-                                }
+                if (isNonArt) {
+                    Label("二级分类（导出文件夹）")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        nonArtFolders.forEach { f ->
+                            ChipPill(f.name, selected = nonArtFolderId == f.id) {
+                                nonArtFolderId = f.id
                             }
                         }
                     }
                 }
 
-                // 角色：普通稿与制图可选；制品继承原稿，不渲染
-                if (!isDerived && tax.roles.isNotEmpty()) {
+                if (sourceArt != null) {
+                    Spacer(Modifier.height(Space.s))
+                    val srcTitle = sourceArt.title.ifBlank { "未命名" }
+                    Text(
+                        "将自动关联到：$srcTitle",
+                        style = T.micro,
+                        color = Accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentC)
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                    )
+                }
+
+                if (tax.worlds.isEmpty()) {
+                    Spacer(Modifier.height(Space.l))
+                    Text(
+                        "还没有世界观和角色。可以先保存，也能现在去建。",
+                        style = T.label,
+                        color = Amber,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AmberC)
+                            .padding(13.dp),
+                    )
+                } else {
+                    Label("世界观")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        tax.worlds.forEach { w ->
+                            ChipPill(w.name, selected = worldId == w.id) {
+                                // 换世界观**不清角色**：角色可以跨世界观，清掉反而毁掉联动图
+                                worldId = if (worldId == w.id) null else w.id
+                            }
+                        }
+                    }
+                }
+
+                // 角色：稿件与非稿件都独立维护
+                if (tax.roles.isNotEmpty()) {
                     Label("角色（可多选，可跨世界观）")
                     tax.worlds.forEach { w ->
                         val rs = tax.rolesOf(w.id)
@@ -484,7 +453,7 @@ fun CaptureScreen(
                                     .padding(horizontal = 13.dp),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                Text(if (isDerived) "制品" else "制图", style = T.bodySm, color = Muted, maxLines = 1)
+                                Text(folders.byId(nonArtFolderId)?.name ?: "非稿件", style = T.bodySm, color = Muted, maxLines = 1)
                             }
                         }
                     }
@@ -554,7 +523,7 @@ fun CaptureScreen(
                 } else {
                     // 多选时给两条路：几张各建一件（价格摊），还是建成同一件的几个版本（整笔记）。
                     // 后者是给"带背景 / 透明底 / 线稿"这种同一次约稿的多个形态准备的。
-                    val canSave = !busy && !derivedNoSource && !sysFolderMissing
+                    val canSave = !busy
                     if (n > 1) {
                         // 两等分并排：竖排两行会把底部条撑到 108dp，好在这个页面本来就要滚，
                         // 但按钮区是常驻的，占掉的高度等于图缩短了，不划算

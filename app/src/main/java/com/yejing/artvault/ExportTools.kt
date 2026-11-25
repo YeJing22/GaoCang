@@ -68,9 +68,8 @@ object CsvExport {
         sb.appendLine("收稿日期,标题,类型,价格(元),画师,自制,平台,世界观,角色,标签,文件夹,版本数,备注")
         for (a in sorted) {
             val kindStr = when (a.kind) {
-                ArtKind.Artwork -> "普通稿"
-                ArtKind.Derived -> "制品"
-                ArtKind.Fill -> "制图"
+                ArtKind.Artwork -> "稿件"
+                ArtKind.NonArt -> folders.byId(a.folderId)?.name?.let { "非稿件/$it" } ?: "非稿件"
             }
             val priceStr = a.priceTotal?.toString() ?: ""
             val artistStr = when {

@@ -133,10 +133,7 @@ fun RoleScreen(
     val selecting = drag.inSelectionMode
 
     var showExtra by remember(roleId) { mutableStateOf(false) }
-    val srcById = remember(arts) { arts.associateBy { it.id } }
-    fun hasRole(a: Art): Boolean =
-        roleId in a.roleIds ||
-            (a.kind == ArtKind.Derived && srcById[a.sourceArtId]?.let { roleId in it.roleIds } == true)
+    fun hasRole(a: Art): Boolean = roleId in a.roleIds
     val counted = remember(arts, roleId) { arts.filter { hasRole(it) && it.counted } }
     val extra = remember(arts, roleId) { arts.filter { hasRole(it) && !it.counted } }
     val petIds = remember(tax.roles) { tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id } }

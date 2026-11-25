@@ -23,11 +23,36 @@ data class Ver(
     val isPrimary: Boolean,
 )
 
-/** 稿件类型：普通稿在 JSON 里不写 `kind` 键，解析缺省即为 [Artwork]。 */
+/**
+ * 稿件类型：
+ * - [Artwork] 普通稿件（JSON 不写 `kind` 键，解析缺省即普通稿）
+ * - [NonArt] 非稿件（JSON 写 `"non_art"`；兼容历史 `"derived"` / `"fill"`），
+ *   二级分类（制品 / 捏人 / 表格 / 自定义）通过 `folder_id` 存放在 `meta/folders.json`。
+ */
 enum class ArtKind(val wire: String?) {
     Artwork(null),
-    Derived("derived"),
-    Fill("fill"),
+    NonArt("non_art"),
+}
+
+/**
+ * 一条单边出链：当前条目主动关联到 [targetId]，可附带关系标签 [label]。
+ * 反向链接在内存按需倒排，避免双边写盘引发 Syncthing 冲突。
+ */
+data class ArtLink(
+    val targetId: String,
+    val label: String = "",
+)
+
+/**
+ * 按两端类型返回预置默认关系标签：
+ * - 稿件 ↔ 稿件：仅内置「设定图」「公式立绘」
+ * - 稿件 ↔ 非稿件：内置「制品」「表格」「捏人」
+ * - 非稿件 ↔ 非稿件：不内置任何默认字段
+ */
+fun defaultLinkLabels(fromKind: ArtKind, toKind: ArtKind): List<String> = when {
+    fromKind == ArtKind.Artwork && toKind == ArtKind.Artwork -> listOf("设定图", "公式立绘")
+    fromKind == ArtKind.NonArt && toKind == ArtKind.NonArt -> emptyList()
+    else -> listOf("制品", "表格", "捏人")
 }
 
 /** 一个槽位 */
@@ -62,8 +87,8 @@ data class Art(
     val tagIds: List<String> = emptyList(),
     val versions: List<Ver>,
     val kind: ArtKind = ArtKind.Artwork,
-    /** 二次创作关联的原稿 id（单边存；`derived` 必填，`fill` 可选） */
-    val sourceArtId: String? = null,
+    /** 单边出链列表（双向多对多关联，兼容历史 `source_art_id`） */
+    val links: List<ArtLink> = emptyList(),
     /** 盘上 `kind` 键的原文。parseArt 已把未知值折成 Artwork，Doctor 靠它发现拼错 */
     val rawKind: String? = null,
 ) {
@@ -104,6 +129,22 @@ internal fun parseArt(text: String): Art? {
     }.filter { it.blob.isNotBlank() }
     if (vs.isEmpty()) return null
     val rawKind = o.strOrNull("kind")
+    val parsedLinks = buildList {
+        val seen = HashSet<String>()
+        val lArr = o.optJSONArray("links")
+        if (lArr != null) {
+            for (i in 0 until lArr.length()) {
+                val lo = lArr.optJSONObject(i) ?: continue
+                val tid = lo.strOrNull("target_id") ?: continue
+                if (seen.add(tid)) add(ArtLink(tid, lo.strOrNull("label").orEmpty()))
+            }
+        }
+        // 兼容历史单边键 source_art_id：读时并入 links，不丢旧关联
+        val legacySrc = o.strOrNull("source_art_id")
+        if (legacySrc != null && seen.add(legacySrc)) {
+            add(ArtLink(legacySrc, "制品"))
+        }
+    }
     return Art(
         id = o.optString("id"),
         title = o.strOrNull("title").orEmpty(),
@@ -127,11 +168,10 @@ internal fun parseArt(text: String): Art? {
         versions = vs,
         // 未知字符串一律当普通稿，不能静默变成「不统计」的隐形数据，由 Doctor 报
         kind = when (rawKind) {
-            "derived" -> ArtKind.Derived
-            "fill" -> ArtKind.Fill
+            "non_art", "derived", "fill" -> ArtKind.NonArt
             else -> ArtKind.Artwork
         },
-        sourceArtId = o.strOrNull("source_art_id"),
+        links = parsedLinks,
         rawKind = rawKind,
     )
 }
@@ -194,7 +234,7 @@ class Library(
  * 一旦目录 `mtime` 或文件数变化立即自动失效并回退全量读取。
  */
 internal object LibraryCache {
-    private const val FILE_NAME = "vault_art_cache_v1.json"
+    private const val FILE_NAME = "vault_art_cache_v2.json"
 
     fun dirStamp(artworksDir: File): Pair<Long, Int> {
         val mtime = artworksDir.lastModified()
@@ -275,7 +315,15 @@ internal object LibraryCache {
             .put("versions", vs)
             .apply {
                 if (a.rawKind != null) put("kind", a.rawKind)
-                if (a.sourceArtId != null) put("source_art_id", a.sourceArtId)
+                if (a.links.isNotEmpty()) {
+                    put("links", JSONArray().also { arr ->
+                        a.links.forEach { l ->
+                            arr.put(JSONObject().put("target_id", l.targetId).apply {
+                                if (l.label.isNotBlank()) put("label", l.label)
+                            })
+                        }
+                    })
+                }
             }
     }
 }

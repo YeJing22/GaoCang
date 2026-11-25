@@ -115,20 +115,14 @@ object Mirror {
         val used = HashSet<String>()
         val byId = allArts.associateBy { it.id }
         return arts.flatMap { art ->
-            // 导出目录用**归档分类**，不是世界观：世界观是设定归属，角色常跨世界观联动，
-            // 拿它推文件夹一定推错。没分归档时按 kind 兜底。
+            // 导出目录用**归档分类**（非稿件则按其二级分类：制品 / 捏人 / 表格 / 自定义），
+            // 与世界观解耦。未分归档时按 kind 兜底。
             val world = art.folderId?.let { folders.byId(it)?.name }
                 ?: when (art.kind) {
-                    ArtKind.Derived -> "制品"
-                    ArtKind.Fill -> "制图"
-                    else -> "未分类"
+                    ArtKind.NonArt -> "非稿件"
+                    ArtKind.Artwork -> "未分类"
                 }
-            val roleIdsForName = if (art.kind == ArtKind.Derived) {
-                byId[art.sourceArtId]?.roleIds ?: emptyList()
-            } else {
-                art.roleIds
-            }
-            val roles = roleIdsForName.mapNotNull { tax.roleName(it) }.joinToString("+")
+            val roles = art.roleIds.mapNotNull { tax.roleName(it) }.joinToString("+")
             // 多版本时**强制**带上版本名：否则同槽几个文件只能靠 (2)(3) 区分，
             // 就等于把「在相册里对比不同版本」这件事毁了。
             val use = if (art.versions.size > 1) fields + NameField.VERSION else fields
@@ -174,9 +168,8 @@ object Mirror {
         tax: Taxonomy,
         folders: FolderBook,
         fields: Set<NameField> = ALL_FIELDS,
-        /** 全量同步默认不导制品/制图；取消勾选时绝不删已导出文件，也不抹掉 manifest 记录 */
-        includeDerived: Boolean = false,
-        includeFill: Boolean = false,
+        /** 全量同步默认不导非稿件；取消勾选时绝不删已导出文件，也不抹掉 manifest 记录 */
+        includeNonArt: Boolean = false,
         /** 进度回调（IO 线程）：2230 个版本要复制几分钟，没有进度用户会以为卡死 */
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
         /**
@@ -195,12 +188,11 @@ object Mirror {
             val included = arts.filter {
                 when (it.kind) {
                     ArtKind.Artwork -> true
-                    ArtKind.Derived -> includeDerived
-                    ArtKind.Fill -> includeFill
+                    ArtKind.NonArt -> includeNonArt
                 }
             }
             val excludedIds = arts.filter {
-                (it.kind == ArtKind.Derived && !includeDerived) || (it.kind == ArtKind.Fill && !includeFill)
+                it.kind == ArtKind.NonArt && !includeNonArt
             }.mapTo(HashSet()) { it.id }
 
             val items = runCatching { plan(root, lib, included, tax, folders, fields, allArts = arts) }

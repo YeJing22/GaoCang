@@ -146,8 +146,7 @@ fun FilterSheet(
     val kindScoped = remember(arts, effectiveKind) {
         when (effectiveKind) {
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
-            KindFilter.Derived -> arts.filter { it.kind == ArtKind.Derived }
-            KindFilter.Fill -> arts.filter { it.kind == ArtKind.Fill }
+            KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
             KindFilter.All -> arts
         }
     }

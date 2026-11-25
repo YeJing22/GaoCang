@@ -35,10 +35,10 @@ data class ImportForm(
     val dateGuessed: Boolean = false,
     /** 标签**名字**；落盘时经 ensure() 换成 tag_ids */
     val tags: List<String> = emptyList(),
-    /** 稿件类型：普通稿不写 `kind` 键 */
+    /** 稿件类型：普通稿不写 `kind` 键；非稿件写 `"non_art"` */
     val kind: ArtKind = ArtKind.Artwork,
-    /** 二次创作关联的原稿 id */
-    val sourceArtId: String? = null,
+    /** 初始关联出链列表 */
+    val links: List<ArtLink> = emptyList(),
 )
 
 data class ImportResult(
@@ -453,19 +453,33 @@ private fun newArtJson(
     put("folder_id", form.folderId ?: JSONObject.NULL)
     put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
     put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
-    put("artist_id", artistId ?: JSONObject.NULL)
-    if (form.selfMade) put("self_made", true) else remove("self_made")
+    val isArtwork = form.kind == ArtKind.Artwork
+    put("artist_id", if (isArtwork && artistId != null) artistId else JSONObject.NULL)
+    if (isArtwork && form.selfMade) put("self_made", true) else remove("self_made")
     put("received_at", form.receivedAt)
     put("received_at_guessed", form.dateGuessed)
-    put("price_total", price ?: JSONObject.NULL)
+    put("price_total", if (isArtwork && price != null) price else JSONObject.NULL)
     put("currency", "CNY")
-    put("platform", form.platform.trim())
+    put("platform", if (isArtwork) form.platform.trim() else "")
     put("created_at", now)
     put("updated_at", now)
     put("rev", 1)
-    // 普通稿不写 kind 键；二次创作按需写 kind 与 source_art_id
+    // 普通稿不写 kind 键；非稿件写 "non_art"
     if (form.kind != ArtKind.Artwork) put("kind", form.kind.wire)
-    form.sourceArtId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("source_art_id", it) }
+    if (form.links.isNotEmpty()) {
+        put("links", JSONArray().also { arr ->
+            val seen = HashSet<String>()
+            form.links.forEach { l ->
+                val tid = l.targetId.trim()
+                if (tid.isNotEmpty() && tid != id && seen.add(tid)) {
+                    arr.put(JSONObject().put("target_id", tid).apply {
+                        val lbl = l.label.trim()
+                        if (lbl.isNotEmpty()) put("label", lbl)
+                    })
+                }
+            }
+        })
+    }
     put("versions", versions)
 }
 

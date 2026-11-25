@@ -91,11 +91,13 @@ fun EditScreen(
     val formScroll = rememberScrollState()
 
     val isArtwork = art.kind == ArtKind.Artwork
-    val isDerived = art.kind == ArtKind.Derived
-    val sourceArt = remember(arts, art.sourceArtId) {
-        art.sourceArtId?.let { sid -> arts.firstOrNull { it.id == sid } }
+    val userFolders = remember(folders.all) { folders.artworkFolders }
+    val nonArtFolders = remember(folders.all) {
+        folders.nonArtFolders.ifEmpty {
+            folders.ensureSystem()
+            folders.nonArtFolders
+        }
     }
-    val userFolders = remember(folders.all) { folders.all.filter { it.system == null } }
 
     var worldId by remember(art.id) { mutableStateOf(art.worldId) }
     var folderId by remember(art.id) { mutableStateOf(art.folderId) }
@@ -133,8 +135,8 @@ fun EditScreen(
     var showTagPicker by remember(art.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
-    /** 临时迁移入口：普通稿 → 制图（旧库整理完可直接删掉） */
-    var askConvertFill by remember(art.id) { mutableStateOf(false) }
+    /** 类型转换弹窗：稿件 ↔ 非稿件 */
+    var askConvertKind by remember(art.id) { mutableStateOf(false) }
 
     // ── 未保存改动 ────────────────────────────────────────────────────
     // 逐字段对比，不用"改过就置 dirty"的标记：那样改回原样也算脏，
@@ -245,52 +247,35 @@ fun EditScreen(
                     )
                 }
 
-                if (isDerived) {
-                    Spacer(Modifier.height(Space.m))
+                if (tax.worlds.isEmpty()) {
+                    Spacer(Modifier.height(Space.l))
                     Text(
-                        if (sourceArt != null) "继承自：${sourceArt.title.ifBlank { "未命名" }}"
-                        else "继承自：原稿已删除",
-                        style = T.micro,
-                        color = OnMid,
+                        "还没有世界观和角色，可以先保存，也能现在去建。",
+                        style = T.label,
+                        color = Amber,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                            .background(AmberC)
+                            .padding(13.dp),
                     )
-                }
-
-                if (!isDerived) {
-                    if (tax.worlds.isEmpty()) {
-                        Spacer(Modifier.height(Space.l))
-                        Text(
-                            "还没有世界观和角色，可以先保存，也能现在去建。",
-                            style = T.label,
-                            color = Amber,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AmberC)
-                                .padding(13.dp),
-                        )
-                    } else {
-                        Label("世界观")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            tax.worlds.forEach { w ->
-                                ChipPill(w.name, selected = worldId == w.id) {
-                                    // 换世界观不清角色：角色可以跨世界观
-                                    worldId = if (worldId == w.id) null else w.id
-                                }
+                } else {
+                    Label("世界观")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        tax.worlds.forEach { w ->
+                            ChipPill(w.name, selected = worldId == w.id) {
+                                // 换世界观不清角色：角色可以跨世界观
+                                worldId = if (worldId == w.id) null else w.id
                             }
                         }
                     }
                 }
 
-                // 角色：普通稿与制图可编辑；制品继承原稿，隐藏
-                if (!isDerived && tax.roles.isNotEmpty()) {
+                // 角色：稿件与非稿件均可独立编辑
+                if (tax.roles.isNotEmpty()) {
                     Label("角色（可多选，可跨世界观）")
                     tax.worlds.forEach { w ->
                         val rs = tax.rolesOf(w.id)
@@ -325,7 +310,7 @@ fun EditScreen(
                 }
 
                 if (isArtwork) {
-                    // 归档分类：导出时按它建一级文件夹，排除系统归档
+                    // 归档分类：导出时按它建一级文件夹，排除非稿件分类
                     Label("文件夹")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -341,10 +326,23 @@ fun EditScreen(
                     if (userFolders.isEmpty()) {
                         Spacer(Modifier.height(5.dp))
                         Text(
-                            "还没有归档分类：在「我的 → 归档文件夹」里新建",
+                            "还没有归档分类：在「分类 → 文件夹」里新建",
                             style = T.micro,
                             color = Muted,
                         )
+                    }
+                } else {
+                    // 非稿件二级分类：制品 / 捏人 / 表格 / 自定义
+                    Label("二级分类（导出文件夹）")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        nonArtFolders.forEach { f ->
+                            ChipPill(f.name, selected = folderId == f.id) {
+                                folderId = f.id
+                            }
+                        }
                     }
                 }
 
@@ -379,7 +377,7 @@ fun EditScreen(
                                     .padding(horizontal = 13.dp),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                Text(if (isDerived) "制品" else "制图", style = T.bodySm, color = Muted, maxLines = 1)
+                                Text(folders.byId(folderId)?.name ?: "非稿件", style = T.bodySm, color = Muted, maxLines = 1)
                             }
                         }
                     }
@@ -407,25 +405,27 @@ fun EditScreen(
                     maxLength = 500,
                 )
 
-                // 临时迁移入口：将旧普通稿转为「制图」（后续不需要时直接删掉本块即可）
-                if (isArtwork) {
-                    Spacer(Modifier.height(Space.l))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .clickable(enabled = !busy) { askConvertFill = true }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("转为制图", style = T.bodySm, color = OnMid)
-                            Text("移入「制图」归档、不计入统计，可撤销", style = T.micro, color = Muted)
-                        }
-                        Text("›", style = T.titleSm, color = Muted)
+                Spacer(Modifier.height(Space.l))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy) { askConvertKind = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (isArtwork) "转为非稿件" else "转为普通稿件", style = T.bodySm, color = OnMid)
+                        Text(
+                            if (isArtwork) "移入制品 / 捏人 / 表格等二级分类，不计入花费与统计，可撤销"
+                            else "移回稿库并参与统计与默认搜索，可撤销",
+                            style = T.micro,
+                            color = Muted,
+                        )
                     }
+                    Text("›", style = T.titleSm, color = Muted)
                 }
 
                 err?.let {
@@ -464,14 +464,15 @@ fun EditScreen(
                             folderId = folderId,
                             roleIds = roleIds,
                             title = title,
-                            artist = artist,
-                            selfMade = selfMade,
-                            platform = platform,
+                            artist = if (isArtwork) artist else "",
+                            selfMade = if (isArtwork) selfMade else false,
+                            platform = if (isArtwork) platform else "",
                             note = note,
-                            priceTotal = price.trim().toLongOrNull(),
+                            priceTotal = if (isArtwork) price.trim().toLongOrNull() else null,
                             receivedAt = date.trim().ifBlank { Dates.now() },
                             dateGuessed = if (dateTouched) false else art.dateGuessed,
                             tags = tagList(tagStr).distinct(),
+                            kind = art.kind,
                         )
                         scope.launch {
                             // 画师/标签名在 updateArtwork 里 ensure 成 id。
@@ -543,67 +544,89 @@ fun EditScreen(
         )
     }
 
-    if (askConvertFill) {
-        val hasChildren = arts.any { it.sourceArtId == art.id }
+    if (askConvertKind) {
+        var pickedTarget by remember(nonArtFolders) {
+            mutableStateOf(
+                folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
+            )
+        }
         AlertDialog(
-            onDismissRequest = { askConvertFill = false },
+            onDismissRequest = { askConvertKind = false },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("转为「制图」？", style = T.titleSm, color = Paper) },
+            title = { Text(if (isArtwork) "转为非稿件？" else "转为普通稿件？", style = T.titleSm, color = Paper) },
             text = {
-                Text(
-                    buildString {
-                        if (hasChildren) {
-                            append("这件稿名下已有制品，不能直接转为制图。请先解除或转移制品关联。")
-                        } else {
-                            append("会移入系统归档「制图」，保留角色、标签、备注与时间；不再计入件数与账本统计。")
-                            art.priceTotal?.let { p -> append("\n\n该稿原记有 ¥$p，转换后价格将清空（可在操作历史中撤销恢复）。") }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isArtwork) {
+                        Text(
+                            buildString {
+                                append("选择要归入的非稿件二级分类，保留世界观、角色、标签、备注、时间与关联；不再计入花费统计。")
+                                art.priceTotal?.let { p -> append("\n\n该稿原记有 ¥$p，转换后价格将清空（可在操作历史中撤销恢复）。") }
+                            },
+                            style = T.bodySm,
+                            color = OnMid,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            nonArtFolders.forEach { f ->
+                                ChipPill(f.name, selected = pickedTarget == f.id) { pickedTarget = f.id }
+                            }
                         }
-                    },
-                    style = T.bodySm,
-                    color = OnMid,
-                )
+                    } else {
+                        Text(
+                            "会移出非稿件分类（归入普通稿件的「未分类」），保留世界观、角色、标签、备注、时间与关联。",
+                            style = T.bodySm,
+                            color = OnMid,
+                        )
+                    }
+                }
             },
             confirmButton = {
-                if (!hasChildren) {
-                    TextButton(
-                        onClick = {
-                            askConvertFill = false
-                            val fillFolderId = folders.systemFolder(ArtKind.Fill)?.id
-                                ?: run { folders.ensureSystem(); folders.systemFolder(ArtKind.Fill)?.id }
-                            if (fillFolderId == null) {
-                                err = "系统归档「制图」缺失，请重启一次"
-                                return@TextButton
-                            }
-                            busy = true
-                            err = null
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    runCatching {
+                TextButton(
+                    onClick = {
+                        askConvertKind = false
+                        busy = true
+                        err = null
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (isArtwork) {
+                                        val fid = pickedTarget ?: return@runCatching false
+                                        val fname = folders.byId(fid)?.name ?: "非稿件"
                                         OperationJournal.run(
                                             root,
                                             "convert",
-                                            "转为制图：${art.title.ifBlank { "未命名" }}",
+                                            "转为非稿件（$fname）：${art.title.ifBlank { "未命名" }}",
                                         ) {
-                                            ArtworkCommands.convertToFill(root, art.id, fillFolderId, tax)
+                                            ArtworkCommands.convertToNonArt(root, art.id, fid, tax)
                                         }
-                                    }.getOrElse { false }
-                                }
-                                busy = false
-                                if (ok) {
-                                    toast(ctx, "已转为制图")
-                                    onSaved()
-                                } else {
-                                    err = "转换失败（可能已有制品关联或库不可写）"
-                                }
+                                    } else {
+                                        OperationJournal.run(
+                                            root,
+                                            "convert",
+                                            "转为普通稿件：${art.title.ifBlank { "未命名" }}",
+                                        ) {
+                                            ArtworkCommands.convertToArtwork(root, art.id, null, tax)
+                                        }
+                                    }
+                                }.getOrElse { false }
                             }
-                        },
-                    ) { Text("转为制图", style = T.body, color = Accent) }
-                }
+                            busy = false
+                            if (ok) {
+                                toast(ctx, if (isArtwork) "已转为非稿件" else "已转为普通稿件")
+                                onSaved()
+                            } else {
+                                err = "转换失败，请检查库目录是否可写"
+                            }
+                        }
+                    },
+                ) { Text(if (isArtwork) "确认转换" else "转为稿件", style = T.body, color = Accent) }
             },
             dismissButton = {
-                TextButton(onClick = { askConvertFill = false }) {
-                    Text(if (hasChildren) "知道了" else "取消", style = T.body, color = Muted)
+                TextButton(onClick = { askConvertKind = false }) {
+                    Text("取消", style = T.body, color = Muted)
                 }
             },
         )

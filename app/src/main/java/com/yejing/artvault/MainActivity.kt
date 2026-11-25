@@ -341,8 +341,7 @@ private fun Root() {
     var mirrorBusy by remember { mutableStateOf(false) }
     /** 全量同步前的确认 */
     var mirrorConfirm by remember { mutableStateOf(false) }
-    var mirrorIncludeDerived by remember { mutableStateOf(false) }
-    var mirrorIncludeFill by remember { mutableStateOf(false) }
+    var mirrorIncludeNonArt by remember { mutableStateOf(false) }
     /** 取消后已经写出去的文件：非空即询问「保留 / 删除」 */
     var mirrorOrphans by remember { mutableStateOf<List<String>?>(null) }
     // 取消标志用 AtomicBoolean：它在 IO 线程被循环读取，Compose 的 state 跨线程读不安全
@@ -440,6 +439,8 @@ private fun Root() {
         // 量出来的差距：整库 380ms（并行解析）vs 只补一条 ~5ms。
         val t0 = System.currentTimeMillis()
         val dirty = VaultChanges.drain()
+        // 只改了星标的那批：写盘了、要重读，但**不算「上次修改」**（2026-11-24 用户要求）
+        val starOnly = VaultChanges.drainStarOnly()
         val prev = screen
         val loaded = if (dirty.isNotEmpty() && prev != null) {
             withContext(Dispatchers.IO) { loadPatched(ctx, prev, dirty) }
@@ -468,7 +469,7 @@ private fun Root() {
             val editedId = loaded.root?.let { r ->
                 withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
             } ?: loaded.arts
-                .filter { it.id in dirty }
+                .filter { it.id in dirty && it.id !in starOnly }
                 .maxByOrNull { Dates.sortKey(it.updatedAt) }
                 ?.id
             if (editedId != null) {
@@ -774,33 +775,29 @@ private fun Root() {
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             runCatching {
-                                OperationJournal.run(r, "link", "关联原稿") {
-                                    ArtworkCommands.linkSource(r, p.artId, pickedId, sc.tax)
+                                OperationJournal.run(r, "link", "添加关联") {
+                                    ArtworkCommands.addLinks(r, p.artId, listOf(ArtLink(pickedId, "")), sc.tax)
                                 }
                             }.getOrElse { false }
                         }
                         if (ok) {
                             pickArt = null
                             searchOpen = false
-                            toast(ctx, "已关联原稿")
+                            toast(ctx, "已添加关联")
                             tick++
                         } else {
-                            toast(ctx, "不能关联到它（会形成环）")
+                            toast(ctx, "关联失败")
                         }
                     }
                 }
                 PickArt.Mode.AdoptDerived -> {
                     if (pickedId == p.artId) {
-                        toast(ctx, "不能选原稿自己")
+                        toast(ctx, "不能选自己")
                         return
                     }
                     val target = sc.arts.firstOrNull { it.id == pickedId } ?: return
                     if (target.kind != ArtKind.Artwork) {
-                        toast(ctx, "它已经是制品或制图了")
-                        return
-                    }
-                    if (sc.arts.any { it.sourceArtId == pickedId }) {
-                        toast(ctx, "这件稿下面已有制品，不能转为制品")
+                        toast(ctx, "它已经是非稿件了")
                         return
                     }
                     adoptConfirm = pickedId to p.artId
@@ -848,8 +845,8 @@ private fun Root() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        OperationJournal.run(r, "unlink", "解除原稿关联") {
-                            ArtworkCommands.unlinkSource(r, artId, sc.tax)
+                        OperationJournal.run(r, "unlink", "解除关联") {
+                            ArtworkCommands.setLinks(r, artId, emptyList(), sc.tax)
                         }
                     }.getOrElse { false }
                 }
@@ -1040,8 +1037,7 @@ private fun Root() {
                     },
                     onSyncMirror = {
                         if (s.root != null && !mirrorBusy) {
-                            mirrorIncludeDerived = false
-                            mirrorIncludeFill = false
+                            mirrorIncludeNonArt = false
                             mirrorConfirm = true
                         }
                     },
@@ -1191,26 +1187,20 @@ private fun Root() {
 
             mirrorConfirm && s != null -> {
                 val r = s.root
-                val incDerived = mirrorIncludeDerived
-                val incFill = mirrorIncludeFill
+                val incNonArt = mirrorIncludeNonArt
                 val syncCount = s.arts.count {
                     when (it.kind) {
                         ArtKind.Artwork -> true
-                        ArtKind.Derived -> incDerived
-                        ArtKind.Fill -> incFill
+                        ArtKind.NonArt -> incNonArt
                     }
                 }
                 ExportConfirmDialog(
                     title = "同步 $syncCount 件到相册？",
-                    detail = "按归档分文件夹、每个版本导一张到「相册」。首次会复制几 GB，手机上要留出空间；过程中可以取消。",
+                    detail = "按归档与非稿件二级分类分文件夹、每个版本导一张到「相册」。首次会复制几 GB，手机上要留出空间；过程中可以取消。",
                     extra = {
                         Column {
-                            MirrorToggleRow("同时导出制品（相册/制品）", incDerived) {
-                                mirrorIncludeDerived = !mirrorIncludeDerived
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            MirrorToggleRow("同时导出制图（相册/制图）", incFill) {
-                                mirrorIncludeFill = !mirrorIncludeFill
+                            MirrorToggleRow("同时导出非稿件（按制品 / 捏人 / 表格等二级分类建文件夹）", incNonArt) {
+                                mirrorIncludeNonArt = !mirrorIncludeNonArt
                             }
                         }
                     },
@@ -1235,8 +1225,7 @@ private fun Root() {
                                         tax = s.tax,
                                         folders = s.folders,
                                         fields = Mirror.fieldsOf(nameFields),
-                                        includeDerived = incDerived,
-                                        includeFill = incFill,
+                                        includeNonArt = incNonArt,
                                         onProgress = { d, t ->
                                             mirrorDone = d
                                             mirrorTotal = t
@@ -1482,7 +1471,7 @@ private fun Root() {
                     tags = s.tags,
                     folders = s.folders,
                     draft = senseCaptureDraft,
-                    kind = if (isNewDerived) ArtKind.Derived else ArtKind.Artwork,
+                    kind = if (isNewDerived) ArtKind.NonArt else ArtKind.Artwork,
                     sourceArt = derivedSource,
                     allowKindSwitch = !isNewDerived,
                     onBack = {
@@ -2053,10 +2042,10 @@ private fun Root() {
                                     toast(ctx, "演示库不能改")
                                     return@TextButton
                                 }
-                                val derivedFolderId = sc.folders.systemFolder(ArtKind.Derived)?.id
-                                    ?: run { sc.folders.ensureSystem(); sc.folders.systemFolder(ArtKind.Derived)?.id }
+                                val derivedFolderId = sc.folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id
+                                    ?: run { sc.folders.ensureSystem(); sc.folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id }
                                 if (derivedFolderId == null) {
-                                    toast(ctx, "系统归档「制品」缺失，请重启一次")
+                                    toast(ctx, "非稿件分类「制品」缺失，请重启一次")
                                     return@TextButton
                                 }
                                 scope.launch {
@@ -2067,7 +2056,8 @@ private fun Root() {
                                                 "convert",
                                                 "转为制品：${target.title.ifBlank { "未命名" }}",
                                             ) {
-                                                ArtworkCommands.convertToDerived(r, pickedId, srcId, derivedFolderId, sc.tax)
+                                                ArtworkCommands.convertToNonArt(r, pickedId, derivedFolderId, sc.tax) &&
+                                                    ArtworkCommands.addLinks(r, pickedId, listOf(ArtLink(srcId, "制品")), sc.tax)
                                             }
                                         }.getOrElse { false }
                                     }

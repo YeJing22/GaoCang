@@ -47,12 +47,37 @@ import java.io.File
  * 所以这里是独立实体，稿件上单独一个 `folder_id`，与世界观的筛选互不干扰。
  * ──────────────────────────────────────────────────────────────── */
 
+const val SYS_NON_ART_DERIVED = "non_art:derived"
+const val SYS_NON_ART_PICREW = "non_art:picrew"
+const val SYS_NON_ART_SHEET = "non_art:sheet"
+const val SYS_NON_ART_CUSTOM = "non_art:custom"
+internal val BUILTIN_NON_ART_KEYS = setOf(SYS_NON_ART_DERIVED, SYS_NON_ART_PICREW, SYS_NON_ART_SHEET)
+internal val VALID_SYSTEM_FOLDER_KEYS = BUILTIN_NON_ART_KEYS + setOf(SYS_NON_ART_CUSTOM, "derived", "fill")
+
 data class FolderEntity(
     val id: String,
     val name: String,
-    /** 系统归档：`"derived"` / `"fill"`；null = 用户自己建的普通归档 */
+    /**
+     * 归属/分区标记：
+     * - `null` = 普通稿件文件夹
+     * - `"non_art:derived"` / `"non_art:picrew"` / `"non_art:sheet"` = 非稿件默认二级分类（制品 / 捏人 / 表格）
+     * - `"non_art:custom"` = 用户新建的非稿件自定义二级分类
+     * - 兼容历史 `"derived"` / `"fill"`（ensureSystem 启动时自动原地升级）
+     */
     val system: String? = null,
-)
+) {
+    /** 是否属于「非稿件」二级分类 */
+    val isNonArt: Boolean
+        get() = system != null && (system.startsWith("non_art:") || system == "derived" || system == "fill")
+
+    /** 是否为内置不可删的 3 个非稿件默认分类（制品 / 捏人 / 表格） */
+    val isBuiltinNonArt: Boolean
+        get() = system in BUILTIN_NON_ART_KEYS
+
+    /** 能否改名或删除（普通文件夹 + 非稿件自定义分类均可） */
+    val canModify: Boolean
+        get() = !isBuiltinNonArt
+}
 
 class FolderBook private constructor(
     private val file: File?,
@@ -61,31 +86,46 @@ class FolderBook private constructor(
 ) {
     val writable: Boolean get() = file != null && !readOnly
     val all: List<FolderEntity> get() = list
+    val artworkFolders: List<FolderEntity> get() = list.filter { !it.isNonArt }
+    val nonArtFolders: List<FolderEntity> get() = list.filter { it.isNonArt }
 
     fun byId(id: String?): FolderEntity? = list.firstOrNull { it.id == id }
     fun byName(name: String): FolderEntity? =
         list.firstOrNull { it.name.trim() == name.trim() }
 
-    /** 按稿件类型查找对应的系统归档；普通稿返回 null */
-    fun systemFolder(kind: ArtKind): FolderEntity? =
-        kind.wire?.let { w -> list.firstOrNull { it.system == w } }
+    /** 查找非稿件的默认二级分类（优先按 [sysKey]，兜底取第一个非稿件分类） */
+    fun defaultNonArtFolder(sysKey: String = SYS_NON_ART_DERIVED): FolderEntity? =
+        list.firstOrNull { it.system == sysKey } ?: nonArtFolders.firstOrNull()
 
     /**
-     * 补齐系统归档（缺就建）。
-     *
-     * 顺序：**先按 `system` 键找，再按名字兜一次，最后才新建**。
-     * 锁在伴生对象上：`MainActivity` 冷启动与 `loadPatched` 每次都新建实例，
-     * 实例级锁挡不住两个协程并发 ensure。两条都在且都带 `system` 时直接返回 false 不写盘（幂等）。
-     * 演示库（`file == null` 或 `readOnly`）直接返回 false，不写盘。
+     * 补齐并一次性原地升级非稿件默认二级分类：
+     * - 历史 `"derived"`（「制品」）→ `"non_art:derived"`（保留原 id 与名字）
+     * - 历史 `"fill"`（「制图」）→ `"non_art:sheet"` 并改名「表格」（保留原 id，旧制图自动归入表格）
+     * - 补齐 `"non_art:picrew"`（「捏人」）
+     * 幂等：都已是最新状态时不写盘。演示库直接返回 false。
      */
     fun ensureSystem(): Boolean = synchronized(FolderBook) {
         if (!writable) return@synchronized false
-        val defs = listOf(
-            ArtKind.Derived.wire!! to "制品",
-            ArtKind.Fill.wire!! to "制图",
-        )
         var changed = false
-        var cur = list
+        var cur = list.map { e ->
+            when (e.system) {
+                "derived" -> {
+                    changed = true
+                    e.copy(system = SYS_NON_ART_DERIVED)
+                }
+                "fill" -> {
+                    changed = true
+                    // 一次性归并：原「制图」原地改为「表格」，id 不变，旧稿 folder_id 无需逐个重写
+                    e.copy(name = "表格", system = SYS_NON_ART_SHEET)
+                }
+                else -> e
+            }
+        }
+        val defs = listOf(
+            SYS_NON_ART_DERIVED to "制品",
+            SYS_NON_ART_PICREW to "捏人",
+            SYS_NON_ART_SHEET to "表格",
+        )
         for ((sysKey, defaultName) in defs) {
             if (cur.any { it.system == sysKey }) continue
             val idx = cur.indexOfFirst { it.name.trim() == defaultName }
@@ -103,7 +143,7 @@ class FolderBook private constructor(
         persist()
     }
 
-    /** 名字 → id；没有就当场建（和标签一样的内联创建） */
+    /** 名字 → id（普通稿件文件夹）；没有就当场建 */
     @Synchronized
     fun ensure(name: String): String? {
         val k = name.trim()
@@ -114,12 +154,23 @@ class FolderBook private constructor(
         return if (persist()) e.id else null
     }
 
+    /** 新建非稿件自定义二级分类 */
+    @Synchronized
+    fun ensureNonArt(name: String): String? {
+        val k = name.trim()
+        if (k.isEmpty()) return null
+        byName(k)?.let { return it.id }
+        val e = FolderEntity(newId(), k, system = SYS_NON_ART_CUSTOM)
+        list = list + e
+        return if (persist()) e.id else null
+    }
+
     @Synchronized
     fun rename(id: String, newName: String): Boolean {
         val k = newName.trim()
         if (k.isEmpty()) return false
         val e = byId(id) ?: return false
-        if (e.system != null) return false
+        if (!e.canModify) return false
         if (e.name == k) return true
         if (byName(k) != null) return false
         list = list.map { if (it.id == id) e.copy(name = k) else it }
@@ -129,16 +180,16 @@ class FolderBook private constructor(
     @Synchronized
     fun delete(id: String): Boolean {
         val e = byId(id) ?: return false
-        if (e.system != null) return false
+        if (!e.canModify) return false
         list = list.filterNot { it.id == id }
         return persist()
     }
 
-    /** 按给定 id 顺序重排用户文件夹；系统归档与未列出的项保持原相对顺序不丢失 */
+    /** 按给定 id 顺序重排普通文件夹；非稿件分类与未列出的项保持原相对顺序不丢失 */
     @Synchronized
     fun reorder(orderedIds: List<String>): Boolean {
-        val user = list.filter { it.system == null }
-        val sys = list.filter { it.system != null }
+        val user = list.filter { !it.isNonArt }
+        val nonArt = list.filter { it.isNonArt }
         val byId = user.associateBy { it.id }
         val seen = HashSet<String>()
         val nextUser = ArrayList<FolderEntity>(user.size)
@@ -147,7 +198,7 @@ class FolderBook private constructor(
             if (e != null && seen.add(id)) nextUser += e
         }
         user.forEach { if (seen.add(it.id)) nextUser += it }
-        list = nextUser + sys
+        list = nextUser + nonArt
         return persist()
     }
 

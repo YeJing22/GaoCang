@@ -176,13 +176,19 @@ object ArtworkCommands {
     /**
      * 只改星标一个键。不碰任何其他字段，也不重建 versions。
      * false 时直接 remove —— 让「没标」与「老文件本来就没这个键」在盘上长得一样。
+     *
+     * **星标不进操作历史、也不算「上次修改」**（2026-11-24 用户要求）：
+     * 调用方不要再包 `OperationJournal.run`；这里额外登记一份 starOnly，
+     * 让刷新时能把「只改了星标」从「上次修改」的候选里剔掉。
      */
     suspend fun setStarred(root: File, artId: String, on: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val o = read(root, artId) ?: return@withContext false
             runCatching {
                 if (on) o.put("starred", true) else o.remove("starred")
-                commit(root, artId, o)
+                val ok = commit(root, artId, o)
+                if (ok) VaultChanges.markStarOnly(artId)
+                ok
             }.getOrDefault(false)
         }
 
@@ -229,26 +235,22 @@ object ArtworkCommands {
 
     // ── 批量赋值 ───────────────────────────────────────────────────────
 
+    private fun isNonArtRaw(rawKind: String?): Boolean =
+        rawKind == ArtKind.NonArt.wire || rawKind == "derived" || rawKind == "fill"
+
     private fun applyPatch(o: JSONObject, patch: AssignPatch, artists: ArtistBook, tags: TagBook) {
-        val rawKind = o.strOrNull("kind")
-        val isDerived = rawKind == ArtKind.Derived.wire
-        val isFill = rawKind == ArtKind.Fill.wire
-        val isArtwork = !isDerived && !isFill
+        val isNonArt = isNonArtRaw(o.strOrNull("kind"))
+        val isArtwork = !isNonArt
 
-        // 制品/制图不记金额、无画师/平台，且归档钉死在系统文件夹；
-        // 制品的世界观与角色也继承自原稿（制图允许选世界观与角色）。
-        if (!isDerived) {
-            patch.worldId?.let { w ->
-                o.put("world_id", if (w.isNotBlank()) w else JSONObject.NULL)
-            }
+        // 非稿件拥有独立的世界观 / 角色 / 标签 / 时间 / 二级分类；不记价格、无画师与平台。
+        patch.worldId?.let { w ->
+            o.put("world_id", if (w.isNotBlank()) w else JSONObject.NULL)
         }
-        if (isArtwork) {
-            patch.folderId?.let { f ->
-                o.put("folder_id", if (f.isNotBlank()) f else JSONObject.NULL)
-            }
+        patch.folderId?.let { f ->
+            o.put("folder_id", if (f.isNotBlank()) f else JSONObject.NULL)
         }
 
-        if (!isDerived && patch.roleMode != FieldMode.Skip) {
+        if (patch.roleMode != FieldMode.Skip) {
             val old = o.strList("character_ids")
             val next = if (patch.roleMode == FieldMode.Add) (old + patch.roleIds).distinct() else patch.roleIds
             o.put("character_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
@@ -552,8 +554,8 @@ object ArtworkCommands {
 
         runCatching {
             val objs = ids.associateWith { id -> JSONObject(files.getValue(id).readText()) }
-            val kinds = objs.values.map { it.strOrNull("kind") ?: ArtKind.Artwork.wire }.toSet()
-            if (kinds.size > 1) return@withContext MergeResult(false, error = "不能把制品/制图与普通稿合并")
+            val kinds = objs.values.map { if (isNonArtRaw(it.strOrNull("kind"))) "non_art" else "artwork" }.toSet()
+            if (kinds.size > 1) return@withContext MergeResult(false, error = "不能把非稿件与稿件合并")
             val primary = if (primaryId in ids) primaryId else ids.first()
             val target = objs.getValue(primary)
             val targetFile = files.getValue(primary)
@@ -642,9 +644,8 @@ object ArtworkCommands {
                     error = "有 $moveFailed 件移不进回收站，已全部还原，请重试合并",
                 )
             }
-            // 合并已彻底落盘且不再回滚：一次全库扫描把所有指向被并掉槽的二次创作改挂到主槽
-            // （以前 others.forEach 调 remapRef 会把 2000 个文件扫 N 遍）
-            remapRefs(root, "source_art_id", others.toSet(), primary)
+            // 合并已彻底落盘且不再回滚：一次全库扫描把所有指向被并掉槽的关联改挂到主槽
+            remapLinkTargets(root, others.toSet(), primary)
             MergeResult(true, merged.size, moved)
         }.getOrElse { MergeResult(false, error = it.message ?: "合并失败") }
     }
@@ -731,149 +732,176 @@ object ArtworkCommands {
         )
     }
 
-    // ── 二次创作（类型与原稿关联）────────────────────────────────────────
+    // ── 双向关联（单边出链）与类型转换 ────────────────────────────────────
 
-    private const val MAX_SOURCE_DEPTH = 32
-
-    /**
-     * 校验 `artId` 能否关联到 `sourceId`：禁止空、自引用、不存在的目标、已有环或超过 32 层的链。
-     */
-    private fun isValidSourceLink(root: File, artId: String, sourceId: String): Boolean {
-        if (sourceId.isBlank() || sourceId == artId) return false
-        var cur: String? = sourceId
-        val visited = HashSet<String>()
-        var depth = 0
-        while (cur != null) {
-            if (cur == artId) return false
-            if (!visited.add(cur)) return false
-            if (depth >= MAX_SOURCE_DEPTH) return false
-            val obj = read(root, cur) ?: return false
-            cur = obj.strOrNull("source_art_id")
-            depth++
+    private fun readLinksFromJson(o: JSONObject): List<ArtLink> = buildList {
+        val seen = HashSet<String>()
+        val arr = o.optJSONArray("links")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val lo = arr.optJSONObject(i) ?: continue
+                val tid = lo.strOrNull("target_id") ?: continue
+                if (seen.add(tid)) add(ArtLink(tid, lo.strOrNull("label").orEmpty()))
+            }
         }
-        return true
-    }
-
-    /**
-     * 修改稿件类型与原稿指向（不动其它字段，交由界面层按 kind 隐藏/展示）。
-     * - 切回 [ArtKind.Artwork] 时必须 `remove("kind")`，保持「普通稿不写 kind 键」契约；
-     * - 切到 [ArtKind.Derived] 时 `sourceArtId` 必填且需通过环检测。
-     */
-    suspend fun setKind(
-        root: File,
-        artId: String,
-        kind: ArtKind,
-        sourceArtId: String?,
-        tax: Taxonomy? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val src = sourceArtId?.trim()?.takeIf { it.isNotEmpty() }
-        if (kind == ArtKind.Derived && src == null) return@withContext false
-        if (src != null && !isValidSourceLink(root, artId, src)) return@withContext false
-        val o = read(root, artId) ?: return@withContext false
-        runCatching {
-            if (kind == ArtKind.Artwork) o.remove("kind") else o.put("kind", kind.wire)
-            if (src != null) o.put("source_art_id", src) else o.put("source_art_id", JSONObject.NULL)
-            commit(root, artId, o, tax)
-        }.getOrDefault(false)
-    }
-
-    /** 关联原稿（含自引用、目标存在性与 32 层环检测）。 */
-    suspend fun linkSource(
-        root: File,
-        artId: String,
-        sourceId: String,
-        tax: Taxonomy? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val src = sourceId.trim()
-        if (!isValidSourceLink(root, artId, src)) return@withContext false
-        val o = read(root, artId) ?: return@withContext false
-        runCatching {
-            o.put("source_art_id", src)
-            commit(root, artId, o, tax)
-        }.getOrDefault(false)
-    }
-
-    /** 解除原稿关联。 */
-    suspend fun unlinkSource(
-        root: File,
-        artId: String,
-        tax: Taxonomy? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val o = read(root, artId) ?: return@withContext false
-        runCatching {
-            o.put("source_art_id", JSONObject.NULL)
-            commit(root, artId, o, tax)
-        }.getOrDefault(false)
-    }
-
-    /** 库里是否存在任意稿件把 [artId] 当原稿（防「制品套制品」或把已有制品的原稿转成制图） */
-    private fun hasDerivedChildren(root: File, artId: String): Boolean {
-        val files = dir(root).listFiles { f -> f.isFile && f.extension == "json" } ?: return false
-        return files.any { f ->
-            runCatching { JSONObject(f.readText()).strOrNull("source_art_id") == artId }.getOrDefault(false)
+        val legacy = o.strOrNull("source_art_id")
+        if (legacy != null && seen.add(legacy)) {
+            add(ArtLink(legacy, "制品"))
         }
     }
 
-    /**
-     * 把库内已有普通稿转为某张原稿的「制品」：
-     * 单次原子写入 `kind = "derived"`、`source_art_id`、`folder_id = 系统归档「制品」`、`price_total = null`。
-     * 走 `commit()` + `OperationJournal.run` 可一键撤销。
-     */
-    suspend fun convertToDerived(
+    private fun writeLinksToJson(o: JSONObject, selfId: String, links: List<ArtLink>) {
+        val seen = HashSet<String>()
+        val arr = JSONArray()
+        links.forEach { l ->
+            val tid = l.targetId.trim()
+            if (tid.isNotEmpty() && tid != selfId && seen.add(tid)) {
+                arr.put(JSONObject().put("target_id", tid).apply {
+                    val lbl = l.label.trim()
+                    if (lbl.isNotEmpty()) put("label", lbl)
+                })
+            }
+        }
+        if (arr.length() > 0) o.put("links", arr) else o.remove("links")
+        o.remove("source_art_id")
+    }
+
+    /** 替换单条稿件/非稿件的全部出链（自动去重、防自引用并清理旧 source_art_id 键）。 */
+    suspend fun setLinks(
         root: File,
         artId: String,
-        sourceId: String,
-        derivedFolderId: String,
+        links: List<ArtLink>,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val src = sourceId.trim()
-        if (derivedFolderId.isBlank() || !isValidSourceLink(root, artId, src)) return@withContext false
         val o = read(root, artId) ?: return@withContext false
-        if (o.strOrNull("kind") != null) return@withContext false
-        if (hasDerivedChildren(root, artId)) return@withContext false
         runCatching {
-            o.put("kind", ArtKind.Derived.wire)
-            o.put("source_art_id", src)
-            o.put("folder_id", derivedFolderId)
-            o.put("price_total", JSONObject.NULL)
-            // 世界观 / 角色 / 画师 / 平台 / 自制 一并清掉：制品的这几项是**继承原稿**（读取时解析），
-            // 不落盘。不清的话角色页会按残留的旧 roleIds 把它归到旧角色下，
-            // 而详情页显示的是原稿的角色 —— 同一件稿在两个页面属于不同角色。
-            o.put("world_id", JSONObject.NULL)
-            o.put("character_ids", JSONArray())
-            o.put("artist_id", JSONObject.NULL)
-            o.remove("platform")
-            o.remove("self_made")
+            writeLinksToJson(o, artId, links)
             commit(root, artId, o, tax)
         }.getOrDefault(false)
     }
 
-    /**
-     * 临时迁移命令：把库内已有普通稿转为「制图」：
-     * 单次原子写入 `kind = "fill"`、`folder_id = 系统归档「制图」`、`price_total = null`，保留角色/标签/备注/时间。
-     */
-    suspend fun convertToFill(
+    /** 给单条稿件/非稿件追加或更新关联出链（同一 targetId 会更新其关系标签）。 */
+    suspend fun addLinks(
         root: File,
         artId: String,
-        fillFolderId: String,
+        additions: List<ArtLink>,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (fillFolderId.isBlank()) return@withContext false
+        if (additions.isEmpty()) return@withContext true
         val o = read(root, artId) ?: return@withContext false
-        if (o.strOrNull("kind") != null) return@withContext false
-        if (hasDerivedChildren(root, artId)) return@withContext false
         runCatching {
-            o.put("kind", ArtKind.Fill.wire)
-            o.put("folder_id", fillFolderId)
+            val cur = readLinksFromJson(o).associateBy { it.targetId }.toMutableMap()
+            additions.forEach { l ->
+                val tid = l.targetId.trim()
+                if (tid.isNotEmpty() && tid != artId) {
+                    cur[tid] = ArtLink(tid, l.label.trim())
+                }
+            }
+            writeLinksToJson(o, artId, cur.values.toList())
+            commit(root, artId, o, tax)
+        }.getOrDefault(false)
+    }
+
+    /** 批量给多件稿件/非稿件挂上同一批出链（例如选中 10 张正稿一键关联到同一张设定图）。 */
+    suspend fun batchAddLinks(
+        root: File,
+        artIds: List<String>,
+        additions: List<ArtLink>,
+        tax: Taxonomy? = null,
+    ): Int = withContext(Dispatchers.IO) {
+        if (artIds.isEmpty() || additions.isEmpty()) return@withContext 0
+        var ok = 0
+        artIds.distinct().forEach { id ->
+            val filtered = additions.filter { it.targetId != id }
+            if (filtered.isNotEmpty() && addLinks(root, id, filtered, tax)) ok++
+        }
+        ok
+    }
+
+    /** 解除单条出链。 */
+    suspend fun removeLink(
+        root: File,
+        artId: String,
+        targetId: String,
+        tax: Taxonomy? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val o = read(root, artId) ?: return@withContext false
+        runCatching {
+            val next = readLinksFromJson(o).filterNot { it.targetId == targetId }
+            writeLinksToJson(o, artId, next)
+            commit(root, artId, o, tax)
+        }.getOrDefault(false)
+    }
+
+    /** 把普通稿件转为非稿件（归入指定非稿件二级分类，保留世界观/角色/标签/备注/时间/关联，清画师与价格）。 */
+    suspend fun convertToNonArt(
+        root: File,
+        artId: String,
+        nonArtFolderId: String,
+        tax: Taxonomy? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (nonArtFolderId.isBlank()) return@withContext false
+        val o = read(root, artId) ?: return@withContext false
+        runCatching {
+            o.put("kind", ArtKind.NonArt.wire)
+            o.put("folder_id", nonArtFolderId)
             o.put("price_total", JSONObject.NULL)
-            // 制图没有画师与「自制」的概念（界面已隐藏），平台也不显示 —— 一并清掉，
-            // 免得残留的 artist_id 日后被统计或体检捡起来。世界观与角色保留（制图自带）。
             o.put("artist_id", JSONObject.NULL)
             o.remove("self_made")
             o.remove("platform")
             commit(root, artId, o, tax)
         }.getOrDefault(false)
     }
+
+    /** 把非稿件转回普通稿件（移出非稿件分类，保留世界观/角色/标签/备注/时间/关联）。 */
+    suspend fun convertToArtwork(
+        root: File,
+        artId: String,
+        artworkFolderId: String? = null,
+        tax: Taxonomy? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val o = read(root, artId) ?: return@withContext false
+        runCatching {
+            o.remove("kind")
+            o.put("folder_id", artworkFolderId ?: JSONObject.NULL)
+            commit(root, artId, o, tax)
+        }.getOrDefault(false)
+    }
+
+    /** 合并稿件后，把全库 `links[].target_id` 与旧 `source_art_id` 中指向 [fromIds] 的引用统一改指向 [toId]。 */
+    suspend fun remapLinkTargets(root: File, fromIds: Set<String>, toId: String): Int =
+        withContext(Dispatchers.IO) {
+            val targets = fromIds.filter { it.isNotBlank() && it != toId }.toSet()
+            if (targets.isEmpty() || toId.isBlank()) return@withContext 0
+            val live = dir(root)
+            val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
+            var n = 0
+            files.forEach { f ->
+                runCatching {
+                    val raw = f.readText()
+                    if (!raw.contains("\"links\"") && !raw.contains("\"source_art_id\"")) return@runCatching
+                    val o = JSONObject(raw)
+                    val selfId = o.strOrNull("id") ?: f.nameWithoutExtension
+                    val cur = readLinksFromJson(o)
+                    var changed = false
+                    val next = cur.mapNotNull { l ->
+                        val mapped = if (l.targetId in targets) {
+                            changed = true
+                            toId
+                        } else l.targetId
+                        if (mapped == selfId) {
+                            changed = true
+                            null
+                        } else l.copy(targetId = mapped)
+                    }
+                    if (changed) {
+                        writeLinksToJson(o, selfId, next)
+                        if (commit(root, selfId, o, origText = raw)) n++
+                    }
+                }
+            }
+            n
+        }
 
     // ── 引用完整性（C2）──────────────────────────────────────────
 

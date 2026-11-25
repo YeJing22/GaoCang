@@ -293,7 +293,48 @@ class CoreDataTest {
         val userIds = reloaded.all.filter { it.system == null }.map { it.id }
         val sysKeys = reloaded.all.mapNotNull { it.system }.toSet()
         assertEquals(listOf(f3, f1, f2), userIds)
-        assertEquals(setOf("derived", "fill"), sysKeys)
+        assertEquals(setOf(SYS_NON_ART_DERIVED, SYS_NON_ART_PICREW, SYS_NON_ART_SHEET), sysKeys)
+    }
+
+    @Test
+    fun `nonArt folder migration preserves legacy ids and defaultLinkLabels match rules`() {
+        val vault = tmp.newFolder("nonart_migrate_vault")
+        val meta = File(vault, "meta").apply { mkdirs() }
+        File(meta, "folders.json").writeText(
+            """
+            {
+              "version": 1,
+              "folders": [
+                {"id": "f_der", "name": "制品", "system": "derived"},
+                {"id": "f_fill", "name": "制图", "system": "fill"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val fb = FolderBook.load(vault)
+        assertTrue(fb.ensureSystem())
+        val reloaded = FolderBook.load(vault)
+        assertEquals("制品", reloaded.byId("f_der")?.name)
+        assertEquals(SYS_NON_ART_DERIVED, reloaded.byId("f_der")?.system)
+        // 旧「制图」原地归入「表格」，id 不变
+        assertEquals("表格", reloaded.byId("f_fill")?.name)
+        assertEquals(SYS_NON_ART_SHEET, reloaded.byId("f_fill")?.system)
+        assertTrue(reloaded.defaultNonArtFolder(SYS_NON_ART_PICREW) != null)
+
+        // 自定义非稿件分类支持新建、改名、删除
+        val customId = reloaded.ensureNonArt("周边")!!
+        assertTrue(reloaded.byId(customId)!!.isNonArt)
+        assertTrue(reloaded.byId(customId)!!.canModify)
+        assertTrue(reloaded.rename(customId, "谷子"))
+        assertEquals("谷子", reloaded.byId(customId)?.name)
+        assertTrue(reloaded.delete(customId))
+        assertTrue(reloaded.byId(customId) == null)
+
+        // 默认关系标签规则
+        assertEquals(listOf("设定图", "公式立绘"), defaultLinkLabels(ArtKind.Artwork, ArtKind.Artwork))
+        assertEquals(listOf("制品", "表格", "捏人"), defaultLinkLabels(ArtKind.Artwork, ArtKind.NonArt))
+        assertEquals(listOf("制品", "表格", "捏人"), defaultLinkLabels(ArtKind.NonArt, ArtKind.Artwork))
+        assertEquals(emptyList<String>(), defaultLinkLabels(ArtKind.NonArt, ArtKind.NonArt))
     }
 
     @Test

@@ -98,18 +98,15 @@ internal fun InfoTab(
     val hasPrice = art.kind == ArtKind.Artwork && p != null
     var showMeta by remember(art.id) { mutableStateOf(false) }
     var demoLinkTip by remember(art.id) { mutableStateOf(false) }
-    // 制品的世界观 / 角色 / 画师从原稿继承、只读，不写进子件 JSON
-    val isDerived = art.kind == ArtKind.Derived
-    val meta = if (isDerived) (sourceArt ?: art) else art
-    // 稿件上只有 artist_id；解析不出说明档案缺了，如实标出来，别装成「没填」
-    val artistName = names.artist(meta.artistId)
-    val artistHome = names.artistHome(meta.artistId)
-    val world = meta.worldId?.let { tax.worldName(it) }
-    val roleItems = remember(meta.roleIds, tax.roles) {
-        meta.roleIds.mapNotNull { id -> tax.roles.firstOrNull { it.id == id } }
+    val isArtwork = art.kind == ArtKind.Artwork
+    val artistName = names.artist(art.artistId)
+    val artistHome = names.artistHome(art.artistId)
+    val world = art.worldId?.let { tax.worldName(it) }
+    val roleItems = remember(art.roleIds, tax.roles) {
+        art.roleIds.mapNotNull { id -> tax.roles.firstOrNull { it.id == id } }
     }
     val tagNames = names.tagsOf(art.tagIds)
-    val folderName = folders.byId(art.folderId)?.name ?: "未分类"
+    val folderName = folders.byId(art.folderId)?.name ?: if (isArtwork) "未分类" else "非稿件"
 
     Column(Modifier.padding(horizontal = 20.dp)) {
         // 标签放哪，按**真实字宽**决定（2026-11-21 用户要求）：
@@ -210,7 +207,7 @@ internal fun InfoTab(
                         // 不写「N 版本均摊」：多版本是同一次约稿的不同形态（透明底 / 线稿 / 拆分），
                         // 这一槽的 price_total 就是那次约稿的价，按版本除会让人以为每版单独计费。
                         // 真正需要均摊的只有「一次导入多张图、各建一槽」那一层（见 Import.kt）。
-                        if (art.kind == ArtKind.Artwork) "约稿总价" else "二次创作",
+                        if (isArtwork) "约稿总价" else "非稿件",
                         style = T.micro,
                         color = Muted,
                         maxLines = 1,
@@ -218,8 +215,7 @@ internal fun InfoTab(
                     Spacer(Modifier.height(Space.xs))
                     Text(
                         when (art.kind) {
-                            ArtKind.Derived -> "制品"
-                            ArtKind.Fill -> "制图"
+                            ArtKind.NonArt -> folderName
                             ArtKind.Artwork -> when (p) {
                                 null -> "未填"
                                 0L -> "无偿"
@@ -227,23 +223,23 @@ internal fun InfoTab(
                             }
                         },
                         style = T.title,
-                        color = if (hasPrice) Accent else Muted,
+                        color = if (hasPrice || !isArtwork) Accent else Muted,
                         maxLines = 1,
                     )
                 }
                 Spacer(Modifier.width(Space.s))
                 Column(horizontalAlignment = Alignment.End) {
-                    val showKindChip = art.kind != ArtKind.Artwork
-                    if (showKindChip || art.platform.isNotBlank() || (art.dateGuessed && art.receivedAt != null)) {
+                    val showKindChip = !isArtwork
+                    if (showKindChip || (isArtwork && art.platform.isNotBlank()) || (art.dateGuessed && art.receivedAt != null)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                             if (showKindChip) {
                                 MetaChip(
-                                    if (art.kind == ArtKind.Derived) "制品" else "制图",
+                                    folderName,
                                     color = Accent,
                                     bg = AccentC,
                                 )
                             }
-                            if (art.kind == ArtKind.Artwork && art.platform.isNotBlank()) MetaChip(art.platform, color = OnMid)
+                            if (isArtwork && art.platform.isNotBlank()) MetaChip(art.platform, color = OnMid)
                             if (art.dateGuessed && art.receivedAt != null) MetaChip("推断", color = Amber, bg = AmberC)
                         }
                         Spacer(Modifier.height(Space.xs))
@@ -265,7 +261,7 @@ internal fun InfoTab(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Text(
-                        if (isDerived) "角色 · 继承" else "登场角色",
+                        "登场角色",
                         style = T.micro,
                         color = Muted,
                         maxLines = 1,
@@ -306,7 +302,7 @@ internal fun InfoTab(
                         Spacer(Modifier.width(Space.m))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (isDerived) "角色 · 继承" else "登场角色",
+                                "登场角色",
                                 style = T.micro,
                                 color = Muted,
                                 maxLines = 1,
@@ -337,7 +333,7 @@ internal fun InfoTab(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        if (isDerived) "角色 · 继承" else "登场角色",
+                        "登场角色",
                         style = T.micro,
                         color = Muted,
                         maxLines = 1,
@@ -403,17 +399,17 @@ internal fun InfoTab(
                 }
             }
             HairLine(color = OutlineSoft)
-            // 创作者 + 世界观双栏：画师去掉头像，保留主页按钮；两者均可点击跳转
-            val artistId = meta.artistId
-            val artistOk = !meta.selfMade && artistId != null && artistName.isNotBlank() && artistName != VaultNames.MISSING
+            // 创作者 + 世界观双栏：非稿件不展示创作者，仅展示世界观
+            val artistId = art.artistId
+            val artistOk = !art.selfMade && artistId != null && artistName.isNotBlank() && artistName != VaultNames.MISSING
             val artistLabel = when {
-                meta.selfMade -> "自制"
+                art.selfMade -> "自制"
                 artistName.isBlank() -> "未填"
                 else -> artistName
             }
-            val worldId = meta.worldId
+            val worldId = art.worldId
             val worldClickable = worldId != null && world != null
-            if (art.kind != ArtKind.Fill) {
+            if (isArtwork) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -436,13 +432,13 @@ internal fun InfoTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                if (isDerived) "创作者 · 继承" else "创作者",
+                                "创作者",
                                 style = T.micro,
                                 color = Muted,
                                 maxLines = 1,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (artistHome != null && !meta.selfMade) {
+                            if (artistHome != null && !art.selfMade) {
                                 Spacer(Modifier.width(Space.xs))
                                 Text(
                                     "主页↗",
@@ -468,7 +464,7 @@ internal fun InfoTab(
                             Text(
                                 artistLabel,
                                 style = T.bodySm,
-                                color = if (artistName.isBlank() && !meta.selfMade) Muted else Paper,
+                                color = if (artistName.isBlank() && !art.selfMade) Muted else Paper,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -491,7 +487,7 @@ internal fun InfoTab(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            if (isDerived) "世界观 · 继承" else "世界观设定",
+                            "世界观设定",
                             style = T.micro,
                             color = Muted,
                             maxLines = 1,
@@ -665,140 +661,60 @@ internal fun InfoTab(
             }
         }
 
-        // ── 关联区（备注块下方） ──
-        when (art.kind) {
-            ArtKind.Derived -> {
-                Spacer(Modifier.height(Space.l))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .then(
-                            if (sourceArt != null) Modifier.clickable { onOpenArt(sourceArt.id) }
-                            else Modifier
-                        )
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (sourceArt != null) {
-                        Text("衍生自", style = T.micro, color = Muted)
-                        Spacer(Modifier.width(Space.m))
-                        Text(
-                            sourceArt.title.ifBlank { "未命名" },
-                            style = T.bodySm,
-                            color = Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(Space.s))
-                        Text(
-                            "换",
-                            style = T.micro,
-                            color = OnMid,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(CHigh)
-                                .border(1.dp, Outline, RoundedCornerShape(50))
-                                .clickable { onPickSource(art.id) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                        Spacer(Modifier.width(Space.xs))
-                        Text("›", style = T.titleSm, color = Muted)
-                    } else {
-                        Text(
-                            if (art.sourceArtId != null) "原稿已删除" else "未关联原稿",
-                            style = T.bodySm,
-                            color = if (art.sourceArtId != null) Warn else Muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (art.sourceArtId != null) {
-                            Text(
-                                "解除",
-                                style = T.micro,
-                                color = Warn,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(WarnC)
-                                    .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(50))
-                                    .clickable { onUnlink(art.id) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                            Spacer(Modifier.width(Space.xs))
-                        }
-                        Text(
-                            "关联原稿 ›",
-                            style = T.micro,
-                            color = Accent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(AccentC)
-                                .border(1.dp, AccentC2, RoundedCornerShape(50))
-                                .clickable { onPickSource(art.id) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
+        // ── 关联区（阶段 1 过渡：展示基础关联列表，阶段 2 升级为完整出链/反向链接卡片与关联视图） ──
+        if (derived.isNotEmpty() || sourceArt != null) {
+            Spacer(Modifier.height(Space.l))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "关联条目 ${(if (sourceArt != null) 1 else 0) + derived.size}",
+                        style = T.micro,
+                        color = Muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "＋关联",
+                        style = T.micro,
+                        color = Accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentC)
+                            .border(1.dp, AccentC2, RoundedCornerShape(50))
+                            .clickable { onPickSource(art.id) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
-            }
-
-            ArtKind.Artwork -> {
-                Spacer(Modifier.height(Space.l))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (derived.isEmpty()) "制品" else "制品 ${derived.size} 件",
-                            style = T.micro,
-                            color = Muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "＋制品",
-                            style = T.micro,
-                            color = Accent,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(AccentC)
-                                .border(1.dp, AccentC2, RoundedCornerShape(50))
-                                .clickable { onAddDerived(art.id) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (derived.isNotEmpty()) {
-                        Spacer(Modifier.height(Space.s))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                            items(derived, key = { it.id }) { d ->
-                                val pv = d.primary
-                                Box(
-                                    Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(CHigh)
-                                        .clickable { onOpenArt(d.id) },
-                                ) {
-                                    if (pv != null) {
-                                        AsyncImage(
-                                            model = lib.thumb(pv),
-                                            contentDescription = d.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    }
-                                }
+                Spacer(Modifier.height(Space.s))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    val itemsToShow = (listOfNotNull(sourceArt) + derived).distinctBy { it.id }
+                    items(itemsToShow, key = { it.id }) { d ->
+                        val pv = d.primary
+                        Box(
+                            Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CHigh)
+                                .clickable { onOpenArt(d.id) },
+                        ) {
+                            if (pv != null) {
+                                AsyncImage(
+                                    model = lib.thumb(pv),
+                                    contentDescription = d.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     }
                 }
             }
-
-            ArtKind.Fill -> Unit
         }
 
     }

@@ -259,11 +259,11 @@ fun DetailScreen(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val curArt = arts[page]
-            val srcArt = curArt.sourceArtId?.let { allById[it] }
-            val derivedList = remember(allArts, curArt.id, curArt.kind) {
-                if (curArt.kind == ArtKind.Artwork) {
-                    allArts.filter { it.kind == ArtKind.Derived && it.sourceArtId == curArt.id }
-                } else emptyList()
+            val srcArt = curArt.links.firstOrNull()?.targetId?.let { allById[it] }
+            val derivedList = remember(allArts, curArt.id) {
+                val outTargets = curArt.links.mapNotNull { allById[it.targetId] }
+                val backTargets = allArts.filter { a -> a.links.any { it.targetId == curArt.id } }
+                (outTargets + backTargets).distinctBy { it.id }
             }
             ArtPage(
                 art = curArt,
@@ -374,10 +374,10 @@ fun DetailScreen(
                                 withContext(Dispatchers.IO) {
                                     // 用 getOrDefault(false) 取回 Boolean 本身；
                                     // 别写 .isSuccess（setStarred 写盘失败时正常返回 false）。
+                                    // **不包 OperationJournal**：星标不进撤销历史，也不算「上次修改」
+                                    // （2026-11-24 用户要求）。
                                     runCatching {
-                                        OperationJournal.run(r, "art", "星标：${a.title.ifBlank { "未命名" }}") {
-                                            ArtworkCommands.setStarred(r, a.id, !a.starred)
-                                        }
+                                        ArtworkCommands.setStarred(r, a.id, !a.starred)
                                     }.getOrDefault(false)
                                 }
                             } finally {

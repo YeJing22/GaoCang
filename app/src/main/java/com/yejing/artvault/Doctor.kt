@@ -162,10 +162,9 @@ suspend fun inspectVault(
         }
     }
 
-    val validSystemFolders = setOf(ArtKind.Derived.wire, ArtKind.Fill.wire)
     folders.all.forEach { f ->
         val sys = f.system
-        if (sys != null && sys !in validSystemFolders) {
+        if (sys != null && sys !in VALID_SYSTEM_FOLDER_KEYS) {
             add("系统归档标记未知", "归档「${f.name}」(${f.id}) → system=$sys")
         }
     }
@@ -184,23 +183,23 @@ suspend fun inspectVault(
         val file = File(artworkDir, "${a.id}.json")
         if (!file.isFile) add("文件名与 id 不一致", "稿件 $label 找不到 ${a.id}.json")
 
-        // kind 拼写与原稿引用
+        // kind 拼写与非稿件归档校验
         if (a.rawKind != null && a.kind == ArtKind.Artwork) {
             add("未知 kind", "稿件 $label → kind=${a.rawKind}")
         }
-        // 制品/制图的归档必须是对应的系统归档（否则会从「制品」展柜里消失、导出目录也错）
-        if (a.kind != ArtKind.Artwork) {
-            val sys = folders.systemFolder(a.kind)?.id
-            if (sys != null && a.folderId != sys) {
-                add("归档与类型不符", "稿件 $label → kind=${a.kind.wire} 但 folder_id=${a.folderId ?: "null"}")
+        if (a.kind == ArtKind.NonArt) {
+            val fld = a.folderId?.let { folders.byId(it) }
+            if (fld != null && !fld.isNonArt) {
+                add("归档与类型不符", "非稿件 $label 放在普通文件夹「${fld.name}」里")
             }
-            if (a.priceTotal != null) add("二次创作带价格", "稿件 $label → price_total=${a.priceTotal}")
+            if (a.priceTotal != null) add("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
         }
-        if (a.kind == ArtKind.Fill && a.sourceArtId != null) {
-            add("制图带原稿", "稿件 $label → source_art_id=${a.sourceArtId}")
+        // 关联目标缺失（不能以「引用悬空」结尾，避免误触发自动清空 —— 目标可能在回收站里）
+        a.links.forEach { l ->
+            if (l.targetId !in artIds) {
+                add("关联目标缺失", "稿件 $label → target_id=${l.targetId} 不存在")
+            }
         }
-        // 命名必须正好是「原稿缺失」（不能以「引用悬空」结尾，避免触发自动清理悬空引用）
-        a.sourceArtId?.let { if (it !in artIds) add("原稿缺失", "稿件 $label → source_art_id=$it 不存在") }
 
         // 主图：必须恰好一个
         val primaries = a.versions.count { it.isPrimary }
@@ -214,15 +213,12 @@ suspend fun inspectVault(
         dupV.keys.forEach { add("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
 
         // 引用必须可解析。解析不出在界面上只是「少显示」，所以必须在这里抓
-        // 制品/制图不使用画师（制品的世界观与角色也继承自原稿），跳过不适用的引用检查
         if (a.kind == ArtKind.Artwork) {
             a.artistId?.let { if (artists.byId(it) == null) add("画师引用悬空", "稿件 $label → artist_id=$it 不存在") }
         }
-        if (a.kind != ArtKind.Derived) {
-            a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) add("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
-            a.roleIds.forEach { id ->
-                if (tax.roles.none { r -> r.id == id }) add("角色引用悬空", "稿件 $label → character_id=$id 不存在")
-            }
+        a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) add("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
+        a.roleIds.forEach { id ->
+            if (tax.roles.none { r -> r.id == id }) add("角色引用悬空", "稿件 $label → character_id=$id 不存在")
         }
         a.tagIds.forEach { id ->
             if (tags.byId(id) == null) add("标签引用悬空", "稿件 $label → tag_id=$id 不存在")

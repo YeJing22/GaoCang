@@ -131,8 +131,8 @@ fun FolderScreen(
     var confirmDelete by remember(folderId) { mutableStateOf(false) }
 
     val locked = folderId ?: UNSORTED_FOLDER
-    // 系统归档锁定 kind = All（制品/制图住在这里，且万一误塞进普通稿也能看见）
-    val lockedKind = if (folder?.system != null) KindFilter.All else null
+    // 非稿件分类锁定 kind = All（非稿件住在这里，万一误塞进普通稿也能看见）
+    val lockedKind = if (folder?.isNonArt == true) KindFilter.All else null
 
     val mine = remember(arts, folderId) { arts.filter { it.folderId == folderId } }
     // 筛选 + 排序：和稿库同一条路径（Filter.apply）
@@ -223,7 +223,7 @@ fun FolderScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (folderId != null && folder?.system == null) {
+                    if (folderId != null && folder?.canModify == true) {
                         Box {
                             RoundIconButton(
                                 GI.More,

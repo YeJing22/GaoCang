@@ -125,6 +125,7 @@ fun TaxonomyScreen(
     var addWorld by remember { mutableStateOf(false) }
     var orderingWorlds by remember { mutableStateOf(false) }
     var addFolder by remember { mutableStateOf(false) }
+    var addNonArtFolder by remember { mutableStateOf(false) }
     var orderingFolders by remember { mutableStateOf(false) }
     /** 画师段内部的子段：0 = 画师，1 = 标签 */
     var entityTab by remember { mutableIntStateOf(0) }
@@ -151,9 +152,9 @@ fun TaxonomyScreen(
      * 覆盖表里记为「删除：角色的批量移动与批量删除」。
      */
 
-    // 文件夹分组：用户文件夹在上，系统文件夹（制品、制图）与「未分类」在下
-    val userFolders = remember(folders.all) { folders.all.filter { it.system == null } }
-    val sysFolders = remember(folders.all) { folders.all.filter { it.system != null } }
+    // 文件夹分组：普通稿件文件夹在上，非稿件二级分类（制品 / 捏人 / 表格 / 自定义）在下
+    val userFolders = remember(folders.all) { folders.artworkFolders }
+    val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
 
     // 「未分类」（folder_id 为空）的稿件：导出时会落到「未分类」目录，这里必须能看见、能点进去筛，
     // 否则这批稿在任何文件夹展柜里都不出现。放在 LazyColumn 外面算——LazyListScope 里不能调 remember。
@@ -468,7 +469,7 @@ fun TaxonomyScreen(
 
                     // ── 文件夹：紧凑单列横向行（方案 B） ──
                     else -> {
-                        if (userFolders.isEmpty() && sysFolders.isEmpty() && unsorted.isEmpty()) {
+                        if (userFolders.isEmpty() && nonArtFolders.isEmpty() && unsorted.isEmpty()) {
                             item {
                                 EmptyHint("还没有文件夹。\n点右上角 ＋ 建一个（比如「原创」「同人」），导相册时按它建目录。")
                             }
@@ -486,52 +487,60 @@ fun TaxonomyScreen(
                                 onClick = { onOpenFolder(FolderTarget(f.id)) },
                             )
                         }
-                        if (sysFolders.isNotEmpty() || unsorted.isNotEmpty()) {
-                            if (userFolders.isNotEmpty()) {
-                                item(key = "folder_tail_hdr") {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text("系统与未分类", style = T.micro, color = Muted)
-                                        Spacer(Modifier.width(Space.s))
-                                        Box(
-                                            Modifier
-                                                .weight(1f)
-                                                .height(1.dp)
-                                                .background(OutlineSoft),
-                                        )
-                                    }
-                                }
-                            }
-                            items(sysFolders, key = { it.id }) { f ->
-                                val works = remember(arts, f.id) {
-                                    arts.filter { it.folderId == f.id }
-                                        .sortedByDescending { Dates.sortKey(it.receivedAt) }
-                                }
+                        if (unsorted.isNotEmpty()) {
+                            item(key = "folder_unsorted") {
                                 CollectionCard(
-                                    title = f.name,
-                                    sub = "${works.size} 件稿件",
-                                    thumb = works.firstOrNull()?.primary,
+                                    title = "未分类",
+                                    sub = "${unsorted.size} 件稿件",
+                                    thumb = unsorted.firstOrNull()?.primary,
                                     lib = lib,
-                                    badge = "系统",
-                                    onClick = { onOpenFolder(FolderTarget(f.id)) },
+                                    muted = true,
+                                    onClick = { onOpenFolder(FolderTarget(null)) },
                                 )
                             }
-                            if (unsorted.isNotEmpty()) {
-                                item(key = "folder_unsorted") {
-                                    CollectionCard(
-                                        title = "未分类",
-                                        sub = "${unsorted.size} 件稿件",
-                                        thumb = unsorted.firstOrNull()?.primary,
-                                        lib = lib,
-                                        muted = true,
-                                        onClick = { onOpenFolder(FolderTarget(null)) },
-                                    )
-                                }
+                        }
+                        item(key = "folder_nonart_hdr") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("非稿件分类（导出二级文件夹）", style = T.micro, color = Muted)
+                                Spacer(Modifier.width(Space.s))
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(1.dp)
+                                        .background(OutlineSoft),
+                                )
+                                Spacer(Modifier.width(Space.s))
+                                Text(
+                                    "＋自定义分类",
+                                    style = T.micro,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(AccentC)
+                                        .clickable { addNonArtFolder = true }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
                             }
+                        }
+                        items(nonArtFolders, key = { it.id }) { f ->
+                            val works = remember(arts, f.id) {
+                                arts.filter { it.folderId == f.id }
+                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                            }
+                            CollectionCard(
+                                title = f.name,
+                                sub = "${works.size} 件",
+                                thumb = works.firstOrNull()?.primary,
+                                lib = lib,
+                                badge = if (f.isBuiltinNonArt) "默认" else "自定义",
+                                onClick = { onOpenFolder(FolderTarget(f.id)) },
+                            )
                         }
                     }
                 }
@@ -771,6 +780,19 @@ fun TaxonomyScreen(
             onConfirm = { name ->
                 addFolder = false
                 if (folders.ensure(name) == null) toast(ctx, "新建失败，检查库目录是否可写")
+                onChanged()
+            },
+        )
+    }
+
+    if (addNonArtFolder) {
+        TextPromptDialog(
+            title = "新建非稿件分类",
+            hint = "例如：周边 / 表情包 / 参考图（导出时按此建文件夹）",
+            onDismiss = { addNonArtFolder = false },
+            onConfirm = { name ->
+                addNonArtFolder = false
+                if (folders.ensureNonArt(name) == null) toast(ctx, "新建失败，检查库目录是否可写或名称重复")
                 onChanged()
             },
         )

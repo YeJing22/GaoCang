@@ -107,14 +107,9 @@ fun AssignScreen(
         if (worldId == null) tax.roles else tax.rolesOf(worldId)
     }
 
-    // 字段可用性按**选中范围的 kind** 决定。`applyPatch` 本来就会按 kind 忽略写不进去的字段，
-    // 界面上还留着那些输入框只会让人以为改过了（用户 2026-11-22 报「容易误会」）。
-    // - 世界观 / 角色：制品不写（继承原稿），制图可以
-    // - 归档 / 画师 / 自制 / 平台 / 价格：只有普通稿写
-    // - 标签 / 收稿时间：三种都写
-    val anyDerived = targets.any { it.kind == ArtKind.Derived }
+    // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
     val allArtwork = targets.all { it.kind == ArtKind.Artwork }
-    val canWorldRole = !anyDerived
+    val canWorldRole = true
 
     fun patch() = AssignPatch(
         worldId = worldId,
@@ -170,11 +165,7 @@ fun AssignScreen(
             ) {
                 if (!allArtwork) {
                     Text(
-                        if (anyDerived) {
-                            "选中的里面有制品：世界观 / 角色 / 画师 / 价格都继承或不适用，这里只能改标签和收稿时间。"
-                        } else {
-                            "选中的里面有制图：不记画师和价格，这里只能改世界观、角色、标签和收稿时间。"
-                        },
+                        "选中的里面包含非稿件：不记画师、平台与价格，这里可改世界观、角色、标签与时间。",
                         style = T.micro,
                         color = Muted,
                     )
