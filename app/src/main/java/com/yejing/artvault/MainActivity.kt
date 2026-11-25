@@ -1177,7 +1177,9 @@ private fun Root() {
                         lib = s.lib,
                         tax = s.tax,
                         names = names!!,
+                        tags = s.tags,
                         folders = s.folders,
+                        prefs = prefs,
                         onClose = { linkPickerSources = null },
                         onConfirm = { links ->
                             val r = s.root

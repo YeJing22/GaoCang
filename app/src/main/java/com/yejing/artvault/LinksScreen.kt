@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.yejing.artvault.browse.FilterSheet
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
@@ -88,8 +89,8 @@ internal fun customLinkLabelPool(arts: List<Art>, exclude: Set<String>): List<St
 
 /**
  * 全屏「快速关联选择器」（参考 Eagle / Pixcall / Obsidian Quick Switcher）：
- * - 智能推荐行：同角色 / 同世界观条目自动置顶，0 打字 1 秒点选；
- * - 顶部实时多关键词搜索 + 类型切换（全部 / 稿件 / 非稿件）；
+ * - 智能推荐行：同角色条目自动置顶，0 打字 1 秒点选；
+ * - 顶部实时多关键词搜索 + 类型切换（全部 / 稿件 / 非稿件）+ 完整筛选抽屉（世界观 / 文件夹 / 角色 / 标签 / 时间 / 星标 / 排序）；
  * - 关系标签栏：按两端类型自动切换预置胶囊（稿件↔稿件：设定图/公式立绘；稿件↔非稿件：制品/表格/捏人；非稿件↔非稿件：无内置）+ 自定义输入；
  * - 3 列多选网格 + 底部已选队列，同时支持单条关联与批量关联。
  */
@@ -101,7 +102,9 @@ fun ArtLinkPicker(
     lib: Library,
     tax: Taxonomy,
     names: VaultNames,
+    tags: TagBook,
     folders: FolderBook,
+    prefs: Prefs,
     onClose: () -> Unit,
     onConfirm: (List<ArtLink>) -> Unit,
 ) {
@@ -111,7 +114,6 @@ fun ArtLinkPicker(
 
     val sourceIds = remember(sourceArts) { sourceArts.mapTo(HashSet()) { it.id } }
     val sourceRoles = remember(sourceArts) { sourceArts.flatMapTo(HashSet()) { it.roleIds } }
-    val sourceWorlds = remember(sourceArts) { sourceArts.mapNotNullTo(HashSet()) { it.worldId } }
     val primarySourceKind = remember(sourceArts) {
         if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
     }
@@ -121,13 +123,30 @@ fun ArtLinkPicker(
         else emptySet()
     }
 
-    var query by remember { mutableStateOf("") }
-    var kindTab by remember { mutableStateOf(KindFilter.All) }
+    var pickerFilter by remember { mutableStateOf(Filter(kind = KindFilter.All)) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var pickedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var labelInput by remember { mutableStateOf("") }
 
+    val query = pickerFilter.query
+    val kindTab = pickerFilter.kind
+    // 除关键词与类型外的额外筛选条件数（用于「筛选」胶囊徽标）
+    val extraFilterCount = remember(pickerFilter) {
+        listOf(
+            pickerFilter.worldId != null,
+            pickerFilter.folderId != null,
+            pickerFilter.roleIds.isNotEmpty(),
+            pickerFilter.tags.isNotEmpty(),
+            pickerFilter.gaps.isNotEmpty(),
+            pickerFilter.priceMin != null || pickerFilter.priceMax != null,
+            pickerFilter.dateFrom != null || pickerFilter.dateTo != null,
+            pickerFilter.starredOnly,
+        ).count { it }
+    }
+
     val allById = remember(allArts) { allArts.associateBy { it.id } }
     val pickedArts = remember(pickedIds, allById) { pickedIds.mapNotNull { allById[it] } }
+    val poolWithoutSelf = remember(allArts, sourceIds) { allArts.filter { it.id !in sourceIds } }
 
     // 按两端类型决定预置默认关系标签（严格遵循用户规则）：
     // - 稿件 ↔ 稿件：设定图 / 公式立绘
@@ -156,38 +175,19 @@ fun ArtLinkPicker(
         customLinkLabelPool(allArts, builtinLabels.toSet())
     }
 
-    // 候选列表：排除自身，按收稿时间倒序
-    val candidates = remember(allArts, sourceIds, kindTab, query) {
-        val base = allArts.asSequence()
-            .filter { it.id !in sourceIds }
-            .filter { a ->
-                when (kindTab) {
-                    KindFilter.Artwork -> a.kind == ArtKind.Artwork
-                    KindFilter.NonArt -> a.kind == ArtKind.NonArt
-                    KindFilter.All -> true
-                }
-            }
-        val q = query.trim().lowercase()
-        val filtered = if (q.isEmpty()) base else {
-            val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            base.filter { a ->
-                val hay = names.searchText(a, tax)
-                tokens.all { hay.contains(it) }
-            }
-        }
-        filtered.sortedByDescending { Dates.sortKey(it.receivedAt) }.toList()
+    // 候选列表：走统一的 Filter.apply（搜索 + 类型 + 筛选抽屉条件 + 排序）
+    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax) {
+        pickerFilter.apply(poolWithoutSelf, names, tax)
     }
 
-    // 智能推荐行：搜索框为空时，置顶「同角色 / 同世界观」条目，1 秒直达
-    val suggested = remember(candidates, sourceRoles, sourceWorlds, query) {
-        if (query.isNotBlank() || (sourceRoles.isEmpty() && sourceWorlds.isEmpty())) emptyList()
-        else candidates.filter { a ->
-            a.roleIds.any { it in sourceRoles } || (a.worldId != null && a.worldId in sourceWorlds)
-        }.take(16)
+    // 同角色推荐行：搜索框为空且未启用额外筛选时，置顶同角色条目，1 秒直达
+    val suggested = remember(candidates, sourceRoles, query, extraFilterCount) {
+        if (query.isNotBlank() || extraFilterCount > 0 || sourceRoles.isEmpty()) emptyList()
+        else candidates.filter { a -> a.roleIds.any { it in sourceRoles } }.take(16)
     }
 
     val gridState = rememberLazyGridState()
-    LaunchedEffect(query, kindTab) { gridState.scrollToItem(0) }
+    LaunchedEffect(pickerFilter) { gridState.scrollToItem(0) }
 
     fun togglePick(id: String) {
         pickedIds = if (id in pickedIds) pickedIds - id else pickedIds + id
@@ -263,7 +263,7 @@ fun ArtLinkPicker(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = { pickerFilter = pickerFilter.copy(query = it) },
                         singleLine = true,
                         textStyle = T.bodySm.copy(color = Paper),
                         cursorBrush = SolidColor(Accent),
@@ -275,7 +275,7 @@ fun ArtLinkPicker(
                         "清空",
                         style = T.micro,
                         color = Muted,
-                        modifier = Modifier.clickable { query = "" }.padding(horizontal = 4.dp),
+                        modifier = Modifier.clickable { pickerFilter = pickerFilter.copy(query = "") }.padding(horizontal = 4.dp),
                     )
                 }
             }
@@ -287,10 +287,13 @@ fun ArtLinkPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 KindFilter.entries.forEach { kf ->
-                    ChipPill(kf.label, selected = kindTab == kf) { kindTab = kf }
+                    ChipPill(kf.label, selected = kindTab == kf) { pickerFilter = pickerFilter.copy(kind = kf) }
                 }
                 Spacer(Modifier.weight(1f))
-                Text("${candidates.size} 条可选", style = T.micro, color = Muted)
+                ChipPill(
+                    text = if (extraFilterCount > 0) "筛选 · $extraFilterCount" else "筛选",
+                    selected = extraFilterCount > 0,
+                ) { showFilterSheet = true }
             }
 
             // 关系标签选择区（按两端类型动态切换内置胶囊 + 自定义输入）
@@ -370,11 +373,11 @@ fun ArtLinkPicker(
             }
         }
 
-        // 智能推荐行（同角色 / 同世界观）
+        // 同角色推荐行
         if (suggested.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "同角色 / 同世界观推荐（点选即关联）",
+                "同角色推荐（点选即关联）",
                 style = T.micro,
                 color = Accent,
                 modifier = Modifier.padding(horizontal = 18.dp),
@@ -607,6 +610,23 @@ fun ArtLinkPicker(
                 }
             }
         }
+    }
+
+    if (showFilterSheet) {
+        FilterSheet(
+            arts = poolWithoutSelf,
+            tax = tax,
+            names = names,
+            tags = tags,
+            folders = folders,
+            prefs = prefs,
+            init = pickerFilter,
+            onApply = {
+                pickerFilter = it
+                showFilterSheet = false
+            },
+            onDismiss = { showFilterSheet = false },
+        )
     }
 }
 
