@@ -847,7 +847,13 @@ private fun Root() {
             }
         }
 
-        fun updateLinkLabel(artId: String, targetId: String, newLabel: String, sc: Screen) {
+        fun updateLinkLabel(
+            origFromId: String,
+            origToId: String,
+            newLabel: String,
+            swapDirection: Boolean,
+            sc: Screen,
+        ) {
             val r = sc.root
             if (r == null) {
                 toast(ctx, "演示库不能改")
@@ -856,13 +862,26 @@ private fun Root() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        OperationJournal.run(r, "link", "修改关系标签") {
-                            ArtworkCommands.addLinks(r, artId, listOf(ArtLink(targetId, newLabel)), sc.tax)
+                        val opTitle = if (swapDirection) "修改关联方向与标签" else "修改关系标签"
+                        OperationJournal.run(r, "link", opTitle) {
+                            if (swapDirection) {
+                                val removed = ArtworkCommands.removeLink(r, origFromId, origToId, sc.tax)
+                                val added = ArtworkCommands.addLinks(r, origToId, listOf(ArtLink(origFromId, newLabel)), sc.tax)
+                                removed || added
+                            } else {
+                                ArtworkCommands.addLinks(r, origFromId, listOf(ArtLink(origToId, newLabel)), sc.tax)
+                            }
                         }
                     }.getOrElse { false }
                 }
                 if (ok) {
-                    toast(ctx, if (newLabel.isBlank()) "已清除关系标签" else "已改为「$newLabel」")
+                    val msg = when {
+                        swapDirection && newLabel.isBlank() -> "已互换方向并清除标签"
+                        swapDirection -> "已互换方向并改为「$newLabel」"
+                        newLabel.isBlank() -> "已清除关系标签"
+                        else -> "已改为「$newLabel」"
+                    }
+                    toast(ctx, msg)
                     tick++
                 } else {
                     toast(ctx, "修改失败")
@@ -1186,7 +1205,7 @@ private fun Root() {
                 linksViewOnTop = true
             },
             onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-            onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
+            onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
             onOpenRole = ::openRoleFromDetail,
             onOpenArtist = ::openArtistFromDetail,
             onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1214,7 +1233,7 @@ private fun Root() {
                         folders = s.folders,
                         prefs = prefs,
                         onClose = { linkPickerSources = null },
-                        onConfirm = { links ->
+                        onConfirm = { links, reverse ->
                             val r = s.root
                             if (r == null) {
                                 toast(ctx, "演示库不能改")
@@ -1224,20 +1243,35 @@ private fun Root() {
                             scope.launch {
                                 val done = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        OperationJournal.run(
-                                            r,
-                                            "link",
-                                            if (sources.size > 1) "批量关联 ${sources.size} 件" else "添加 ${links.size} 条关联",
-                                        ) {
-                                            ArtworkCommands.batchAddLinks(r, srcIds, links, s.tax)
+                                        val opTitle = when {
+                                            reverse && srcIds.size == 1 -> "反向关联 ${links.size} 项"
+                                            sources.size > 1 -> "批量关联 ${sources.size} 件"
+                                            else -> "添加 ${links.size} 条关联"
+                                        }
+                                        OperationJournal.run(r, "link", opTitle) {
+                                            if (reverse && srcIds.size == 1) {
+                                                val anchorId = srcIds.first()
+                                                var okCount = 0
+                                                links.forEach { l ->
+                                                    if (ArtworkCommands.addLinks(r, l.targetId, listOf(ArtLink(anchorId, l.label)), s.tax)) {
+                                                        okCount++
+                                                    }
+                                                }
+                                                okCount
+                                            } else {
+                                                ArtworkCommands.batchAddLinks(r, srcIds, links, s.tax)
+                                            }
                                         }
                                     }.getOrDefault(0)
                                 }
                                 if (done > 0) {
                                     toast(
                                         ctx,
-                                        if (sources.size > 1) "已为 $done 件关联 ${links.size} 项"
-                                        else "已关联 ${links.size} 项",
+                                        when {
+                                            reverse -> "已反向关联 $done 项到本稿"
+                                            sources.size > 1 -> "已为 $done 件关联 ${links.size} 项"
+                                            else -> "已关联 ${links.size} 项"
+                                        },
                                     )
                                     tick++
                                 } else {
@@ -1547,6 +1581,7 @@ private fun Root() {
                         tags = s.tags,
                         folders = s.folders,
                         names = names!!,
+                        prefs = prefs,
                         draft = senseApply,
                         onBack = {
                             editId = null
@@ -1557,6 +1592,7 @@ private fun Root() {
                             senseApply = null
                             tick++
                         },
+                        onLinksChanged = { tick++ },
                     )
                     // 编辑页自己接管返回，必须在 EditScreen 之后再注册一次（后注册者优先）。
                     //
@@ -1691,7 +1727,7 @@ private fun Root() {
                         },
                         onAddLinks = { id -> linkPickerSources = listOf(id) },
                         onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
-                        onEditOutgoingLabel = { aId, tId, lbl -> updateLinkLabel(aId, tId, lbl, s) },
+                        onEditLink = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                         onExport = { list -> exportBatch(list, s) },
                     )
                 }
@@ -1735,7 +1771,7 @@ private fun Root() {
                             linksViewOnTop = true
                         },
                         onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                        onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
+                        onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                         onOpenRole = ::openRoleFromDetail,
                         onOpenArtist = ::openArtistFromDetail,
                         onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1769,7 +1805,7 @@ private fun Root() {
                         },
                         onAddLinks = { id -> linkPickerSources = listOf(id) },
                         onRemoveOutgoing = { aId, tId -> removeSingleLink(aId, tId, s) },
-                        onEditOutgoingLabel = { aId, tId, lbl -> updateLinkLabel(aId, tId, lbl, s) },
+                        onEditLink = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                         onExport = { list -> exportBatch(list, s) },
                     )
                 }
@@ -1840,7 +1876,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1908,7 +1944,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
@@ -1956,7 +1992,7 @@ private fun Root() {
                     linksViewOnTop = true
                 },
                 onRemoveLink = { artId, targetId -> removeSingleLink(artId, targetId, s) },
-                onEditLinkLabel = { artId, targetId, lbl -> updateLinkLabel(artId, targetId, lbl, s) },
+                onEditLinkLabel = { origFrom, origTo, lbl, swap -> updateLinkLabel(origFrom, origTo, lbl, swap, s) },
                 onOpenRole = ::openRoleFromDetail,
                 onOpenArtist = ::openArtistFromDetail,
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },

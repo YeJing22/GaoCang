@@ -325,6 +325,8 @@ fun ArtCard(
     selecting: Boolean = false,
     selected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    /** 被其他条目关联指向的次数（>0 时在右下角展示低调徽标，方便翻库时一眼认出服设母图） */
+    backlinkCount: Int = 0,
 ) {
     val v = art.primary
     val shape = RoundedCornerShape(12.dp)
@@ -437,6 +439,21 @@ fun ArtCard(
                 ) {
                     GIcon(GI.Star, Amber, size = 9.dp, filled = true)
                 }
+            }
+            if (backlinkCount > 0 && !selecting) {
+                Text(
+                    "⇄$backlinkCount",
+                    style = T.micro,
+                    fontWeight = FontWeight.Medium,
+                    color = Accent,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .border(if (isDark) 0.5.dp else 0.8.dp, badgeBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
             }
             if (selecting) {
                 Box(

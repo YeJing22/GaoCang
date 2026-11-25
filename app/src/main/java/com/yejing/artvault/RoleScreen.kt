@@ -105,7 +105,7 @@ fun RoleScreen(
     onPickSource: (String) -> Unit = {},
     onOpenLinksView: (String) -> Unit = {},
     onRemoveLink: (String, String) -> Unit = { _, _ -> },
-    onEditLinkLabel: (String, String, String) -> Unit = { _, _, _ -> },
+    onEditLinkLabel: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -513,6 +513,88 @@ fun RoleScreen(
             }
         }
 
+        // ── 角色衣柜：自动聚合该角色被「设定图 / 公式立绘」关联指向的母图，一键直达该服设全部正稿 ──
+        val outfitSheets = remember(arts, roleId) {
+            val refLabels = setOf("设定图", "公式立绘")
+            val artCounts = HashMap<String, Int>()
+            val totalCounts = HashMap<String, Int>()
+            arts.forEach { src ->
+                src.links.forEach { l ->
+                    if (l.label in refLabels) {
+                        totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
+                        if (src.kind == ArtKind.Artwork) {
+                            artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+            arts.filter { a -> roleId in a.roleIds && (totalCounts[a.id] ?: 0) > 0 }
+                .sortedByDescending { totalCounts[it.id] ?: 0 }
+                .map { sheet -> Triple(sheet, artCounts[sheet.id] ?: 0, totalCounts[sheet.id] ?: 0) }
+        }
+        if (!selecting && outfitSheets.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Text(
+                    "设定图 / 服设（${outfitSheets.size}）",
+                    style = T.micro,
+                    color = Muted,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(outfitSheets.size, key = { "sheet_${outfitSheets[it].first.id}" }) { idx ->
+                        val (sheet, artCnt, totalCnt) = outfitSheets[idx]
+                        val pv = sheet.primary
+                        Box(
+                            Modifier
+                                .size(width = 68.dp, height = 86.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CardBg)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                .clickable { onOpenLinksView(sheet.id) },
+                        ) {
+                            if (pv != null) {
+                                AsyncImage(
+                                    model = lib.thumb(pv),
+                                    contentDescription = sheet.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Text(
+                                if (artCnt > 0) "${artCnt} 稿" else "${totalCnt} 联",
+                                style = T.micro,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                            Text(
+                                sheet.title.ifBlank { "未命名" },
+                                style = T.micro,
+                                color = Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Ink60)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (tags.isNotEmpty() || extra.isNotEmpty()) {
             LazyRow(
                 Modifier
@@ -564,6 +646,11 @@ fun RoleScreen(
                 onAction = { selectedTag = null },
             )
         } else {
+            val backlinkCounts = remember(arts) {
+                val m = HashMap<String, Int>()
+                arts.forEach { src -> src.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
+                m
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
@@ -586,6 +673,7 @@ fun RoleScreen(
                             lib = lib,
                             selecting = selecting,
                             selected = drag.isSelected(art),
+                            backlinkCount = backlinkCounts[art.id] ?: 0,
                             onLongClick = null,
                             onClick = {
                                 if (selecting) {

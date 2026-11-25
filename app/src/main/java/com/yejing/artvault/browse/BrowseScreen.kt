@@ -156,6 +156,11 @@ fun BrowseScreen(
     // 选择态见下方 Selection（拖动连选由 listDragSelect 提供）。
     val sel = remember { Selection() }
     val listState = rememberLazyListState()
+    val backlinkCounts = remember(arts) {
+        val m = HashMap<String, Int>()
+        arts.forEach { a -> a.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
+        m
+    }
     // 手指还按着在拖选时为 true：这段时间滚动条要被禁掉。
     // 否则第二根手指把列表滚走、拖选那根手指的位置没变，选区就停在原处，看起来是「滚了但没多选」。
     // 用 State 对象而不是 Boolean：拖选时主线程忙，重组会推迟，Boolean 传下去会慢一拍
@@ -470,6 +475,7 @@ fun BrowseScreen(
                                             lib = lib,
                                             selecting = selecting,
                                             selected = sel.selectedFlag(a.id).value,
+                                            backlinkCount = backlinkCounts[a.id] ?: 0,
                                             modifier = Modifier.fillMaxWidth(),
                                             // 长按交给 listDragSelect（它用 detectDragGesturesAfterLongPress 独占），
                                             // 这里必须 null，否则两边抢 500ms 超时。

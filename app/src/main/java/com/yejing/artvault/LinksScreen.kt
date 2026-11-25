@@ -2,9 +2,11 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,7 +111,7 @@ fun ArtLinkPicker(
     folders: FolderBook,
     prefs: Prefs,
     onClose: () -> Unit,
-    onConfirm: (List<ArtLink>) -> Unit,
+    onConfirm: (List<ArtLink>, Boolean) -> Unit,
 ) {
     BackHandler { onClose() }
     val ctx = LocalContext.current
@@ -120,15 +122,23 @@ fun ArtLinkPicker(
     val primarySourceKind = remember(sourceArts) {
         if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
     }
-    // 已有出链（单条模式时标出「已关联」）
-    val existingTargetIds = remember(sourceArts) {
-        if (sourceArts.size == 1) sourceArts.first().links.mapTo(HashSet()) { it.targetId }
-        else emptySet()
+    var reverseDirection by remember(sourceArts) { mutableStateOf(false) }
+    // 已有出链/反链（单条模式时标出「已关联」，随方向切换同步刷新）
+    val existingTargetIds = remember(sourceArts, allArts, reverseDirection) {
+        if (sourceArts.size == 1) {
+            val sid = sourceArts.first().id
+            if (!reverseDirection) {
+                sourceArts.first().links.mapTo(HashSet()) { it.targetId }
+            } else {
+                allArts.filter { a -> a.links.any { it.targetId == sid } }.mapTo(HashSet()) { it.id }
+            }
+        } else emptySet()
     }
 
     var pickerFilter by remember { mutableStateOf(Filter(kind = KindFilter.All)) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var headerCollapsed by remember { mutableStateOf(false) }
+    var refOnly by remember { mutableStateOf(false) }
     var pickedIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var labelInput by remember { mutableStateOf("") }
 
@@ -151,6 +161,15 @@ fun ArtLinkPicker(
     val allById = remember(allArts) { allArts.associateBy { it.id } }
     val pickedArts = remember(pickedIds, allById) { pickedIds.mapNotNull { allById[it] } }
     val poolWithoutSelf = remember(allArts, sourceIds) { allArts.filter { it.id !in sourceIds } }
+    // 全库已被当作「设定图 / 公式立绘」关联指向的母图集合，用于推荐置顶与「仅设定图」一键筛选
+    val refSheetIds = remember(allArts) {
+        val refLabels = setOf("设定图", "公式立绘")
+        val set = HashSet<String>()
+        allArts.forEach { a ->
+            a.links.forEach { l -> if (l.label in refLabels) set.add(l.targetId) }
+        }
+        set
+    }
 
     // 按两端类型决定预置默认关系标签（严格遵循用户规则）：
     // - 稿件 ↔ 稿件：设定图 / 公式立绘
@@ -179,21 +198,25 @@ fun ArtLinkPicker(
         customLinkLabelPool(allArts, builtinLabels.toSet())
     }
 
-    // 候选列表：走统一的 Filter.apply（搜索 + 类型 + 筛选抽屉条件 + 排序）
-    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax) {
-        pickerFilter.apply(poolWithoutSelf, names, tax)
+    // 候选列表：走统一的 Filter.apply（搜索 + 类型 + 筛选抽屉条件 + 排序），支持「仅设定图」快捷过滤
+    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, refOnly, refSheetIds) {
+        val base = pickerFilter.apply(poolWithoutSelf, names, tax)
+        if (refOnly) base.filter { it.id in refSheetIds } else base
     }
 
-    // 同角色推荐行：搜索框为空且未启用额外筛选时，置顶同角色条目，1 秒直达
-    val suggested = remember(candidates, sourceRoles, query, extraFilterCount) {
+    // 同角色推荐行：搜索框为空且未启用额外筛选时，置顶同角色条目，其中已有设定图/立绘母图排最前
+    val suggested = remember(candidates, sourceRoles, query, extraFilterCount, refSheetIds) {
         if (query.isNotBlank() || extraFilterCount > 0 || sourceRoles.isEmpty()) emptyList()
-        else candidates.filter { a -> a.roleIds.any { it in sourceRoles } }.take(16)
+        else candidates
+            .filter { a -> a.roleIds.any { it in sourceRoles } }
+            .sortedByDescending { if (it.id in refSheetIds) 1 else 0 }
+            .take(16)
     }
 
     val gridState = rememberLazyGridState()
     var initialLocated by remember { mutableStateOf(false) }
     // 首次进入自动定位到当前稿件所在的时间位置（而不是从稿库顶部慢慢翻）；后续改筛选/搜索才回顶
-    LaunchedEffect(candidates, pickerFilter) {
+    LaunchedEffect(candidates, pickerFilter, refOnly) {
         if (!initialLocated) {
             initialLocated = true
             val anchor = sourceArts.firstOrNull()
@@ -268,7 +291,7 @@ fun ArtLinkPicker(
                     .background(if (canConfirm) Accent else CHigh)
                     .clickable(enabled = canConfirm) {
                         val lbl = labelInput.trim()
-                        onConfirm(pickedIds.map { ArtLink(it, lbl) })
+                        onConfirm(pickedIds.map { ArtLink(it, lbl) }, reverseDirection)
                     }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
@@ -330,6 +353,9 @@ fun ArtLinkPicker(
                     ChipPill(kf.label, selected = kindTab == kf) { pickerFilter = pickerFilter.copy(kind = kf) }
                 }
                 Spacer(Modifier.weight(1f))
+                if (refSheetIds.isNotEmpty()) {
+                    ChipPill("设定图", selected = refOnly) { refOnly = !refOnly }
+                }
                 ChipPill(
                     text = if (extraFilterCount > 0) "筛选 · $extraFilterCount" else "筛选",
                     selected = extraFilterCount > 0,
@@ -346,6 +372,18 @@ fun ArtLinkPicker(
                     .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
+                if (sourceArts.size == 1) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("关联方向", style = T.micro, color = Muted)
+                        ChipPill("本稿 → 所选", selected = !reverseDirection) { reverseDirection = false }
+                        ChipPill("所选 → 本稿", selected = reverseDirection) { reverseDirection = true }
+                    }
+                    Spacer(Modifier.height(7.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("关系标签", style = T.micro, color = Muted)
                     Spacer(Modifier.width(8.dp))
@@ -431,7 +469,11 @@ fun ArtLinkPicker(
                     val picked = a.id in pickedIds
                     val already = a.id in existingTargetIds
                     val pv = a.primary
-                    val badge = if (a.kind == ArtKind.NonArt) folders.byId(a.folderId)?.name ?: "非稿件" else null
+                    val badge = when {
+                        a.kind == ArtKind.NonArt -> folders.byId(a.folderId)?.name ?: "非稿件"
+                        a.id in refSheetIds -> "设定"
+                        else -> null
+                    }
                     Box(
                         Modifier
                             .size(width = 74.dp, height = 92.dp)
@@ -678,7 +720,7 @@ fun ArtLinkPicker(
  * 支持按方向（全部 / 出链 / 反向链接）与关系标签筛选、3 列网格浏览、点击进详情连续翻看，
  * 以及直接添加新关联或解除出链。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LinksScreen(
     anchorArt: Art,
@@ -692,7 +734,7 @@ fun LinksScreen(
     onOpenArt: (String) -> Unit,
     onAddLinks: (String) -> Unit,
     onRemoveOutgoing: (anchorId: String, targetId: String) -> Unit,
-    onEditOutgoingLabel: (anchorId: String, targetId: String, newLabel: String) -> Unit = { _, _, _ -> },
+    onEditLink: (origFromId: String, origToId: String, newLabel: String, swapDirection: Boolean) -> Unit = { _, _, _, _ -> },
     onExport: (List<Art>) -> Unit = {},
 ) {
     BackHandler { onClose() }
@@ -700,6 +742,7 @@ fun LinksScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val allById = remember(allArts) { allArts.associateBy { it.id } }
     var editingLabelTarget by remember(anchorArt.id) { mutableStateOf<ResolvedLink?>(null) }
+    var pendingUnlink by remember(anchorArt.id) { mutableStateOf<ResolvedLink?>(null) }
 
     val outgoing = remember(anchorArt, allById) {
         anchorArt.links.mapNotNull { l ->
@@ -716,29 +759,47 @@ fun LinksScreen(
         (outgoing + backlinks).sortedByDescending { Dates.sortKey(it.art.receivedAt) }
     }
 
-    // 方向筛选：0 = 全部，1 = 出链，2 = 反向链接
+    // 方向筛选：0 = 全部，1 = 出链，2 = 反向链接；类型筛选：全部 / 稿件 / 非稿件；排序：0 = 最新，1 = 最早，2 = 画师
     var dirTab by remember(anchorArt.id) { mutableIntStateOf(0) }
+    var kindTab by remember(anchorArt.id) { mutableStateOf(KindFilter.All) }
+    var sortMode by remember(anchorArt.id) { mutableIntStateOf(0) }
     var selectedLabel by remember(anchorArt.id) { mutableStateOf<String?>(null) }
 
     val dirFiltered = remember(allResolved, outgoing, backlinks, dirTab) {
         when (dirTab) {
-            1 -> outgoing.sortedByDescending { Dates.sortKey(it.art.receivedAt) }
-            2 -> backlinks.sortedByDescending { Dates.sortKey(it.art.receivedAt) }
+            1 -> outgoing
+            2 -> backlinks
             else -> allResolved
         }
     }
-    val labelCounts = remember(dirFiltered) {
-        dirFiltered.groupingBy { it.label.ifBlank { "未标关系" } }.eachCount()
+    val kindFiltered = remember(dirFiltered, kindTab) {
+        when (kindTab) {
+            KindFilter.All -> dirFiltered
+            KindFilter.Artwork -> dirFiltered.filter { it.art.kind == ArtKind.Artwork }
+            KindFilter.NonArt -> dirFiltered.filter { it.art.kind == ArtKind.NonArt }
+        }
+    }
+    val labelCounts = remember(kindFiltered) {
+        kindFiltered.groupingBy { it.label.ifBlank { "未标关系" } }.eachCount()
             .entries.sortedByDescending { it.value }
             .map { it.key to it.value }
     }
-    val shown = remember(dirFiltered, selectedLabel) {
-        val lbl = selectedLabel ?: return@remember dirFiltered
-        dirFiltered.filter { it.label.ifBlank { "未标关系" } == lbl }
+    val shown = remember(kindFiltered, selectedLabel, sortMode, names) {
+        val base = selectedLabel?.let { lbl ->
+            kindFiltered.filter { it.label.ifBlank { "未标关系" } == lbl }
+        } ?: kindFiltered
+        when (sortMode) {
+            1 -> base.sortedBy { Dates.sortKey(it.art.receivedAt) }
+            2 -> base.sortedWith(
+                compareBy<ResolvedLink> { names.artist(it.art.artistId).ifBlank { "\uFFFF" } }
+                    .thenByDescending { Dates.sortKey(it.art.receivedAt) }
+            )
+            else -> base.sortedByDescending { Dates.sortKey(it.art.receivedAt) }
+        }
     }
 
     val gridState = rememberLazyGridState()
-    LaunchedEffect(dirTab, selectedLabel) { gridState.scrollToItem(0) }
+    LaunchedEffect(dirTab, kindTab, selectedLabel, sortMode) { gridState.scrollToItem(0) }
 
     Column(
         Modifier
@@ -823,8 +884,9 @@ fun LinksScreen(
                 val kindTag = if (anchorArt.kind == ArtKind.NonArt) {
                     folders.byId(anchorArt.folderId)?.name ?: "非稿件"
                 } else "稿件"
+                val artworkCount = remember(allResolved) { allResolved.count { it.art.kind == ArtKind.Artwork } }
                 Text(
-                    "$kindTag · 出链 ${outgoing.size} · 反向链接 ${backlinks.size}",
+                    "$kindTag · 正稿 $artworkCount · 出链 ${outgoing.size} · 反向 ${backlinks.size}",
                     style = T.micro,
                     color = Muted,
                 )
@@ -865,6 +927,31 @@ fun LinksScreen(
                         fontWeight = if (dirTab == idx) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
+            }
+        }
+
+        // 类型过滤（全部 / 稿件 / 非稿件）+ 排序（最新 / 最早 / 画师）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            KindFilter.entries.forEach { kf ->
+                ChipPill(kf.label, selected = kindTab == kf) {
+                    kindTab = kf
+                    selectedLabel = null
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            val sortLabel = when (sortMode) {
+                1 -> "最早"
+                2 -> "画师"
+                else -> "最新"
+            }
+            ChipPill("排序·$sortLabel", selected = sortMode != 0) {
+                sortMode = (sortMode + 1) % 3
             }
         }
 
@@ -911,11 +998,13 @@ fun LinksScreen(
                         val a = item.art
                         val pv = a.primary
                         val dirArrow = if (item.outgoing) "→" else "←"
-                        val badgeText = if (item.label.isNotBlank()) "$dirArrow ${item.label}" else dirArrow
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenArt(a.id) },
+                                .combinedClickable(
+                                    onClick = { onOpenArt(a.id) },
+                                    onLongClick = if (root != null) ({ editingLabelTarget = item }) else null,
+                                ),
                         ) {
                             Box(
                                 Modifier
@@ -935,7 +1024,7 @@ fun LinksScreen(
                                 }
                                 val badgeDisplay = when {
                                     item.label.isNotBlank() -> "$dirArrow ${item.label}"
-                                    item.outgoing && root != null -> "→ 设标签"
+                                    root != null -> "$dirArrow 设标签"
                                     else -> dirArrow
                                 }
                                 Text(
@@ -950,7 +1039,7 @@ fun LinksScreen(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
                                         .then(
-                                            if (item.outgoing && root != null) {
+                                            if (root != null) {
                                                 Modifier.clickable { editingLabelTarget = item }
                                             } else Modifier
                                         )
@@ -964,7 +1053,7 @@ fun LinksScreen(
                                             .size(20.dp)
                                             .clip(CircleShape)
                                             .background(Ink60)
-                                            .clickable { onRemoveOutgoing(anchorArt.id, a.id) },
+                                            .clickable { pendingUnlink = item },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         GIcon(GI.Close, Paper, size = 11.dp, strokeWidth = 2.2f)
@@ -992,104 +1081,74 @@ fun LinksScreen(
     }
 
     editingLabelTarget?.let { link ->
-        EditLinkLabelDialog(
+        val origFrom = if (link.outgoing) anchorArt else link.art
+        val origTo = if (link.outgoing) link.art else anchorArt
+        LinkTwoArtsDialog(
+            artA = origFrom,
+            artB = origTo,
+            lib = lib,
+            allArts = allArts,
+            initialLabel = link.label,
+            title = "修改关系",
+            confirmText = "保存",
+            onDismiss = { editingLabelTarget = null },
+            onConfirm = { newFromId, _, newLabel ->
+                editingLabelTarget = null
+                onEditLink(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id)
+            },
+        )
+    }
+
+    pendingUnlink?.let { link ->
+        ConfirmUnlinkDialog(
             fromArt = anchorArt,
             toArt = link.art,
-            initialLabel = link.label,
-            allArts = allArts,
-            onDismiss = { editingLabelTarget = null },
-            onConfirm = { newLabel ->
-                editingLabelTarget = null
-                onEditOutgoingLabel(anchorArt.id, link.art.id, newLabel)
+            label = link.label,
+            onDismiss = { pendingUnlink = null },
+            onConfirm = {
+                pendingUnlink = null
+                onRemoveOutgoing(anchorArt.id, link.art.id)
             },
         )
     }
 }
 
-/** 修改已有出链的关系标签弹窗（详情页出链卡与关联视图共用） */
-@OptIn(ExperimentalLayoutApi::class)
+/** 取消关联二次确认弹窗（详情页出链卡与关联视图共用） */
 @Composable
-fun EditLinkLabelDialog(
+fun ConfirmUnlinkDialog(
     fromArt: Art,
     toArt: Art,
-    initialLabel: String,
-    allArts: List<Art>,
+    label: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: () -> Unit,
 ) {
-    var input by remember(initialLabel) { mutableStateOf(initialLabel) }
-    val builtins = remember(fromArt.kind, toArt.kind) { defaultLinkLabels(fromArt.kind, toArt.kind) }
-    val customPool = remember(allArts, builtins) { customLinkLabelPool(allArts, builtins.toSet()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("修改关系标签", style = T.titleSm, color = Paper) },
+        title = { Text("取消关联？", style = T.titleSm, color = Paper) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "${fromArt.title.ifBlank { "未命名" }}  →  ${toArt.title.ifBlank { "未命名" }}",
-                    style = T.micro,
-                    color = Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink)
-                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                ) {
-                    if (input.isEmpty()) Text("留空即为普通关联", style = T.micro, color = Muted)
-                    BasicTextField(
-                        value = input,
-                        onValueChange = { input = it.take(16) },
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = SolidColor(Accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                val chips = builtins + customPool
-                if (chips.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        chips.forEach { tag ->
-                            val sel = input.trim() == tag
-                            Text(
-                                tag,
-                                style = T.micro,
-                                color = if (sel) OnAccent else OnMid,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (sel) Accent else CHigh)
-                                    .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
-                                    .clickable { input = if (sel) "" else tag }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            val tagPart = if (label.isNotBlank()) "「$label」" else ""
+            Text(
+                "确定解除「${fromArt.title.ifBlank { "未命名" }}」→「${toArt.title.ifBlank { "未命名" }}」的${tagPart}关联吗？此操作可从操作历史撤销。",
+                style = T.bodySm,
+                color = OnMid,
+            )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(input.trim()) }) {
-                Text("保存", style = T.body, color = Accent)
+            TextButton(onClick = onConfirm) {
+                Text("取消关联", style = T.body, color = Warn)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消", style = T.body, color = Muted)
+                Text("保留", style = T.body, color = Muted)
             }
         },
     )
 }
 
-/** 多选态恰好选中 2 件稿件时点「关联」弹出的快速互链弹窗 */
+/** 双缩略图 + 方向互换 + 关系标签弹窗（新建双稿互链 & 修改已有正/反向关联共用） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LinkTwoArtsDialog(
@@ -1097,6 +1156,9 @@ fun LinkTwoArtsDialog(
     artB: Art,
     lib: Library,
     allArts: List<Art>,
+    initialLabel: String = "",
+    title: String = "关联这两件条目",
+    confirmText: String = "建立关联",
     onDismiss: () -> Unit,
     onConfirm: (fromId: String, toId: String, label: String) -> Unit,
 ) {
@@ -1104,7 +1166,7 @@ fun LinkTwoArtsDialog(
     var swapped by remember(artA.id, artB.id) { mutableStateOf(false) }
     val from = if (swapped) artB else artA
     val to = if (swapped) artA else artB
-    var label by remember(artA.id, artB.id) { mutableStateOf("") }
+    var label by remember(artA.id, artB.id, initialLabel) { mutableStateOf(initialLabel) }
     val builtins = remember(from.kind, to.kind) { defaultLinkLabels(from.kind, to.kind) }
     val customPool = remember(allArts, builtins) { customLinkLabelPool(allArts, builtins.toSet()) }
 
@@ -1112,7 +1174,7 @@ fun LinkTwoArtsDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("关联这两件条目", style = T.titleSm, color = Paper) },
+        title = { Text(title, style = T.titleSm, color = Paper) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1219,7 +1281,7 @@ fun LinkTwoArtsDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(from.id, to.id, label.trim()) }) {
-                Text("建立关联", style = T.body, color = Accent)
+                Text(confirmText, style = T.body, color = Accent)
             }
         },
         dismissButton = {

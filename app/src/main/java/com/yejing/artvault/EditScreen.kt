@@ -74,6 +74,7 @@ fun EditScreen(
     folders: FolderBook,
     /** id → 名字的解析器：回填表单初值用 */
     names: VaultNames,
+    prefs: Prefs,
     /**
      * 屏幕取字的结果（「套用到已有稿件」这条路）。非空时**只覆盖识别到的字段**，
      * 世界观 / 归档 / 角色 / 标签 / 备注保持稿件原值 —— 那些东西截图里没有，
@@ -85,6 +86,7 @@ fun EditScreen(
     draft: SenseDraft? = null,
     onBack: () -> Unit,
     onSaved: () -> Unit,
+    onLinksChanged: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -115,6 +117,7 @@ fun EditScreen(
         mutableStateOf(if (isArtwork && draft?.artist != null) false else art.selfMade)
     }
     var showArtistPicker by remember(art.id) { mutableStateOf(false) }
+    var showLinkPicker by remember(art.id) { mutableStateOf(false) }
     var platform by remember(art.id) {
         mutableStateOf((if (isArtwork) draft?.platform else null) ?: art.platform)
     }
@@ -406,6 +409,31 @@ fun EditScreen(
                 )
 
                 Spacer(Modifier.height(Space.l))
+                val backCount = remember(arts, art.id) {
+                    arts.count { other -> other.links.any { it.targetId == art.id } }
+                }
+                val linkSummary = when {
+                    art.links.isEmpty() && backCount == 0 -> "顺手关联设定图、公式立绘或制品（不丢当前编辑）"
+                    else -> "已有出链 ${art.links.size} · 反向链接 $backCount，点击继续关联"
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy) { showLinkPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("关联设定图 / 条目", style = T.bodySm, color = Paper)
+                        Text(linkSummary, style = T.micro, color = Muted)
+                    }
+                    Text("＋关联 ›", style = T.label, color = Accent)
+                }
+
+                Spacer(Modifier.height(Space.m))
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -627,6 +655,49 @@ fun EditScreen(
             dismissButton = {
                 TextButton(onClick = { askConvertKind = false }) {
                     Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
+    }
+
+    if (showLinkPicker) {
+        ArtLinkPicker(
+            sourceArts = listOf(art.copy(roleIds = roleIds)),
+            allArts = arts,
+            lib = lib,
+            tax = tax,
+            names = names,
+            tags = tags,
+            folders = folders,
+            prefs = prefs,
+            onClose = { showLinkPicker = false },
+            onConfirm = { links, reverse ->
+                showLinkPicker = false
+                scope.launch {
+                    val done = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val opTitle = if (reverse) "反向关联 ${links.size} 项" else "添加 ${links.size} 条关联"
+                            OperationJournal.run(root, "link", opTitle) {
+                                if (reverse) {
+                                    var okCount = 0
+                                    links.forEach { l ->
+                                        if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, l.label)), tax)) {
+                                            okCount++
+                                        }
+                                    }
+                                    okCount
+                                } else {
+                                    ArtworkCommands.batchAddLinks(root, listOf(art.id), links, tax)
+                                }
+                            }
+                        }.getOrDefault(0)
+                    }
+                    if (done > 0) {
+                        toast(ctx, if (reverse) "已反向关联 $done 项到本稿" else "已关联 ${links.size} 项")
+                        onLinksChanged()
+                    } else {
+                        toast(ctx, "关联失败")
+                    }
                 }
             },
         )

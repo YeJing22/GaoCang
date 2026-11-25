@@ -1,8 +1,10 @@
 package com.yejing.artvault
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,7 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun InfoTab(
     art: Art,
@@ -84,7 +86,7 @@ internal fun InfoTab(
     onPickSource: (String) -> Unit = {},
     onOpenLinksView: (String) -> Unit = {},
     onRemoveLink: (String, String) -> Unit = { _, _ -> },
-    onEditLinkLabel: (String, String, String) -> Unit = { _, _, _ -> },
+    onEditLinkLabel: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenRole: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
@@ -104,7 +106,8 @@ internal fun InfoTab(
     val hasPrice = art.kind == ArtKind.Artwork && p != null
     var showMeta by remember(art.id) { mutableStateOf(false) }
     var demoLinkTip by remember(art.id) { mutableStateOf(false) }
-    var editingOutLink by remember(art.id) { mutableStateOf<ResolvedLink?>(null) }
+    var editingLink by remember(art.id) { mutableStateOf<ResolvedLink?>(null) }
+    var pendingUnlink by remember(art.id) { mutableStateOf<ResolvedLink?>(null) }
     val isArtwork = art.kind == ArtKind.Artwork
     val artistName = names.artist(art.artistId)
     val artistHome = names.artistHome(art.artistId)
@@ -734,7 +737,10 @@ internal fun InfoTab(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CHigh)
                                 .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                .clickable { onOpenArt(d.id) },
+                                .combinedClickable(
+                                    onClick = { onOpenArt(d.id) },
+                                    onLongClick = if (root != null) ({ editingLink = link }) else null,
+                                ),
                         ) {
                             if (pv != null) {
                                 AsyncImage(
@@ -758,7 +764,7 @@ internal fun InfoTab(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
                                         .then(
-                                            if (root != null) Modifier.clickable { editingOutLink = link }
+                                            if (root != null) Modifier.clickable { editingLink = link }
                                             else Modifier
                                         )
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -772,7 +778,7 @@ internal fun InfoTab(
                                         .size(18.dp)
                                         .clip(CircleShape)
                                         .background(Ink60)
-                                        .clickable { onRemoveLink(art.id, d.id) },
+                                        .clickable { pendingUnlink = link },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     GIcon(GI.Close, Paper, size = 10.dp, strokeWidth = 2.2f)
@@ -808,7 +814,10 @@ internal fun InfoTab(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CHigh)
                                 .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                .clickable { onOpenArt(d.id) },
+                                .combinedClickable(
+                                    onClick = { onOpenArt(d.id) },
+                                    onLongClick = if (root != null) ({ editingLink = link }) else null,
+                                ),
                         ) {
                             if (pv != null) {
                                 AsyncImage(
@@ -818,9 +827,10 @@ internal fun InfoTab(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                            if (link.label.isNotBlank()) {
+                            val backLbl = link.label.ifBlank { if (root != null) "设标签" else "" }
+                            if (backLbl.isNotBlank()) {
                                 Text(
-                                    link.label,
+                                    backLbl,
                                     style = T.micro,
                                     color = Mint,
                                     maxLines = 1,
@@ -830,6 +840,10 @@ internal fun InfoTab(
                                         .padding(4.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                        .then(
+                                            if (root != null) Modifier.clickable { editingLink = link }
+                                            else Modifier
+                                        )
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
@@ -853,16 +867,34 @@ internal fun InfoTab(
 
     }
 
-    editingOutLink?.let { link ->
-        EditLinkLabelDialog(
+    editingLink?.let { link ->
+        val origFrom = if (link.outgoing) art else link.art
+        val origTo = if (link.outgoing) link.art else art
+        LinkTwoArtsDialog(
+            artA = origFrom,
+            artB = origTo,
+            lib = lib,
+            allArts = allArts,
+            initialLabel = link.label,
+            title = "修改关系",
+            confirmText = "保存",
+            onDismiss = { editingLink = null },
+            onConfirm = { newFromId, _, newLabel ->
+                editingLink = null
+                onEditLinkLabel(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id)
+            },
+        )
+    }
+
+    pendingUnlink?.let { link ->
+        ConfirmUnlinkDialog(
             fromArt = art,
             toArt = link.art,
-            initialLabel = link.label,
-            allArts = allArts,
-            onDismiss = { editingOutLink = null },
-            onConfirm = { newLabel ->
-                editingOutLink = null
-                onEditLinkLabel(art.id, link.art.id, newLabel)
+            label = link.label,
+            onDismiss = { pendingUnlink = null },
+            onConfirm = {
+                pendingUnlink = null
+                onRemoveLink(art.id, link.art.id)
             },
         )
     }
