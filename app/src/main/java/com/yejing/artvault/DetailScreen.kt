@@ -236,17 +236,35 @@ fun DetailScreen(
     var exportTick by remember { mutableIntStateOf(0) }
     // 整槽导出前的确认（从 ArtPage 上移：按钮已经不在每页里了）
     var askExport by remember { mutableStateOf<Art?>(null) }
-    // 版本模式：详情页就地把信息区换成版本列表。翻到别的稿时不退出（用户可能在连续整理）
+    // 版本模式：详情页就地把信息区换成版本列表。翻页时不退出版本模式，但重置单页多选勾选状态
     var versionMode by remember { mutableStateOf(false) }
-    // 版本模式下底部「导出版本 / 删除版本」发给当前页 VersionEditor 的指令；处理完由对方清掉
+    var versionSelecting by remember { mutableStateOf(false) }
+    var versionSelCount by remember { mutableIntStateOf(0) }
+    var versionAllSelected by remember { mutableStateOf(false) }
+    // 版本模式下底部操作条发给当前页 VersionEditor 的指令；处理完由对方清掉
     var versionCmd by remember { mutableStateOf<VersionCmd?>(null) }
     var starring by remember { mutableStateOf(false) }
 
-    // 浮层开着时返回键先关浮层，再退页面；仅在当前页处于转场栈顶激活态时挂载，滑出/垫底期间不抢返回键
+    LaunchedEffect(pager.currentPage) {
+        versionSelecting = false
+        versionSelCount = 0
+        versionAllSelected = false
+        versionCmd = null
+    }
+
+    // 返回键逐级回退：看图浮层 → 版本多选 → 版本模式 → 关闭详情页；仅在栈顶激活态时挂载
     if (LocalPageActive.current) {
         BackHandler {
-            android.util.Log.d("GaoCangBack", "detail viewing=${viewing != null}")
-            if (viewing != null) viewer = null else onClose()
+            android.util.Log.d("GaoCangBack", "detail viewing=${viewing != null} ver=$versionMode sel=$versionSelecting")
+            when {
+                viewing != null -> viewer = null
+                versionSelecting -> versionSelecting = false
+                versionMode -> {
+                    versionMode = false
+                    versionCmd = null
+                }
+                else -> onClose()
+            }
         }
     }
 
@@ -292,6 +310,30 @@ fun DetailScreen(
                 onVersionChanged = { vi -> versionIdx[curArt.id] = vi },
                 exportTick = exportTick,
                 versionMode = versionMode,
+                onToggleVersionMode = {
+                    val next = !versionMode
+                    versionMode = next
+                    versionSelecting = false
+                    versionSelCount = 0
+                    versionAllSelected = false
+                    versionCmd = null
+                },
+                versionSelecting = versionSelecting && page == pager.currentPage,
+                versionSelCount = if (page == pager.currentPage) versionSelCount else 0,
+                versionAllSelected = page == pager.currentPage && versionAllSelected,
+                onExitVersionSelecting = {
+                    if (page == pager.currentPage) {
+                        versionSelecting = false
+                        versionSelCount = 0
+                        versionAllSelected = false
+                    }
+                },
+                onVersionSelectionChanged = { cnt, allSel ->
+                    if (page == pager.currentPage) {
+                        versionSelCount = cnt
+                        versionAllSelected = allSel
+                    }
+                },
                 versionCmd = versionCmd,
                 onVersionCmdHandled = { versionCmd = null },
                 outgoingLinks = outgoingLinks,
@@ -484,75 +526,84 @@ fun DetailScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
             ) {
                 val cur = arts.getOrNull(pager.currentPage)
-                // 顺序：编辑信息 → 导出（整槽/当前版）→ 删除（整槽/当前版）→ 版本管理。
-                // 「编辑信息」是日常最常按的一颗，放最左；「版本管理」是模式开关，放最右贴着边缘，
-                // 既不容易误触，也符合「开关在末尾」的直觉。
+                val multiVer = (cur?.versions?.size ?: 0) > 1
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Accent)
-                            .clickable(enabled = cur != null) { cur?.let(onEdit) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "编辑信息",
-                            style = T.bodySm,
-                            color = OnAccent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(14.dp))
-                            .clickable(enabled = cur != null) {
-                                // 版本模式：接管为「导出当前版本」；否则整槽导出
-                                if (versionMode) cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Export) }
-                                else askExport = cur
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(if (versionMode) "导出版本" else "导出", style = T.bodySm, color = Paper)
-                    }
-                    // 破坏性动作：低饱和容器 + 红字，与批量删除、删文件夹同一套，不做实心红
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(WarnC)
-                            .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                            .clickable(enabled = cur != null) {
-                                // 版本模式：接管为「删除当前版本」（进回收站，有确认框）；否则删整槽
-                                if (versionMode) cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Delete) }
-                                else cur?.let(onDelete)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(if (versionMode) "删除版本" else "删除", style = T.bodySm, color = Warn)
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (versionMode) AccentC else CHigh)
-                            .border(1.dp, if (versionMode) AccentC2 else Outline, RoundedCornerShape(14.dp))
-                            .clickable {
-                                versionMode = !versionMode
-                                // 退出/进入时把没被消费的指令清掉：否则它会在下次进入版本模式时复活，
-                                // 对着一个早就不是「刚才那一版」的东西弹确认框
-                                versionCmd = null
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("版本管理", style = T.bodySm, color = if (versionMode) Accent else Paper)
+                    when {
+                        // 1. 平时浏览态：清爽三键（只管整件稿子）
+                        !versionMode -> {
+                            DetailBarBtn(
+                                text = "编辑信息",
+                                enabled = cur != null,
+                                primary = true,
+                                modifier = Modifier.weight(1.25f),
+                            ) { cur?.let(onEdit) }
+                            DetailBarBtn(
+                                text = "导出",
+                                enabled = cur != null,
+                                modifier = Modifier.weight(1f),
+                            ) { askExport = cur }
+                            DetailBarBtn(
+                                text = "删除",
+                                enabled = cur != null,
+                                danger = true,
+                                modifier = Modifier.weight(1f),
+                            ) { cur?.let(onDelete) }
+                        }
+
+                        // 2. 版本模式 · 多选态：批量拆出 / 导出 / 删除同排合一
+                        versionSelecting -> {
+                            val canSplitOrDel = cur != null && versionSelCount > 0 && !versionAllSelected
+                            val canExport = cur != null && versionSelCount > 0
+                            val cntSuffix = if (versionSelCount > 0) " $versionSelCount" else ""
+                            DetailBarBtn(
+                                text = "取消",
+                                enabled = true,
+                                modifier = Modifier.weight(0.9f),
+                            ) { versionSelecting = false }
+                            DetailBarBtn(
+                                text = "拆出$cntSuffix",
+                                enabled = canSplitOrDel,
+                                primary = true,
+                                modifier = Modifier.weight(1.1f),
+                            ) { cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Split) } }
+                            DetailBarBtn(
+                                text = "导出$cntSuffix",
+                                enabled = canExport,
+                                modifier = Modifier.weight(1f),
+                            ) { cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Export) } }
+                            DetailBarBtn(
+                                text = "删除$cntSuffix",
+                                enabled = canSplitOrDel,
+                                danger = true,
+                                modifier = Modifier.weight(1f),
+                            ) { cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Delete) } }
+                        }
+
+                        // 3. 版本模式 · 单条态：＋加版本（主色） + 多选 + 单版导出 + 单版删除
+                        else -> {
+                            DetailBarBtn(
+                                text = "＋ 加版本",
+                                enabled = cur != null,
+                                primary = true,
+                                modifier = Modifier.weight(1.18f),
+                            ) { cur?.let { onAddVersion(it.id) } }
+                            DetailBarBtn(
+                                text = "多选",
+                                enabled = cur != null && multiVer,
+                                modifier = Modifier.weight(0.88f),
+                            ) { versionSelecting = true }
+                            DetailBarBtn(
+                                text = "导出此版",
+                                enabled = cur != null,
+                                modifier = Modifier.weight(1f),
+                            ) { cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Export) } }
+                            DetailBarBtn(
+                                text = "删除此版",
+                                enabled = cur != null && multiVer,
+                                danger = true,
+                                modifier = Modifier.weight(1f),
+                            ) { cur?.let { versionCmd = VersionCmd(it.id, VersionCmdKind.Delete) } }
+                        }
                     }
                 }
             }
@@ -581,4 +632,56 @@ fun DetailScreen(
         )
     }
 
+}
+
+@Composable
+private fun DetailBarBtn(
+    text: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val bg = when {
+        !enabled -> CHigh.copy(alpha = 0.55f)
+        primary -> Accent
+        danger -> WarnC
+        else -> CHigh
+    }
+    val borderCol = when {
+        !enabled -> OutlineSoft
+        primary -> null
+        danger -> Warn.copy(alpha = 0.35f)
+        else -> Outline
+    }
+    val txtCol = when {
+        !enabled -> Muted.copy(alpha = 0.5f)
+        primary -> OnAccent
+        danger -> Warn
+        else -> Paper
+    }
+    Box(
+        modifier
+            .height(46.dp)
+            .then(if (enabled) Modifier.pressBounce(interaction, pressedScale = 0.93f) else Modifier)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .then(if (borderCol != null) Modifier.border(1.dp, borderCol, RoundedCornerShape(14.dp)) else Modifier)
+            .then(
+                if (enabled) Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = T.bodySm,
+            color = txtCol,
+            fontWeight = if (primary && enabled) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

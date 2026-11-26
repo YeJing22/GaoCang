@@ -63,7 +63,7 @@ import java.io.File
 private val ROW_H = 96.dp
 
 /** 详情页版本模式下，底部操作条发给当前页 [VersionEditor] 的指令 */
-enum class VersionCmdKind { Export, Delete }
+enum class VersionCmdKind { Export, Delete, Split }
 
 data class VersionCmd(val artId: String, val kind: VersionCmdKind)
 
@@ -107,6 +107,10 @@ fun VersionEditor(
     embedded: Boolean = onSelect != null,
     /** 多选版本后选择「合并至其他稿件」：把 (srcArtId, verIds) 交由上层进入选稿模式 */
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
+    /** 详情页受控多选开关（非空时由外层底栏控制进出多选） */
+    externalSelecting: Boolean? = null,
+    onExitSelecting: () -> Unit = {},
+    onSelectionChanged: (selectedCount: Int, allSelected: Boolean) -> Unit = { _, _ -> },
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -126,7 +130,8 @@ fun VersionEditor(
     var renameText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<Int?>(null) }
     // 多选态：勾出若干版本拆成新槽。不用长按进多选（长按被拖拽排序占了）
-    var selecting by remember(art.id) { mutableStateOf(false) }
+    var internalSelecting by remember(art.id) { mutableStateOf(false) }
+    val selecting = externalSelecting ?: internalSelecting
     var selected by remember(art.id) { mutableStateOf<Set<String>>(emptySet()) }
     // 拆分进行中：挡住连点。第二次点击本来也必然失败（版本已经被第一批摘走了），
     // 但那会额外弹一句「拆分失败」，看着像第一次没成功
@@ -141,10 +146,24 @@ fun VersionEditor(
     /** 当前版本在 [items] 里的位置；-1 = 不知道 / 已经不在列表里（按 id 查，不按下标猜） */
     val currentIdx = if (currentId == null) -1 else items.indexOfFirst { it.id == currentId }
 
+    LaunchedEffect(selecting) {
+        if (!selecting && selected.isNotEmpty()) {
+            selected = emptySet()
+        }
+    }
+
+    LaunchedEffect(selected.size, items.size, selecting) {
+        onSelectionChanged(
+            if (selecting) selected.size else 0,
+            selecting && items.isNotEmpty() && selected.size >= items.size,
+        )
+    }
+
     LaunchedEffect(items) {
         if (items.size <= 1 && selecting) {
-            selecting = false
+            internalSelecting = false
             selected = emptySet()
+            onExitSelecting()
         } else if (selected.isNotEmpty()) {
             val valid = items.map { it.uid }.toSet()
             selected = selected.filter { it in valid }.toSet()
@@ -243,8 +262,9 @@ fun VersionEditor(
             }
             val msg = if (firstError == null && failed > 0) "$base，$failed 个写入失败" else base
             Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-            selecting = false
+            internalSelecting = false
             selected = emptySet()
+            onExitSelecting()
         }
     }
 
@@ -295,8 +315,9 @@ fun VersionEditor(
                             Toast.makeText(ctx, why ?: "拆分失败", Toast.LENGTH_SHORT).show()
                         } else {
                             items = items.filterNot { it.uid in pickedUids }
-                            selecting = false
+                            internalSelecting = false
                             selected = emptySet()
+                            onExitSelecting()
                             Toast.makeText(ctx, "已拆出 ${verIds.size} 个版本，新稿「$newTitle」", Toast.LENGTH_SHORT).show()
                             onChanged()
                         }
@@ -335,6 +356,14 @@ fun VersionEditor(
                         else -> askBatchDelete = picked
                     }
                 }
+                VersionCmdKind.Split -> {
+                    when {
+                        picked.isEmpty() -> Toast.makeText(ctx, "请先勾选要拆出的版本", Toast.LENGTH_SHORT).show()
+                        picked.size >= items.size -> Toast.makeText(ctx, "原稿至少保留一个版本", Toast.LENGTH_SHORT).show()
+                        onMoveVersionsToArt != null -> splitTargets = picked
+                        else -> splitVersionsNow(picked)
+                    }
+                }
             }
             return@LaunchedEffect
         }
@@ -360,6 +389,15 @@ fun VersionEditor(
                     Toast.makeText(ctx, "至少保留一个版本", Toast.LENGTH_SHORT).show()
                 } else {
                     deleting = idx
+                }
+            }
+            VersionCmdKind.Split -> {
+                if (items.size <= 1) {
+                    Toast.makeText(ctx, "原稿至少保留一个版本", Toast.LENGTH_SHORT).show()
+                } else if (onMoveVersionsToArt != null) {
+                    splitTargets = listOf(item)
+                } else {
+                    splitVersionsNow(listOf(item))
                 }
             }
         }
@@ -456,38 +494,40 @@ fun VersionEditor(
     }
 
     Column(modifier) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                when {
-                    selecting -> "勾选要操作的版本（拆出、导出或删除，原稿至少留 1 个）"
-                    canReorder -> "${items.size} 个版本 · 长按拖动排序，点「改名」改名"
-                    else -> "${items.size} 个版本 · 主图置顶，暂无可调整的顺序"
-                },
-                style = T.micro,
-                color = Muted,
-                modifier = Modifier.weight(1f),
-            )
-            if (items.size > 1) {
-                Spacer(Modifier.width(Space.s))
+        if (!embedded) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    if (selecting) "退出多选" else "多选",
+                    when {
+                        selecting -> "勾选要操作的版本（拆出、导出或删除，原稿至少留 1 个）"
+                        canReorder -> "${items.size} 个版本 · 长按拖动排序"
+                        else -> "${items.size} 个版本 · 主图置顶"
+                    },
                     style = T.micro,
-                    color = if (selecting) Accent else OnMid,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selecting) AccentC else CardBg)
-                        .border(1.dp, if (selecting) AccentC2 else Outline, RoundedCornerShape(50))
-                        .clickable {
-                            selecting = !selecting
-                            selected = emptySet()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    color = Muted,
+                    modifier = Modifier.weight(1f),
                 )
+                if (items.size > 1) {
+                    Spacer(Modifier.width(Space.s))
+                    Text(
+                        if (selecting) "退出多选" else "多选",
+                        style = T.micro,
+                        color = if (selecting) Accent else OnMid,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selecting) AccentC else CardBg)
+                            .border(1.dp, if (selecting) AccentC2 else Outline, RoundedCornerShape(50))
+                            .clickable {
+                                internalSelecting = !internalSelecting
+                                selected = emptySet()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 
@@ -673,11 +713,25 @@ fun VersionEditor(
                             }
                             if (!selecting) {
                                 Spacer(Modifier.height(6.dp))
-                                // 带描边的独立小按钮行：「设主图 / 改名 / 拆出」一字排开，无需先进多选即可单独拆出
+                                // 固定左对齐顺序：「改名 → 拆出 → 设主图」，保证第 0 行与下方所有行的前两颗按钮垂直对齐
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    RowAction("改名", OnMid) {
+                                        renaming = i
+                                        renameText = v.label
+                                    }
+                                    if (items.size > 1) {
+                                        RowAction(
+                                            text = "拆出",
+                                            color = OnMid,
+                                            enabled = !splitting,
+                                        ) {
+                                            if (onMoveVersionsToArt != null) splitTargets = listOf(v)
+                                            else splitVersionsNow(listOf(v))
+                                        }
+                                    }
                                     if (i > 0) {
                                         RowAction(
                                             text = "设主图",
@@ -691,18 +745,6 @@ fun VersionEditor(
                                             items = next
                                             commit(next, "设为主图「$name」")
                                         }
-                                    }
-                                    RowAction("改名", OnMid) {
-                                        renaming = i
-                                        renameText = v.label
-                                    }
-                                    RowAction(
-                                        text = "拆出",
-                                        color = OnMid,
-                                        enabled = items.size > 1 && !splitting,
-                                    ) {
-                                        if (onMoveVersionsToArt != null) splitTargets = listOf(v)
-                                        else splitVersionsNow(listOf(v))
                                     }
                                     // 详情页版本模式下，底部操作条接管当前版本的「导出 / 删除」，行内不再重复放
                                     if (!embedded) {
@@ -730,7 +772,7 @@ fun VersionEditor(
             }
         }
 
-        if (selecting) {
+        if (!embedded && selecting) {
             val selCount = selected.size
             val allSelected = selCount >= items.size
             val canSplit = selCount > 0 && !allSelected && !splitting
@@ -757,7 +799,7 @@ fun VersionEditor(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
-                            selecting = false
+                            internalSelecting = false
                             selected = emptySet()
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -785,18 +827,18 @@ fun VersionEditor(
             }
         }
 
-        Text(
-            "删除的版本会进回收站，可以加回来；图片文件本来也保留（多槽可能共用同一张）。至少留一个版本。",
-            style = T.micro,
-            color = Muted,
-            modifier = Modifier.padding(
-                start = 20.dp,
-                end = 20.dp,
-                top = 10.dp,
-                bottom = if (embedded) 16.dp else 24.dp,
-            ),
-        )
         if (!embedded) {
+            Text(
+                "删除的版本会进回收站，可以加回来；图片文件本来也保留（多槽可能共用同一张）。至少留一个版本。",
+                style = T.micro,
+                color = Muted,
+                modifier = Modifier.padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 10.dp,
+                    bottom = 24.dp,
+                ),
+            )
             Spacer(Modifier.navigationBarsPadding())
         }
     }
@@ -845,8 +887,9 @@ fun VersionEditor(
                                 } else if (verIds.size != pickedItems.size) {
                                     Toast.makeText(ctx, "版本标识缺失，退出「版本管理」再进一次后重试", Toast.LENGTH_LONG).show()
                                 } else {
-                                    selecting = false
+                                    internalSelecting = false
                                     selected = emptySet()
+                                    onExitSelecting()
                                     onMoveVersionsToArt?.invoke(art.id, verIds)
                                 }
                             }
@@ -970,8 +1013,9 @@ fun VersionEditor(
                         return@TextButton
                     }
                     items = next
-                    selecting = false
+                    internalSelecting = false
                     selected = emptySet()
+                    onExitSelecting()
                     askBatchDelete = null
                     // journal = false：删除走回收站，不进操作历史（与删整槽同一条口径）
                     commit(next, "删除 ${bd.size} 个版本", journal = false)

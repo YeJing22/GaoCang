@@ -96,9 +96,15 @@ internal fun ArtPage(
     /** 把「正在看第几版」报给 DetailScreen：顶栏的全屏钮要用它 */
     onVersionChanged: (Int) -> Unit = {},
     exportTick: Int = 0,
-    /** 版本模式：信息区换成版本列表（图与版本 chip 保留）。状态在 DetailScreen，翻页不退出 */
+    /** 版本模式：信息区换成版本列表。状态在 DetailScreen，翻页不退出 */
     versionMode: Boolean = false,
-    /** 版本模式下底部操作条的「导出版本 / 删除版本」：DetailScreen 发令，当前页的 VersionEditor 执行 */
+    onToggleVersionMode: () -> Unit = {},
+    versionSelecting: Boolean = false,
+    versionSelCount: Int = 0,
+    versionAllSelected: Boolean = false,
+    onExitVersionSelecting: () -> Unit = {},
+    onVersionSelectionChanged: (Int, Boolean) -> Unit = { _, _ -> },
+    /** 版本模式下底部操作条的「拆出 / 导出 / 删除」：DetailScreen 发令，当前页的 VersionEditor 执行 */
     versionCmd: VersionCmd? = null,
     onVersionCmdHandled: () -> Unit = {},
     sourceArt: Art? = null,
@@ -161,18 +167,16 @@ internal fun ArtPage(
             onOpenViewer = { onOpenViewer(vPager.currentPage) },
         )
 
-        // 版本条（R4）：一排带名字的 chip + 「＋」。
+        // 版本条（R4）：浏览态左侧弹性版本胶囊 + 右侧唯一「版本」入口；进入版本模式后原地变为简洁栏头 + 「完成」
         VersionStrip(
             versions = versions,
             current = vPager.currentPage,
-            // 点 chip 切版本 = **原地替换，不要动画**（2026-11-21 用户拍板）。
-            // 理由：点版本名的人是在「对比两版的差异」（带背景 vs 透明底），
-            // 一滑过去，眼睛会跟着位移走，反而看不出线条/配色的差别；
-            // 硬切让同一块像素位置上的图直接换掉，差异一眼可见。
-            // 手动拖动松手才要滑（那是"我划到了下一页"的确认），见 ImageBlock 的 AlwaysAnimate。
-            // scrollToPage 是瞬时定位，本来就与动画时长无关，不需要 AlwaysAnimate。
+            versionMode = versionMode,
+            selecting = versionSelecting,
+            selectedCount = versionSelCount,
+            allSelected = versionAllSelected,
             onSelect = { i -> scope.launch { vPager.scrollToPage(i) } },
-            onAdd = { onAddVersion(art.id) },
+            onToggleVersionMode = onToggleVersionMode,
         )
 
         if (versionMode) {
@@ -197,6 +201,9 @@ internal fun ArtPage(
                 // 制品导出时要在文件名里带**原稿**的角色，所以把原稿一起传下去
                 allArts = listOfNotNull(sourceArt, art),
                 onMoveVersionsToArt = onMoveVersionsToArt,
+                externalSelecting = versionSelecting,
+                onExitSelecting = onExitVersionSelecting,
+                onSelectionChanged = onVersionSelectionChanged,
             )
         } else {
             val curIdx = vPager.currentPage.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
@@ -677,11 +684,14 @@ private fun AmbientGlow() {
 private fun VersionStrip(
     versions: List<Ver>,
     current: Int,
+    versionMode: Boolean,
+    selecting: Boolean,
+    selectedCount: Int,
+    allSelected: Boolean,
     onSelect: (Int) -> Unit,
-    onAdd: () -> Unit,
+    onToggleVersionMode: () -> Unit,
 ) {
     val density = LocalDensity.current
-    // 按版本 id 列表重置测量缓存，避免翻到另一张同版本数但字长不同的稿件时沿用旧宽度
     val verKeys = remember(versions) { versions.map { it.id } }
     val pillBounds = remember(verKeys) {
         androidx.compose.runtime.mutableStateMapOf<Int, Triple<Float, Float, Float>>()
@@ -690,6 +700,7 @@ private fun VersionStrip(
     val animX by rememberAppFloatAsState(activeBounds?.first ?: 0f, GlideSpring)
     val animW by rememberAppFloatAsState(activeBounds?.second ?: 0f, GlideSpring)
     val animH = activeBounds?.third ?: 0f
+    val toggleInter = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
 
     Row(
         Modifier
@@ -697,87 +708,134 @@ private fun VersionStrip(
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardBg)
-                .padding(4.dp)
-                .nestedScroll(
-                    remember {
-                        object : NestedScrollConnection {
-                            override fun onPostScroll(
-                                consumed: Offset,
-                                available: Offset,
-                                source: NestedScrollSource,
-                            ): Offset =
-                                if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
-                        }
-                    },
-                )
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            // 精确按目标胶囊真实宽高绘制弹簧滑块（严禁加 matchParentSize，否则会被撑满整条容器）
-            if (activeBounds != null && animW > 0f && animH > 0f) {
-                Box(
-                    Modifier
-                        .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
-                        .size(
-                            width = with(density) { animW.toDp() },
-                            height = with(density) { animH.toDp() },
-                        )
-                        .clip(RoundedCornerShape(50))
-                        .background(AccentC)
-                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                versions.forEachIndexed { i, v ->
-                    val on = i == current
-                    val txtColor by rememberAppColorAsState(if (on) Accent else OnMid, 180)
-                    Row(
-                        Modifier
-                            .onGloballyPositioned { coords ->
-                                val x = coords.positionInParent().x
-                                val w = coords.size.width.toFloat()
-                                val h = coords.size.height.toFloat()
-                                val curTriple = Triple(x, w, h)
-                                if (pillBounds[i] != curTriple) pillBounds[i] = curTriple
+        if (!versionMode) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .padding(4.dp)
+                    .nestedScroll(
+                        remember {
+                            object : NestedScrollConnection {
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource,
+                                ): Offset =
+                                    if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
                             }
+                        },
+                    )
+                    .horizontalScroll(rememberScrollState()),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (activeBounds != null && animW > 0f && animH > 0f) {
+                    Box(
+                        Modifier
+                            .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
+                            .size(
+                                width = with(density) { animW.toDp() },
+                                height = with(density) { animH.toDp() },
+                            )
                             .clip(RoundedCornerShape(50))
-                            .clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null,
-                            ) { onSelect(i) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (v.isPrimary) {
-                            Text("★", style = T.label, color = if (on) Accent else Muted)
+                            .background(AccentC)
+                            .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    versions.forEachIndexed { i, v ->
+                        val on = i == current
+                        val txtColor by rememberAppColorAsState(if (on) Accent else OnMid, 180)
+                        Row(
+                            Modifier
+                                .onGloballyPositioned { coords ->
+                                    val x = coords.positionInParent().x
+                                    val w = coords.size.width.toFloat()
+                                    val h = coords.size.height.toFloat()
+                                    val curTriple = Triple(x, w, h)
+                                    if (pillBounds[i] != curTriple) pillBounds[i] = curTriple
+                                }
+                                .clip(RoundedCornerShape(50))
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null,
+                                ) { onSelect(i) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (v.isPrimary) {
+                                Text("★", style = T.label, color = if (on) Accent else Muted)
+                            }
+                            Text(
+                                v.label.ifBlank { "版本 ${i + 1}" },
+                                style = T.label,
+                                color = txtColor,
+                                maxLines = 1,
+                            )
                         }
+                    }
+                }
+            }
+        } else {
+            // 版本模式下原地替换为同高栏头，避免上方胶囊名与下方列表名上下重复两遍，图片区高度零跳动
+            Row(
+                Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    selecting && allSelected -> Text(
+                        "原稿至少保留 1 版",
+                        style = T.label,
+                        color = Warn,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    )
+                    selecting -> Text(
+                        if (selectedCount > 0) "已选 $selectedCount / ${versions.size} 版" else "点选要操作的版本",
+                        style = T.label,
+                        color = if (selectedCount > 0) Accent else OnMid,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    )
+                    else -> {
                         Text(
-                            v.label.ifBlank { "版本 ${i + 1}" },
+                            "版本管理",
                             style = T.label,
-                            color = txtColor,
-                            maxLines = 1,
+                            color = Paper,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         )
+                        Spacer(Modifier.width(Space.s))
+                        Text("${versions.size} 版", style = T.num, color = Muted)
                     }
                 }
             }
         }
         Spacer(Modifier.width(Space.s))
-        // ＋：加版本。放在固定位置而不是 chip 末尾的 `+`——
-        // 版本多了 chip 要横向滚，藏在末尾就得先滚到最右才找得到。
+        // 唯一模式入口：浏览态为「版本」，进入版本模式后原地变为高亮「完成」
         Box(
             Modifier
-                .size(36.dp)
+                .height(44.dp)
+                .pressBounce(toggleInter, pressedScale = 0.92f)
                 .clip(RoundedCornerShape(12.dp))
-                .background(CardBg)
-                .clickable(onClick = onAdd),
+                .background(if (versionMode) AccentC else CardBg)
+                .border(1.dp, if (versionMode) AccentC2 else Outline, RoundedCornerShape(12.dp))
+                .clickable(interactionSource = toggleInter, indication = null, onClick = onToggleVersionMode)
+                .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("＋", style = T.titleSm, color = Accent)
+            Text(
+                if (versionMode) "完成" else "版本",
+                style = T.label,
+                color = if (versionMode) Accent else OnMid,
+                fontWeight = if (versionMode) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
+            )
         }
     }
 }
