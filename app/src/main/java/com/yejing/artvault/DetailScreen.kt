@@ -319,8 +319,6 @@ fun DetailScreen(
                     versionCmd = null
                 },
                 versionSelecting = versionSelecting && page == pager.currentPage,
-                versionSelCount = if (page == pager.currentPage) versionSelCount else 0,
-                versionAllSelected = page == pager.currentPage && versionAllSelected,
                 onExitVersionSelecting = {
                     if (page == pager.currentPage) {
                         versionSelecting = false

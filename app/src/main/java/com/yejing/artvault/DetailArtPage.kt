@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -100,8 +101,6 @@ internal fun ArtPage(
     versionMode: Boolean = false,
     onToggleVersionMode: () -> Unit = {},
     versionSelecting: Boolean = false,
-    versionSelCount: Int = 0,
-    versionAllSelected: Boolean = false,
     onExitVersionSelecting: () -> Unit = {},
     onVersionSelectionChanged: (Int, Boolean) -> Unit = { _, _ -> },
     /** 版本模式下底部操作条的「拆出 / 导出 / 删除」：DetailScreen 发令，当前页的 VersionEditor 执行 */
@@ -149,6 +148,10 @@ internal fun ArtPage(
     DisposableEffect(art.id) {
         onDispose { onSaveScroll(scroll.value) }
     }
+    // 记住浏览态信息区实测高度：进入版本模式时给版本区设同等最小高度，
+    // 防止信息区高于版本列表时 ScrollState 被突然 clamp 导致整页往上跳动
+    var infoHeightPx by remember(art.id) { mutableIntStateOf(0) }
+    val density = LocalDensity.current
 
     // 页面整体是一条可滚动的长页：大图 → 版本条 → 信息区（或版本模式下的版本列表）。
     // 版本模式不另起布局：整页照样滚，VersionEditor 的 LazyColumn 自带固定高度（不是无限高），
@@ -167,83 +170,89 @@ internal fun ArtPage(
             onOpenViewer = { onOpenViewer(vPager.currentPage) },
         )
 
-        // 版本条（R4）：浏览态左侧弹性版本胶囊 + 右侧唯一「版本」入口；进入版本模式后原地变为简洁栏头 + 「完成」
+        // 版本条（R4）：左侧常驻弹性版本胶囊（版本模式下与下方列表实时同步选中态），右侧「管理 ↔ 完成」
         VersionStrip(
             versions = versions,
             current = vPager.currentPage,
             versionMode = versionMode,
-            selecting = versionSelecting,
-            selectedCount = versionSelCount,
-            allSelected = versionAllSelected,
             onSelect = { i -> scope.launch { vPager.scrollToPage(i) } },
             onToggleVersionMode = onToggleVersionMode,
         )
 
-        if (versionMode) {
-            // 当前版本按 **id** 交给列表：pager 用的是 art.versions 的原始顺序，
-            // VersionEditor 内部是「主图置顶」后的顺序，两边的下标不一定对得上。
-            // 传下标的话，一旦错位就是「高亮/删除/导出的是另一版」，而且不报错。
-            val curVerId = versions.getOrNull(vPager.currentPage)?.id
-            VersionEditor(
-                art = art,
-                lib = lib,
-                root = root,
-                tax = tax,
-                folders = folders,
-                onChanged = onChanged,
-                currentId = curVerId,
-                onSelect = { id ->
-                    val i = versions.indexOfFirst { it.id == id }
-                    if (i >= 0) scope.launch { vPager.scrollToPage(i) }
-                },
-                command = versionCmd,
-                onCommandHandled = onVersionCmdHandled,
-                // 制品导出时要在文件名里带**原稿**的角色，所以把原稿一起传下去
-                allArts = listOfNotNull(sourceArt, art),
-                onMoveVersionsToArt = onMoveVersionsToArt,
-                externalSelecting = versionSelecting,
-                onExitSelecting = onExitVersionSelecting,
-                onSelectionChanged = onVersionSelectionChanged,
-            )
-        } else {
-            val curIdx = vPager.currentPage.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
-            val curVerId = versions.getOrNull(curIdx)?.id?.ifBlank { curIdx.toString() } ?: curIdx.toString()
-            InfoTab(
-                art = art,
-                tax = tax,
-                names = names,
-                lib = lib,
-                folders = folders,
-                root = root,
-                verId = curVerId,
-                refreshTick = exportTick + localExportTick,
-                sourceArt = sourceArt,
-                derived = derived,
-                outgoingLinks = outgoingLinks,
-                backlinks = backlinks,
-                allArts = allArts,
-                onOpenArt = onOpenArt,
-                onAddDerived = onAddDerived,
-                onUnlink = onUnlink,
-                onPickSource = onPickSource,
-                onOpenLinksView = onOpenLinksView,
-                onRemoveLink = onRemoveLink,
-                onEditLinkLabel = onEditLinkLabel,
-                onOpenRole = onOpenRole,
-                onOpenArtist = onOpenArtist,
-                onFilterTag = onFilterTag,
-                onFilterWorld = onFilterWorld,
-                roleCounts = roleCounts,
-            )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (versionMode && infoHeightPx > 0) {
+                        Modifier.heightIn(min = with(density) { infoHeightPx.toDp() })
+                    } else {
+                        Modifier.onSizeChanged { if (it.height > 0) infoHeightPx = it.height }
+                    }
+                ),
+        ) {
+            if (versionMode) {
+                // 当前版本按 **id** 交给列表：pager 用的是 art.versions 的原始顺序，
+                // VersionEditor 内部是「主图置顶」后的顺序，两边的下标不一定对得上。
+                // 传下标的话，一旦错位就是「高亮/删除/导出的是另一版」，而且不报错。
+                val curVerId = versions.getOrNull(vPager.currentPage)?.id
+                VersionEditor(
+                    art = art,
+                    lib = lib,
+                    root = root,
+                    tax = tax,
+                    folders = folders,
+                    onChanged = onChanged,
+                    currentId = curVerId,
+                    onSelect = { id ->
+                        val i = versions.indexOfFirst { it.id == id }
+                        if (i >= 0) scope.launch { vPager.scrollToPage(i) }
+                    },
+                    command = versionCmd,
+                    onCommandHandled = onVersionCmdHandled,
+                    // 制品导出时要在文件名里带**原稿**的角色，所以把原稿一起传下去
+                    allArts = listOfNotNull(sourceArt, art),
+                    onMoveVersionsToArt = onMoveVersionsToArt,
+                    externalSelecting = versionSelecting,
+                    onExitSelecting = onExitVersionSelecting,
+                    onSelectionChanged = onVersionSelectionChanged,
+                )
+            } else {
+                val curIdx = vPager.currentPage.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
+                val curVerId = versions.getOrNull(curIdx)?.id?.ifBlank { curIdx.toString() } ?: curIdx.toString()
+                InfoTab(
+                    art = art,
+                    tax = tax,
+                    names = names,
+                    lib = lib,
+                    folders = folders,
+                    root = root,
+                    verId = curVerId,
+                    refreshTick = exportTick + localExportTick,
+                    sourceArt = sourceArt,
+                    derived = derived,
+                    outgoingLinks = outgoingLinks,
+                    backlinks = backlinks,
+                    allArts = allArts,
+                    onOpenArt = onOpenArt,
+                    onAddDerived = onAddDerived,
+                    onUnlink = onUnlink,
+                    onPickSource = onPickSource,
+                    onOpenLinksView = onOpenLinksView,
+                    onRemoveLink = onRemoveLink,
+                    onEditLinkLabel = onEditLinkLabel,
+                    onOpenRole = onOpenRole,
+                    onOpenArtist = onOpenArtist,
+                    onFilterTag = onFilterTag,
+                    onFilterWorld = onFilterWorld,
+                    roleCounts = roleCounts,
+                )
+            }
         }
 
-        // 留白 = 操作条高度 + 真正的呼吸空间。
-        // 之前只留 28dp，扣掉被操作条占住的 68dp 之后只剩 28dp 空白，
-        // 滚到底时最后一行几乎贴着按钮（2026-11-21 用户反馈截图）。
-        // 版本模式多给 24dp：列表底部的说明小字与多选条不会被操作条压住。
+        // 留白 = 操作条高度 + 呼吸空间（两态保持恒定高度，切换模式零跳动）
         Spacer(
             Modifier
-                .height(DetailBottomBarH + DetailContentBottomGap + if (versionMode) 24.dp else 0.dp)
+                .height(DetailBottomBarH + DetailContentBottomGap)
                 .navigationBarsPadding(),
         )
     }
@@ -685,9 +694,6 @@ private fun VersionStrip(
     versions: List<Ver>,
     current: Int,
     versionMode: Boolean,
-    selecting: Boolean,
-    selectedCount: Int,
-    allSelected: Boolean,
     onSelect: (Int) -> Unit,
     onToggleVersionMode: () -> Unit,
 ) {
@@ -708,117 +714,78 @@ private fun VersionStrip(
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!versionMode) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .padding(4.dp)
-                    .nestedScroll(
-                        remember {
-                            object : NestedScrollConnection {
-                                override fun onPostScroll(
-                                    consumed: Offset,
-                                    available: Offset,
-                                    source: NestedScrollSource,
-                                ): Offset =
-                                    if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
-                            }
-                        },
-                    )
-                    .horizontalScroll(rememberScrollState()),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (activeBounds != null && animW > 0f && animH > 0f) {
-                    Box(
-                        Modifier
-                            .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
-                            .size(
-                                width = with(density) { animW.toDp() },
-                                height = with(density) { animH.toDp() },
-                            )
-                            .clip(RoundedCornerShape(50))
-                            .background(AccentC)
-                            .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    versions.forEachIndexed { i, v ->
-                        val on = i == current
-                        val txtColor by rememberAppColorAsState(if (on) Accent else OnMid, 180)
-                        Row(
-                            Modifier
-                                .onGloballyPositioned { coords ->
-                                    val x = coords.positionInParent().x
-                                    val w = coords.size.width.toFloat()
-                                    val h = coords.size.height.toFloat()
-                                    val curTriple = Triple(x, w, h)
-                                    if (pillBounds[i] != curTriple) pillBounds[i] = curTriple
-                                }
-                                .clip(RoundedCornerShape(50))
-                                .clickable(
-                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                    indication = null,
-                                ) { onSelect(i) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (v.isPrimary) {
-                                Text("★", style = T.label, color = if (on) Accent else Muted)
-                            }
-                            Text(
-                                v.label.ifBlank { "版本 ${i + 1}" },
-                                style = T.label,
-                                color = txtColor,
-                                maxLines = 1,
-                            )
+        Box(
+            Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(CardBg)
+                .padding(4.dp)
+                .nestedScroll(
+                    remember {
+                        object : NestedScrollConnection {
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource,
+                            ): Offset =
+                                if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
                         }
-                    }
-                }
-            }
-        } else {
-            // 版本模式下原地替换为同高栏头，避免上方胶囊名与下方列表名上下重复两遍，图片区高度零跳动
-            Row(
-                Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when {
-                    selecting && allSelected -> Text(
-                        "原稿至少保留 1 版",
-                        style = T.label,
-                        color = Warn,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                    )
-                    selecting -> Text(
-                        if (selectedCount > 0) "已选 $selectedCount / ${versions.size} 版" else "点选要操作的版本",
-                        style = T.label,
-                        color = if (selectedCount > 0) Accent else OnMid,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                    )
-                    else -> {
-                        Text(
-                            "版本管理",
-                            style = T.label,
-                            color = Paper,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    },
+                )
+                .horizontalScroll(rememberScrollState()),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (activeBounds != null && animW > 0f && animH > 0f) {
+                Box(
+                    Modifier
+                        .offset { androidx.compose.ui.unit.IntOffset(animX.roundToInt(), 0) }
+                        .size(
+                            width = with(density) { animW.toDp() },
+                            height = with(density) { animH.toDp() },
                         )
-                        Spacer(Modifier.width(Space.s))
-                        Text("${versions.size} 版", style = T.num, color = Muted)
+                        .clip(RoundedCornerShape(50))
+                        .background(AccentC)
+                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(50)),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                versions.forEachIndexed { i, v ->
+                    val on = i == current
+                    val txtColor by rememberAppColorAsState(if (on) Accent else OnMid, 180)
+                    Row(
+                        Modifier
+                            .onGloballyPositioned { coords ->
+                                val x = coords.positionInParent().x
+                                val w = coords.size.width.toFloat()
+                                val h = coords.size.height.toFloat()
+                                val curTriple = Triple(x, w, h)
+                                if (pillBounds[i] != curTriple) pillBounds[i] = curTriple
+                            }
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                            ) { onSelect(i) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (v.isPrimary) {
+                            Text("★", style = T.label, color = if (on) Accent else Muted)
+                        }
+                        Text(
+                            v.label.ifBlank { "版本 ${i + 1}" },
+                            style = T.label,
+                            color = txtColor,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         }
         Spacer(Modifier.width(Space.s))
-        // 唯一模式入口：浏览态为「版本」，进入版本模式后原地变为高亮「完成」
+        // 唯一模式入口：浏览态为「管理」，进入版本模式后原地变为高亮「完成」
         Box(
             Modifier
                 .height(44.dp)
@@ -831,7 +798,7 @@ private fun VersionStrip(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                if (versionMode) "完成" else "版本",
+                if (versionMode) "完成" else "管理",
                 style = T.label,
                 color = if (versionMode) Accent else OnMid,
                 fontWeight = if (versionMode) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
