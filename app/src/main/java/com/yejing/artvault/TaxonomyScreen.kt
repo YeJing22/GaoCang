@@ -142,6 +142,13 @@ fun TaxonomyScreen(
     var mergingTag by remember { mutableStateOf<TagEntity?>(null) }
     /** 正在删除的标签（null = 没有弹窗） */
     var deletingTag by remember { mutableStateOf<TagEntity?>(null) }
+    /** 正在移动分组的标签 */
+    var movingTag by remember { mutableStateOf<TagEntity?>(null) }
+    /** 标签分组管理弹窗状态 */
+    var addingTagGroup by remember { mutableStateOf(false) }
+    var renamingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
+    var deletingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
+    var orderingTagGroups by remember { mutableStateOf(false) }
     /*
      * 这里原来有一整套「角色多选 + 长按拖动排序」：selection / orderIds / reorderState /
      * exitWithSave / exitWithoutSave / 多选动作条（移动到 · 删除）。
@@ -199,9 +206,24 @@ fun TaxonomyScreen(
     val tagRows = remember(tags.all, tagWorks) {
         tags.all.sortedByDescending { tagWorks[it.id] ?: 0 }
     }
-    // 分类 → 标签页按首字母 / 拼音分组展示（与标签选择弹窗同一口径）
+    // 分类 → 标签页：存在自定义分组时按分组展示（未分组落底），否则按首字母 / 拼音分组展示
     val tagGroups = remember(tags.all) {
         groupByInitial(tags.all) { it.name }
+    }
+    val customTagSections = remember(tags.all, tags.groups, tagWorks) {
+        if (tags.groups.isEmpty()) {
+            null
+        } else {
+            val byGid = tags.all.groupBy { it.groupId }
+            val sections = ArrayList<Pair<TagGroup?, List<TagEntity>>>(tags.groups.size + 1)
+            tags.groups.forEach { g ->
+                val list = byGid[g.id].orEmpty().sortedByDescending { tagWorks[it.id] ?: 0 }
+                sections.add(g to list)
+            }
+            val ungrouped = byGid[null].orEmpty().sortedByDescending { tagWorks[it.id] ?: 0 }
+            if (ungrouped.isNotEmpty()) sections.add(null to ungrouped)
+            sections
+        }
     }
 
     // 角色格的占位图（V2）：放进 IO 协程异步解析，避免切到「分类」tab 时主线程同步 stat() 造成停顿
@@ -356,9 +378,37 @@ fun TaxonomyScreen(
                             Row(
                                 Modifier.fillMaxWidth().padding(bottom = Space.m),
                                 horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 listOf("画师", "标签").forEachIndexed { i, label ->
                                     ChipPill(label, selected = entityTab == i) { entityTab = i }
+                                }
+                                if (entityTab == 1 && tags.writable) {
+                                    Spacer(Modifier.weight(1f))
+                                    if (tags.groups.size > 1) {
+                                        Text(
+                                            "排序",
+                                            style = T.micro,
+                                            color = OnMid,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(CardBg)
+                                                .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                                .clickable { orderingTagGroups = true }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    Text(
+                                        "＋分组",
+                                        style = T.micro,
+                                        color = Accent,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(AccentC)
+                                            .clickable { addingTagGroup = true }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
                                 }
                             }
                         }
@@ -409,45 +459,132 @@ fun TaxonomyScreen(
                                 }
                             }
                         } else {
-                            if (tagGroups.isEmpty()) {
+                            if (tagGroups.isEmpty() && tags.groups.isEmpty()) {
                                 item {
                                     EmptyHint("还没有标签。\n标签在稿件的「标签」里输入就建好了。")
                                 }
                             }
-                            tagGroups.forEach { (letter, group) ->
-                                stickyHeader(key = "tag_hdr_$letter") {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .background(Ink)
-                                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            letter,
-                                            style = T.label,
-                                            color = Accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Spacer(Modifier.width(Space.xs))
-                                        Text(
-                                            "${group.size}",
-                                            style = T.num,
-                                            color = Muted,
+                            if (customTagSections != null) {
+                                customTagSections.forEach { (grp, group) ->
+                                    val hdrKey = grp?.let { "tag_grp_${it.id}" } ?: "tag_grp_ungrouped"
+                                    stickyHeader(key = hdrKey) {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .background(Ink)
+                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                grp?.name ?: "未分组",
+                                                style = T.label,
+                                                color = if (grp != null) Accent else Muted,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Spacer(Modifier.width(Space.xs))
+                                            Text(
+                                                "${group.size}",
+                                                style = T.num,
+                                                color = Muted,
+                                            )
+                                            Spacer(Modifier.weight(1f))
+                                            if (grp != null && tags.writable) {
+                                                var gMenu by remember(grp.id) { mutableStateOf(false) }
+                                                Box {
+                                                    Box(
+                                                        Modifier
+                                                            .size(28.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { gMenu = true },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        GIcon(GI.More, Muted, size = 15.dp)
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = gMenu,
+                                                        onDismissRequest = { gMenu = false },
+                                                        containerColor = CHigh,
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("重命名分组", style = T.bodySm, color = Paper) },
+                                                            onClick = {
+                                                                gMenu = false
+                                                                renamingTagGroup = grp
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("删除分组", style = T.bodySm, color = Warn) },
+                                                            onClick = {
+                                                                gMenu = false
+                                                                deletingTagGroup = grp
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (group.isEmpty() && grp != null) {
+                                        item(key = "tag_grp_empty_${grp.id}") {
+                                            Text(
+                                                "暂无标签，可在标签右侧「⋯」里移入此分组",
+                                                style = T.micro,
+                                                color = Muted,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                    items(group, key = { it.id }) { e ->
+                                        TagRow(
+                                            name = e.name,
+                                            works = tagWorks[e.id] ?: 0,
+                                            writable = tags.writable,
+                                            canMerge = tagRows.size > 1,
+                                            onClick = { onFilterTag(e.name) },
+                                            onRename = { renamingTag = e },
+                                            onMoveGroup = if (tags.groups.isNotEmpty()) ({ movingTag = e }) else null,
+                                            onMerge = { mergingTag = e },
+                                            onDelete = { deletingTag = e },
                                         )
                                     }
                                 }
-                                items(group, key = { it.id }) { e ->
-                                    TagRow(
-                                        name = e.name,
-                                        works = tagWorks[e.id] ?: 0,
-                                        writable = tags.writable,
-                                        canMerge = tagRows.size > 1,
-                                        onClick = { onFilterTag(e.name) },
-                                        onRename = { renamingTag = e },
-                                        onMerge = { mergingTag = e },
-                                        onDelete = { deletingTag = e },
-                                    )
+                            } else {
+                                tagGroups.forEach { (letter, group) ->
+                                    stickyHeader(key = "tag_hdr_$letter") {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .background(Ink)
+                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                letter,
+                                                style = T.label,
+                                                color = Accent,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Spacer(Modifier.width(Space.xs))
+                                            Text(
+                                                "${group.size}",
+                                                style = T.num,
+                                                color = Muted,
+                                            )
+                                        }
+                                    }
+                                    items(group, key = { it.id }) { e ->
+                                        TagRow(
+                                            name = e.name,
+                                            works = tagWorks[e.id] ?: 0,
+                                            writable = tags.writable,
+                                            canMerge = tagRows.size > 1,
+                                            onClick = { onFilterTag(e.name) },
+                                            onRename = { renamingTag = e },
+                                            onMoveGroup = null,
+                                            onMerge = { mergingTag = e },
+                                            onDelete = { deletingTag = e },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -725,6 +862,136 @@ fun TaxonomyScreen(
         )
     }
 
+    if (addingTagGroup) {
+        TextPromptDialog(
+            title = "新建标签分组",
+            hint = "如 风格 / 构图 / 用途",
+            initial = "",
+            onDismiss = { addingTagGroup = false },
+            onConfirm = { nm ->
+                addingTagGroup = false
+                if (nm.isBlank()) return@TextPromptDialog
+                val g = tags.addGroup(nm)
+                if (g != null) {
+                    toast(ctx, "已创建分组「${g.name}」")
+                    onChanged()
+                } else {
+                    toast(ctx, "创建失败：分组名已存在或目录不可写")
+                }
+            },
+        )
+    }
+
+    renamingTagGroup?.let { g ->
+        TextPromptDialog(
+            title = "重命名分组",
+            hint = "分组名",
+            initial = g.name,
+            onDismiss = { renamingTagGroup = null },
+            onConfirm = { nm ->
+                renamingTagGroup = null
+                if (nm.isBlank() || nm.trim() == g.name) return@TextPromptDialog
+                if (tags.renameGroup(g.id, nm)) {
+                    onChanged()
+                } else {
+                    toast(ctx, "改名失败：这个分组名已经存在")
+                }
+            },
+        )
+    }
+
+    deletingTagGroup?.let { g ->
+        val cnt = tags.all.count { it.groupId == g.id }
+        EntityDeleteDialog(
+            title = "删除分组「${g.name}」？",
+            detail = if (cnt > 0) "组内 $cnt 个标签会回到「未分组」，不会删除标签本身" else "分组将被删除",
+            onDismiss = { deletingTagGroup = null },
+            onConfirm = {
+                deletingTagGroup = null
+                if (tags.deleteGroup(g.id)) {
+                    toast(ctx, "已删除分组「${g.name}」")
+                    onChanged()
+                } else {
+                    toast(ctx, "删除失败，检查库目录是否可写")
+                }
+            },
+        )
+    }
+
+    movingTag?.let { t ->
+        AlertDialog(
+            onDismissRequest = { movingTag = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("移动「#${t.name}」到分组", style = T.titleSm, color = Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @Composable
+                    fun GroupPickRow(label: String, selected: Boolean, onPick: () -> Unit) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) AccentC else CHigh)
+                                .border(1.dp, if (selected) AccentC2 else Outline, RoundedCornerShape(12.dp))
+                                .clickable(onClick = onPick)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                label,
+                                style = T.bodySm,
+                                color = if (selected) Accent else Paper,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
+                        }
+                    }
+                    GroupPickRow("未分组", selected = t.groupId == null) {
+                        movingTag = null
+                        if (tags.setTagGroup(t.id, null)) onChanged()
+                    }
+                    tags.groups.forEach { g ->
+                        GroupPickRow(g.name, selected = t.groupId == g.id) {
+                            movingTag = null
+                            if (tags.setTagGroup(t.id, g.id)) onChanged()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { movingTag = null }) {
+                    Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
+    }
+
+    AppModalSheetHost(
+        visible = orderingTagGroups,
+        onDismiss = { orderingTagGroups = false },
+    ) {
+        val items = remember(tags.groups, tags.all) {
+            tags.groups.map { g ->
+                val cnt = tags.all.count { it.groupId == g.id }
+                OrderSheetItem(g.id, g.name, "$cnt 个标签")
+            }
+        }
+        EntityOrderSheet(
+            title = "排序 · 标签分组",
+            subtitle = "按住任意一行拖动。这个顺序会影响分类、筛选与标签选择器里的分组先后。",
+            items = items,
+            showAvatar = false,
+            onDismiss = { orderingTagGroups = false },
+            onSave = { ordered ->
+                orderingTagGroups = false
+                tags.reorderGroups(ordered)
+                onChanged()
+            },
+        )
+    }
+
     AppModalSheetHost(
         visible = orderingWorlds,
         onDismiss = { orderingWorlds = false },
@@ -969,6 +1236,7 @@ private fun TagRow(
     canMerge: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
+    onMoveGroup: (() -> Unit)? = null,
     onMerge: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -996,6 +1264,7 @@ private fun TagRow(
             RowMoreMenu(
                 canMerge = canMerge,
                 onRename = onRename,
+                onMoveGroup = onMoveGroup,
                 onMerge = onMerge,
                 onDelete = onDelete,
             )
@@ -1007,6 +1276,7 @@ private fun TagRow(
 private fun RowMoreMenu(
     canMerge: Boolean,
     onRename: () -> Unit,
+    onMoveGroup: (() -> Unit)? = null,
     onMerge: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1033,6 +1303,15 @@ private fun RowMoreMenu(
                     onRename()
                 },
             )
+            if (onMoveGroup != null) {
+                DropdownMenuItem(
+                    text = { Text("移至分组", style = T.bodySm, color = Paper) },
+                    onClick = {
+                        open = false
+                        onMoveGroup()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = {
                     Text(

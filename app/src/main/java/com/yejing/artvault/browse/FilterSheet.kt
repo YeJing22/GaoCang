@@ -1,8 +1,10 @@
 package com.yejing.artvault.browse
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +74,8 @@ import com.yejing.artvault.UNSORTED_FOLDER
 import com.yejing.artvault.VaultNames
 import com.yejing.artvault.T
 import com.yejing.artvault.Taxonomy
+import com.yejing.artvault.Warn
+import com.yejing.artvault.WarnC
 import com.yejing.artvault.tagPool
 import com.yejing.artvault.toast
 import com.yejing.artvault.ui.component.ChipPill
@@ -83,7 +87,7 @@ import com.yejing.artvault.ui.component.SheetGrip
  * 筛选面板改成底部抽屉：改条件时背景仍能看见网格，
  * 底部按钮实时显示「查看 N 件」，不用来回跳页。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SheetDragHandleScope.FilterSheet(
     arts: List<Art>,
@@ -127,10 +131,13 @@ fun SheetDragHandleScope.FilterSheet(
     var worldId by remember { mutableStateOf(init.worldId) }
     var folderId by remember { mutableStateOf(init.folderId) }
     var roleIds by remember { mutableStateOf(init.roleIds) }
+    var excludedRoleIds by remember { mutableStateOf(init.excludedRoleIds) }
     var roleMode by remember { mutableStateOf(init.roleMode) }
     // 叫 selTags：tags 是 TagBook 参数名，别遮住它
     var selTags by remember { mutableStateOf(init.tags) }
     var excludedTags by remember { mutableStateOf(init.excludedTags) }
+    var collapsedTagGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var groupActionTarget by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var query by remember { mutableStateOf(init.query) }
     var gaps by remember { mutableStateOf(init.gaps) }
     var priceMin by remember { mutableStateOf(init.priceMin?.toString() ?: "") }
@@ -150,6 +157,28 @@ fun SheetDragHandleScope.FilterSheet(
         }
     }
     val tags0 = remember(kindScoped, tags) { tagPool(kindScoped, tags) }
+    val groupedTags0 = remember(tags0, tags.groups, tags.all) {
+        if (tags.groups.isEmpty()) {
+            null
+        } else {
+            val gidByName = tags.all.associate { it.name to it.groupId }
+            val byGroup = LinkedHashMap<String, MutableList<Pair<String, Int>>>()
+            tags.groups.forEach { g -> byGroup[g.id] = ArrayList() }
+            val ungrouped = ArrayList<Pair<String, Int>>()
+            tags0.forEach { pair ->
+                val gid = gidByName[pair.first]
+                val bucket = if (gid != null) byGroup[gid] else null
+                if (bucket != null) bucket.add(pair) else ungrouped.add(pair)
+            }
+            buildList<Triple<String, String, List<Pair<String, Int>>>> {
+                tags.groups.forEach { g ->
+                    val items = byGroup[g.id].orEmpty()
+                    if (items.isNotEmpty()) add(Triple(g.id, g.name, items))
+                }
+                if (ungrouped.isNotEmpty()) add(Triple("__ungrouped__", "未分组", ungrouped))
+            }
+        }
+    }
     val roleList = remember(worldId, tax) {
         if (worldId == null) tax.roles else tax.rolesOf(worldId)
     }
@@ -158,6 +187,7 @@ fun SheetDragHandleScope.FilterSheet(
         worldId = if (lockedKind != null) null else worldId,
         folderId = if (lockFolder) init.folderId else folderId,
         roleIds = if (lockedKind != null) emptySet() else roleIds,
+        excludedRoleIds = if (lockedKind != null) emptySet() else excludedRoleIds,
         roleMode = roleMode,
         tags = selTags,
         excludedTags = excludedTags,
@@ -174,7 +204,7 @@ fun SheetDragHandleScope.FilterSheet(
 
     val scopeTotal = kindScoped.size
 
-    val count = remember(worldId, folderId, roleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
+    val count = remember(worldId, folderId, roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
         val t = System.nanoTime()
         val n = draft().apply(arts, names, tax).size
         android.util.Log.d(
@@ -323,11 +353,13 @@ fun SheetDragHandleScope.FilterSheet(
                         ChipPill("全部", selected = worldId == null, outlined = true) {
                             worldId = null
                             roleIds = emptySet()
+                            excludedRoleIds = emptySet()
                         }
                         tax.worlds.forEach { w ->
                             ChipPill(w.name, selected = worldId == w.id, outlined = true) {
                                 worldId = if (worldId == w.id) null else w.id
                                 roleIds = emptySet()
+                                excludedRoleIds = emptySet()
                             }
                         }
                     }
@@ -369,8 +401,26 @@ fun SheetDragHandleScope.FilterSheet(
                     })
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         roleList.forEach { r ->
-                            ChipPill(r.name, selected = r.id in roleIds, outlined = true) {
-                                roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
+                            val isInc = r.id in roleIds
+                            val isExc = r.id in excludedRoleIds
+                            ChipPill(
+                                text = if (isExc) "−${r.name}" else r.name,
+                                selected = isInc,
+                                excluded = isExc,
+                                outlined = true,
+                            ) {
+                                when {
+                                    isInc -> {
+                                        roleIds = roleIds - r.id
+                                        excludedRoleIds = excludedRoleIds + r.id
+                                    }
+                                    isExc -> {
+                                        excludedRoleIds = excludedRoleIds - r.id
+                                    }
+                                    else -> {
+                                        roleIds = roleIds + r.id
+                                    }
+                                }
                             }
                         }
                     }
@@ -378,32 +428,112 @@ fun SheetDragHandleScope.FilterSheet(
 
                 if (tags0.isNotEmpty()) {
                     SectionLabel("标签")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        tags0.forEach { (t, n) ->
-                            val isInc = t in selTags
-                            val isExc = t in excludedTags
-                            val label = when {
-                                isExc && n > 1 -> "−$t $n"
-                                isExc -> "−$t"
-                                n > 1 -> "$t $n"
-                                else -> t
+                    @Composable
+                    fun TagChipFlow(list: List<Pair<String, Int>>) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            list.forEach { (t, n) ->
+                                val isInc = t in selTags
+                                val isExc = t in excludedTags
+                                val label = when {
+                                    isExc && n > 1 -> "−$t $n"
+                                    isExc -> "−$t"
+                                    n > 1 -> "$t $n"
+                                    else -> t
+                                }
+                                ChipPill(
+                                    text = label,
+                                    selected = isInc,
+                                    excluded = isExc,
+                                    outlined = true,
+                                ) {
+                                    when {
+                                        isInc -> {
+                                            selTags = selTags - t
+                                            excludedTags = excludedTags + t
+                                        }
+                                        isExc -> {
+                                            excludedTags = excludedTags - t
+                                        }
+                                        else -> {
+                                            selTags = selTags + t
+                                        }
+                                    }
+                                }
                             }
-                            ChipPill(
-                                text = label,
-                                selected = isInc,
-                                excluded = isExc,
-                                outlined = true,
-                            ) {
-                                when {
-                                    isInc -> {
-                                        selTags = selTags - t
-                                        excludedTags = excludedTags + t
+                        }
+                    }
+
+                    if (groupedTags0 == null) {
+                        TagChipFlow(tags0)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            groupedTags0.forEach { (gid, gname, list) ->
+                                val collapsed = gid in collapsedTagGroups
+                                val tagNames = list.map { it.first }
+                                val incCount = tagNames.count { it in selTags }
+                                val excCount = tagNames.count { it in excludedTags }
+                                Column {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    collapsedTagGroups = if (collapsed) {
+                                                        collapsedTagGroups - gid
+                                                    } else {
+                                                        collapsedTagGroups + gid
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    groupActionTarget = gname to tagNames
+                                                },
+                                            )
+                                            .padding(horizontal = 4.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            if (collapsed) "▸" else "▾",
+                                            style = T.micro,
+                                            color = Muted,
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            gname,
+                                            style = T.label,
+                                            color = Paper70,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("${list.size}", style = T.num, color = Muted)
+                                        if (incCount > 0) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "含 $incCount",
+                                                style = T.micro,
+                                                color = Accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(AccentC)
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                        if (excCount > 0) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "排 $excCount",
+                                                style = T.micro,
+                                                color = Warn,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(WarnC)
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
                                     }
-                                    isExc -> {
-                                        excludedTags = excludedTags - t
-                                    }
-                                    else -> {
-                                        selTags = selTags + t
+                                    if (!collapsed) {
+                                        Spacer(Modifier.height(4.dp))
+                                        TagChipFlow(list)
                                     }
                                 }
                             }
@@ -446,6 +576,74 @@ fun SheetDragHandleScope.FilterSheet(
                 PrimaryButton("查看 $count 件", onClick = { onApply(draft()) }, enabled = true)
             }
         }
+
+    groupActionTarget?.let { (gname, tagNames) ->
+        val hasAnyActive = tagNames.any { it in selTags || it in excludedTags }
+        AlertDialog(
+            onDismissRequest = { groupActionTarget = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("分组「$gname」", style = T.titleSm, color = Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("共 ${tagNames.size} 个标签，选择整组操作：", style = T.micro, color = Muted)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentC)
+                            .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
+                            .clickable {
+                                selTags = selTags + tagNames
+                                excludedTags = excludedTags - tagNames.toSet()
+                                groupActionTarget = null
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text("包含该组全部标签", style = T.bodySm, color = Accent, fontWeight = FontWeight.Medium)
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WarnC)
+                            .border(1.dp, Warn.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                excludedTags = excludedTags + tagNames
+                                selTags = selTags - tagNames.toSet()
+                                groupActionTarget = null
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text("排除该组全部标签", style = T.bodySm, color = Warn, fontWeight = FontWeight.Medium)
+                    }
+                    if (hasAnyActive) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardBg)
+                                .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val set = tagNames.toSet()
+                                    selTags = selTags - set
+                                    excludedTags = excludedTags - set
+                                    groupActionTarget = null
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text("清除该组筛选", style = T.bodySm, color = Paper70)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { groupActionTarget = null }) {
+                    Text("取消", style = T.body, color = Muted)
+                }
+            },
+        )
+    }
 
     if (showSaveDialog) {
         AlertDialog(

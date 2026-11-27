@@ -556,4 +556,75 @@ class CoreDataTest {
         )
         assertEquals(setOf("草稿"), cleaned.excludedTags)
     }
+
+    @Test
+    fun `filter excludedRoleIds excludes single or multiple roles and round-trips in presets`() {
+        val vault = tmp.newFolder("role_filter_vault")
+        val tax = Taxonomy(File(vault, "meta/taxonomy.json"))
+        val w = tax.addWorld("世界")
+        val rA = tax.addRole("角色A", w.id)
+        val rB = tax.addRole("角色B", w.id)
+        val rC = tax.addRole("角色C", w.id)
+        val names = VaultNames(ArtistBook.load(vault), TagBook.load(vault))
+        val tags = TagBook.load(vault)
+        val folders = FolderBook.load(vault)
+
+        val a1 = sampleArt(id = "01R1", roleIds = listOf(rA.id))
+        val a2 = sampleArt(id = "01R2", roleIds = listOf(rA.id, rB.id))
+        val a3 = sampleArt(id = "01R3", roleIds = listOf(rC.id))
+        val a4 = sampleArt(id = "01R4", roleIds = emptyList())
+        val all = listOf(a1, a2, a3, a4)
+
+        // 排除单个角色
+        val fSingle = Filter(excludedRoleIds = setOf(rB.id))
+        assertEquals(1, fSingle.condCount)
+        assertEquals(setOf("01R1", "01R3", "01R4"), fSingle.apply(all, names, tax).map { it.id }.toSet())
+
+        // 排除多个角色
+        val fMulti = Filter(excludedRoleIds = setOf(rB.id, rC.id))
+        assertEquals(setOf("01R1", "01R4"), fMulti.apply(all, names, tax).map { it.id }.toSet())
+
+        // 复合筛选：含角色A 且不含角色B
+        val fCombo = Filter(roleIds = setOf(rA.id), excludedRoleIds = setOf(rB.id))
+        assertEquals(2, fCombo.condCount)
+        assertEquals(listOf("01R1"), fCombo.apply(all, names, tax).map { it.id })
+
+        // 预设序列化、自动命名与清理已删角色
+        assertEquals("不含 角色B", FilterPresets.autoName(fSingle, tax, tags, folders))
+        val decoded = FilterPresets.decode(FilterPresets.encode(listOf(FilterPreset("测试", fCombo))))
+        assertEquals(setOf(rA.id), decoded.first().filter.roleIds)
+        assertEquals(setOf(rB.id), decoded.first().filter.excludedRoleIds)
+        val cleaned = FilterPresets.sanitize(Filter(excludedRoleIds = setOf(rB.id, "deleted_role")), tax, tags, folders)
+        assertEquals(setOf(rB.id), cleaned.excludedRoleIds)
+    }
+
+    @Test
+    fun `tagBook groups persist, reorder, assign, and clear groupId on delete`() {
+        val vault = tmp.newFolder("tag_group_vault")
+        val book = TagBook.load(vault)
+        val g1 = book.addGroup("风格")!!
+        val g2 = book.addGroup("构图")!!
+        assertEquals(null, book.addGroup("风格")) // 禁止重名
+
+        val t1 = book.ensure("厚涂")!!
+        val t2 = book.ensure("立绘")!!
+        assertTrue(book.setTagGroup(t1, g1.id))
+        assertTrue(book.setTagGroup(t2, g2.id))
+        assertTrue(book.renameGroup(g1.id, "画风"))
+        assertTrue(book.reorderGroups(listOf(g2.id, g1.id)))
+
+        // 重新从磁盘加载校验持久化
+        val reloaded = TagBook.load(vault)
+        assertEquals(listOf("构图", "画风"), reloaded.groups.map { it.name })
+        assertEquals(g1.id, reloaded.byId(t1)?.groupId)
+        assertEquals(g2.id, reloaded.byId(t2)?.groupId)
+
+        // 删除分组后，组内标签回到未分组（groupId == null），标签本身保留
+        assertTrue(reloaded.deleteGroup(g1.id))
+        val afterDel = TagBook.load(vault)
+        assertEquals(listOf("构图"), afterDel.groups.map { it.name })
+        assertEquals(null, afterDel.byId(t1)?.groupId)
+        assertEquals("厚涂", afterDel.byId(t1)?.name)
+        assertEquals(g2.id, afterDel.byId(t2)?.groupId)
+    }
 }

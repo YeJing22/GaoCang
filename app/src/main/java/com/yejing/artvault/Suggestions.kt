@@ -56,15 +56,7 @@ import java.util.Locale
  * 而这类错数据事后极难发现，所以一律优先引导从已存在的值里挑。
  * ──────────────────────────────────────────────────────────────── */
 
-/** 标签串 ⇄ 列表。全 App 只有这一份解析口径（保存时也用它） */
-fun tagList(s: String): List<String> =
-    s.split(',', '，', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }
-
-/** 点候选标签：已有就删掉，没有就追加，结果仍写回空格分隔的字符串 */
-fun toggleTag(s: String, tag: String): String {
-    val cur = tagList(s)
-    return (if (tag in cur) cur - tag else cur + tag).joinToString(" ")
-}
+// tagList / toggleTag 已迁入 :core/Library.kt 共享
 
 /** 角色分组的小标题（世界观名）：比 Label 轻，不抢视觉 */
 @Composable
@@ -438,7 +430,28 @@ internal fun TagPickerDialog(
             }
         }
     }
-    val grouped = remember(filtered) { groupByInitial(filtered) { it.first } }
+    val grouped = remember(filtered, tags.groups, tags.all) {
+        if (tags.groups.isEmpty()) {
+            groupByInitial(filtered) { it.first }
+        } else {
+            val gidByName = tags.all.associate { it.name to it.groupId }
+            val byGroup = LinkedHashMap<String, MutableList<Triple<String, Int, List<String>>>>()
+            tags.groups.forEach { g -> byGroup[g.id] = ArrayList() }
+            val ungrouped = ArrayList<Triple<String, Int, List<String>>>()
+            filtered.forEach { item ->
+                val gid = gidByName[item.first]
+                val bucket = if (gid != null) byGroup[gid] else null
+                if (bucket != null) bucket.add(item) else ungrouped.add(item)
+            }
+            buildList {
+                tags.groups.forEach { g ->
+                    val items = byGroup[g.id].orEmpty()
+                    if (items.isNotEmpty()) add(g.name to items)
+                }
+                if (ungrouped.isNotEmpty()) add("未分组" to ungrouped)
+            }
+        }
+    }
     val hasExactInPool = remember(allSorted, q) {
         q.isNotEmpty() && allSorted.any { it.first.equals(q, ignoreCase = true) }
     }
