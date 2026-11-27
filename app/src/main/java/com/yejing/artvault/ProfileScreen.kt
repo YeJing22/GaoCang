@@ -92,6 +92,8 @@ fun ProfileScreen(
     onPetLabel: (String) -> Unit = {},
     themePreset: ThemePreset = ThemePreset.WarmPaper,
     onThemePreset: (ThemePreset) -> Unit = {},
+    autoPlayGif: Boolean = true,
+    onAutoPlayGif: (Boolean) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -225,6 +227,25 @@ fun ProfileScreen(
                     "主题配色",
                     trailing = { ValuePill("${themePreset.label} ›") },
                     onClick = { showThemePicker = true },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "详情页自动播放 GIF",
+                    sub = "关闭后仅在点开看图浮层时播放",
+                    trailing = {
+                        androidx.compose.material3.Switch(
+                            checked = autoPlayGif,
+                            onCheckedChange = onAutoPlayGif,
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = OnAccent,
+                                checkedTrackColor = Accent,
+                                uncheckedThumbColor = Muted,
+                                uncheckedTrackColor = CHigh,
+                                uncheckedBorderColor = Outline,
+                            ),
+                        )
+                    },
+                    onClick = { onAutoPlayGif(!autoPlayGif) },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(

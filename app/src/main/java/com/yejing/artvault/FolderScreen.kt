@@ -158,6 +158,11 @@ fun FolderScreen(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val pageTransitioning = LocalPageTransitioning.current
+    var gridReady by remember(folderId) { mutableStateOf(!pageTransitioning) }
+    LaunchedEffect(folderId, pageTransitioning) {
+        if (!pageTransitioning) gridReady = true
+    }
 
     // 动作条浮在网格上（不占 Column 一行）：占位会让进出多选时网格高度变化，看起来就是闪一下
     Box(Modifier.fillMaxSize().background(Ink)) {
@@ -286,6 +291,8 @@ fun FolderScreen(
                     onFilter(Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork, sort = filter.sort))
                 },
             )
+        } else if (!gridReady) {
+            Spacer(Modifier.fillMaxWidth().weight(1f))
         } else {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyVerticalGrid(

@@ -48,6 +48,11 @@ class Prefs(ctx: Context) {
         get() = sp.getString("theme_preset", ThemePreset.WarmPaper.id) ?: ThemePreset.WarmPaper.id
         set(v) = sp.edit().putString("theme_preset", v).apply()
 
+    /** 详情页是否自动播放 GIF 动图；关闭后仅在点开全屏看图浮层时播放 */
+    var autoPlayGif: Boolean
+        get() = sp.getBoolean("auto_play_gif", true)
+        set(v) = sp.edit().putBoolean("auto_play_gif", v).apply()
+
     /** 最近搜索关键词（最多 5 条，设备本地，不进 meta/） */
     var searchHistory: List<String>
         get() {

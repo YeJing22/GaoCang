@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -145,6 +146,11 @@ fun ArtistScreen(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val pageTransitioning = LocalPageTransitioning.current
+    var gridReady by remember(artistId) { mutableStateOf(!pageTransitioning) }
+    LaunchedEffect(artistId, pageTransitioning) {
+        if (!pageTransitioning) gridReady = true
+    }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
     Column(Modifier.fillMaxSize()) {
@@ -267,6 +273,8 @@ fun ArtistScreen(
                     sub = "在稿件的「画师」字段里填上 ${entity?.name ?: "这个名字"}，就会出现在这里",
                 )
             }
+        } else if (!gridReady) {
+            Spacer(Modifier.fillMaxWidth().weight(1f))
         } else {
             val gridState = rememberLazyGridState()
             Box(Modifier.fillMaxWidth().weight(1f)) {

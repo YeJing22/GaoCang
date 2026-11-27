@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -53,7 +54,9 @@ import coil.compose.AsyncImage
 import com.dragselectcompose.core.gridDragSelect
 import com.dragselectcompose.core.rememberDragSelectState
 import com.yejing.artvault.browse.SelectionActions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.AvatarCropScreen
@@ -204,6 +207,11 @@ fun RoleScreen(
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val canMove = role.worldId != null || tax.worlds.any { it.id != role.worldId }
+    val pageTransitioning = LocalPageTransitioning.current
+    var gridReady by remember(roleId) { mutableStateOf(!pageTransitioning) }
+    LaunchedEffect(roleId, pageTransitioning) {
+        if (!pageTransitioning) gridReady = true
+    }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
     Column(Modifier.fillMaxSize()) {
@@ -597,11 +605,15 @@ fun RoleScreen(
                 action = if (selectedTag == null) null else "看全部",
                 onAction = { selectedTag = null },
             )
+        } else if (!gridReady) {
+            Spacer(Modifier.fillMaxWidth().weight(1f))
         } else {
-            val backlinkCounts = remember(arts) {
-                val m = HashMap<String, Int>()
-                arts.forEach { src -> src.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
-                m
+            val backlinkCounts by produceState<Map<String, Int>>(emptyMap(), arts) {
+                value = withContext(Dispatchers.Default) {
+                    val m = HashMap<String, Int>()
+                    arts.forEach { src -> src.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
+                    m
+                }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyVerticalGrid(
@@ -1015,11 +1027,4 @@ internal fun ActionPill(
     }
 }
 
-internal fun Art.shareFor(roleId: String, petIds: Set<String>): Long {
-    val price = priceTotal ?: return 0
-    if (roleId !in roleIds) return 0
-    val participants = roleIds.filter { it !in petIds }.ifEmpty { roleIds }
-    if (participants.isEmpty() || roleId !in participants) return 0
-    val per = price / participants.size
-    return if (roleId == participants.first()) price - per * (participants.size - 1) else per
-}
+// Art.shareFor 已迁入 :core/Library.kt 共享

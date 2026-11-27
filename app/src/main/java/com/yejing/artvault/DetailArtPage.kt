@@ -322,6 +322,7 @@ private fun ImageBlock(
                         ver = ver,
                         lib = lib,
                         modifier = Modifier.fillMaxSize(),
+                        playGif = LocalAutoPlayGif.current,
                     )
                 }
             }
@@ -448,10 +449,22 @@ internal fun ProgressiveArtImage(
     lib: Library,
     modifier: Modifier = Modifier,
     hdScale: Float = 1f,
+    /** 是否播放 GIF 动图：详情页受「设置 → 自动播放 GIF」控制，全屏看图浮层始终为 true */
+    playGif: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val thumbFile = remember(ver?.blob) { ver?.let { lib.thumb(it) } }
     val fullFile = remember(ver?.blob, ver?.ext) { ver?.let { lib.image(it) } }
+    val fullModel = remember(fullFile, playGif, ver?.ext) {
+        if (!playGif && fullFile != null && ver?.ext.equals("gif", ignoreCase = true)) {
+            ImageRequest.Builder(ctx)
+                .data(fullFile)
+                .decoderFactory(coil.decode.BitmapFactoryDecoder.Factory())
+                .build()
+        } else {
+            fullFile
+        }
+    }
     val hasDistinctThumb = thumbFile != null && fullFile != null && thumbFile != fullFile && thumbFile.isFile
     // 本进程内已经显示过这张原图 → 直接从 alpha=1 起，不垫缩略图。
     // 这一行专门治「保存完从编辑页出来闪一下」（见 LoadedOnce 的注释）。
@@ -519,7 +532,7 @@ internal fun ProgressiveArtImage(
             )
         }
         AsyncImage(
-            model = fullFile,
+            model = fullModel,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().alpha(fullAlpha),

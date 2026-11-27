@@ -36,7 +36,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +55,7 @@ import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GridScrollBar
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -90,8 +93,13 @@ fun TrashScreen(
     var confirmVer by remember { mutableStateOf<TrashedVersion?>(null) }
     var busy by remember { mutableStateOf(false) }
 
+    val pageTransitioning by rememberUpdatedState(LocalPageTransitioning.current)
     LaunchedEffect(root, refresh) {
-        items = withContext(Dispatchers.IO) { Trash(root).list() }
+        val loaded = withContext(Dispatchers.IO) { Trash(root).list() }
+        if (pageTransitioning) {
+            snapshotFlow { pageTransitioning }.first { !it }
+        }
+        items = loaded
     }
 
     BackHandler { if (!busy) onClose() }

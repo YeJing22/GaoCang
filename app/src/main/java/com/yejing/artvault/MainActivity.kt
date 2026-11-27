@@ -85,6 +85,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+val LocalAutoPlayGif = androidx.compose.runtime.compositionLocalOf { true }
+
 private data class UndoState(val opId: String, val label: String)
 
 private data class FolderSnap(val folderId: String?, val openArtId: String?)
@@ -322,15 +324,31 @@ class MainActivity : ComponentActivity() {
             // 只有详情页取原图时才会走动图解码 —— 别把网格也切到原图，1813 件同时解动图会卡死。
             // Coil 2.x 没有 setSingletonImageLoaderFactory（那是 3.x 的 API），用 CompositionLocal 最省事。
             val loader = remember { appImageLoader(applicationContext) }
-            CompositionLocalProvider(LocalImageLoader provides loader) {
-                GaoCangTheme { Root() }
+            val appPrefs = remember { Prefs(applicationContext) }
+            var autoPlayGif by remember { mutableStateOf(appPrefs.autoPlayGif) }
+            CompositionLocalProvider(
+                LocalImageLoader provides loader,
+                LocalAutoPlayGif provides autoPlayGif,
+            ) {
+                GaoCangTheme {
+                    Root(
+                        autoPlayGif = autoPlayGif,
+                        onAutoPlayGif = {
+                            autoPlayGif = it
+                            appPrefs.autoPlayGif = it
+                        },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Root() {
+private fun Root(
+    autoPlayGif: Boolean = true,
+    onAutoPlayGif: (Boolean) -> Unit = {},
+) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val scope = rememberCoroutineScope()
@@ -1079,8 +1097,8 @@ private fun Root() {
             }
         } else null
 
-        var folderCover by remember { mutableFloatStateOf(0f) }
-        var fullCover by remember { mutableFloatStateOf(0f) }
+        val folderCover = remember { CoverProgressState() }
+        val fullCover = remember { CoverProgressState() }
 
         if (s == null) {
             CircularProgressIndicator(
@@ -1092,18 +1110,16 @@ private fun Root() {
             // 底栏仅在稿库自身进入多选态（切换成动作条）时收起；
             // 打开任何二级全屏页时底栏与主界面一起做轻微左移视差并留在底层，由上层二级页自然滑入遮盖、滑出显露
             val barsVisible = !selecting
-            val homeShift = maxOf(folderCover, fullCover)
 
             Box(
                 Modifier
                     .fillMaxSize()
-                    .then(
-                        if (homeShift > 0.001f) {
-                            Modifier.graphicsLayer { translationX = -size.width * 0.18f * homeShift }
-                        } else {
-                            Modifier
+                    .graphicsLayer {
+                        val shift = maxOf(folderCover.value, fullCover.value)
+                        if (shift > 0.001f) {
+                            translationX = -size.width * 0.18f * shift
                         }
-                    ),
+                    },
             ) {
                 AppMainTabHost(
                     selectedTab = tab,
@@ -1228,6 +1244,8 @@ private fun Root() {
                                         ThemeState.select(it)
                                         prefs.themePreset = it.id
                                     },
+                                    autoPlayGif = autoPlayGif,
+                                    onAutoPlayGif = onAutoPlayGif,
                                     onSyncMirror = {
                                         if (s.root != null && !mirrorBusy) {
                                             mirrorIncludeNonArt = false
@@ -1274,16 +1292,15 @@ private fun Root() {
         AppSlidePageHost(
             target = folderSnap,
             keyOf = { "folder:${it.folderId ?: UNSORTED_FOLDER}" },
-            onCoverProgress = { folderCover = it },
+            coverState = folderCover,
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (fullCover > 0.001f) {
-                        Modifier.graphicsLayer { translationX = -size.width * 0.22f * fullCover }
-                    } else {
-                        Modifier
+                .graphicsLayer {
+                    val c = fullCover.value
+                    if (c > 0.001f) {
+                        translationX = -size.width * 0.22f * c
                     }
-                ),
+                },
         ) { fSnap ->
             val sc = s ?: return@AppSlidePageHost
             val fid = fSnap.folderId
@@ -1373,7 +1390,7 @@ private fun Root() {
             target = fullScreenSnap,
             keyOf = { it.routeKey },
             rankOf = { it.rank },
-            onCoverProgress = { fullCover = it },
+            coverState = fullCover,
             modifier = Modifier.fillMaxSize(),
         ) { snap ->
         val sc = s ?: return@AppSlidePageHost

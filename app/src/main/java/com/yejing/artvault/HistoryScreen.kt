@@ -30,7 +30,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +45,7 @@ import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -71,8 +74,13 @@ fun HistoryScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
+    val pageTransitioning by rememberUpdatedState(LocalPageTransitioning.current)
     LaunchedEffect(root, refresh) {
-        list = withContext(Dispatchers.IO) { OperationJournal.history(root) }
+        val loaded = withContext(Dispatchers.IO) { OperationJournal.history(root) }
+        if (pageTransitioning) {
+            snapshotFlow { pageTransitioning }.first { !it }
+        }
+        list = loaded
     }
 
     BackHandler { if (!busy) onClose() }

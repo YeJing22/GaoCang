@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -175,19 +176,32 @@ fun Modifier.pressBounce(
  */
 val LocalPageActive = compositionLocalOf { true }
 
+/**
+ * 当前页面是否正处于转场动画飞行中（Entering / Exiting / Pushing / Popping）。
+ * 数据量大的页面（回收站、操作历史、角色/画师/文件夹页）可据此把重型网格挂载或 IO 结果上屏
+ * 推迟到 ~240ms 滑入落地那一帧，避免滑行途中主线程布局抢帧导致掉帧。
+ */
+val LocalPageTransitioning = compositionLocalOf { false }
+
+/**
+ * 底层视差进度状态持有者：只在 `Modifier.graphicsLayer`（绘制/图层阶段）中读取，
+ * 彻底避免转场期间每帧触发外层 `Root()` 重组（此前每帧 120Hz 重组 Root 是大数据页掉帧的主因）。
+ */
+class CoverProgressState(initial: Float = 0f) {
+    var value by mutableFloatStateOf(initial)
+}
+
 /** Material 3 Emphasized Decelerate 曲线（FlClash / M3 页面入场同款） */
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 private enum class SlidePhase { Idle, Entering, Exiting, Pushing, Popping }
 
 /**
- * 全屏二级/三级页双向 100% 不透明推拉宿主（无首帧黑屏、无残影、支持跨级双向进退、无视系统动画关闭）：
+ * 全屏二级/三级页双向 100% 不透明推拉宿主（零逐帧重组、无首帧黑屏、无残影、支持跨级双向进退、无视系统动画关闭）：
  *
- * - 支持 [rankOf] 层级深度比较：
- *   - `newRank >= oldRank`（深入下一级二级页 / 同级新开）：新页从右侧 +100% 滑入，旧页在底层 -22% 左移视差压暗；
- *   - `newRank < oldRank`（从三级页退回二级页）：刚关闭的上层页保持快照从 0% 向右滑出，底层二级页从 -22% 归位恢复亮度；
- * - 统一在单一 `layers.forEach { key(keyOf(item)) }` 移动组中渲染前后层，转场收尾切换 Idle 时**不重建、不重测**目标页面；
- * - 组合期同步推导第 0 帧坐标，消除 `LaunchedEffect` 慢一拍导致的闪烁。
+ * - 全程仅在 `graphicsLayer` / `drawBehind` 阶段读取动画进度，动画飞行期间 **0 次组合重建**，
+ *   去除 `BoxWithConstraints` 子组合开销，大幅降低大数据页进出掉帧；
+ * - 支持 [rankOf] 层级深度比较与单列表移动组 `layers.forEach { key(...) }`，收尾切 Idle 零重建。
  */
 @Composable
 fun <T : Any> AppSlidePageHost(
@@ -195,7 +209,7 @@ fun <T : Any> AppSlidePageHost(
     keyOf: (T) -> String,
     modifier: Modifier = Modifier,
     rankOf: (T) -> Int = { 0 },
-    onCoverProgress: ((Float) -> Unit)? = null,
+    coverState: CoverProgressState? = null,
     content: @Composable (T) -> Unit,
 ) {
     var settled by remember { mutableStateOf<T?>(target) }
@@ -210,22 +224,24 @@ fun <T : Any> AppSlidePageHost(
     val frameForeground: T?
     val frameBackground: T?
     val framePhase: SlidePhase
-    val frameProgress: Float
+    val progressProvider: () -> Float
 
     when {
         settledKey == null && target != null -> {
             frameForeground = target
             frameBackground = null
             framePhase = SlidePhase.Entering
-            frameProgress = if (phase == SlidePhase.Entering) anim.value else 0f
+            progressProvider = { if (phase == SlidePhase.Entering) anim.value.coerceIn(0f, 1f) else 0f }
         }
         settledKey != null && target == null -> {
             frameForeground = foregroundExiting ?: settled
             frameBackground = null
             framePhase = SlidePhase.Exiting
-            frameProgress = when (phase) {
-                SlidePhase.Entering, SlidePhase.Exiting -> anim.value
-                else -> 1f
+            progressProvider = {
+                when (phase) {
+                    SlidePhase.Entering, SlidePhase.Exiting -> anim.value.coerceIn(0f, 1f)
+                    else -> 1f
+                }
             }
         }
         settledKey != null && target != null && settledKey != targetKey -> {
@@ -235,12 +251,12 @@ fun <T : Any> AppSlidePageHost(
                 frameForeground = target
                 frameBackground = background ?: prev
                 framePhase = SlidePhase.Pushing
-                frameProgress = if (phase == SlidePhase.Pushing) anim.value else 0f
+                progressProvider = { if (phase == SlidePhase.Pushing) anim.value.coerceIn(0f, 1f) else 0f }
             } else {
                 frameForeground = prev
                 frameBackground = target
                 framePhase = SlidePhase.Popping
-                frameProgress = if (phase == SlidePhase.Popping) anim.value else 1f
+                progressProvider = { if (phase == SlidePhase.Popping) anim.value.coerceIn(0f, 1f) else 1f }
             }
         }
         else -> {
@@ -248,12 +264,15 @@ fun <T : Any> AppSlidePageHost(
                 frameForeground = foregroundExiting
                 frameBackground = target
                 framePhase = SlidePhase.Popping
-                frameProgress = anim.value
+                progressProvider = { anim.value.coerceIn(0f, 1f) }
             } else {
                 frameForeground = target ?: settled
                 frameBackground = background
                 framePhase = phase
-                frameProgress = if (frameForeground != null && phase == SlidePhase.Idle) 1f else anim.value
+                progressProvider = {
+                    if (frameForeground != null && phase == SlidePhase.Idle) 1f
+                    else anim.value.coerceIn(0f, 1f)
+                }
             }
         }
     }
@@ -273,8 +292,12 @@ fun <T : Any> AppSlidePageHost(
                 phase = SlidePhase.Entering
                 withContext(FixedMotionScale) {
                     anim.snapTo(0f)
-                    anim.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+                    coverState?.value = 0f
+                    anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate)) {
+                        coverState?.value = value.coerceIn(0f, 1f)
+                    }
                 }
+                coverState?.value = 1f
                 phase = SlidePhase.Idle
             }
             curKey != null && target == null -> {
@@ -288,14 +311,19 @@ fun <T : Any> AppSlidePageHost(
                 phase = SlidePhase.Exiting
                 withContext(FixedMotionScale) {
                     anim.snapTo(startP)
-                    anim.animateTo(0f, tween(210, easing = FastOutSlowInEasing))
+                    coverState?.value = startP.coerceIn(0f, 1f)
+                    anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) {
+                        coverState?.value = value.coerceIn(0f, 1f)
+                    }
                 }
+                coverState?.value = 0f
                 foregroundExiting = null
                 settled = null
                 phase = SlidePhase.Idle
             }
             curKey != null && target != null && curKey != targetKey -> {
                 val isPop = rankOf(target) < rankOf(cur)
+                coverState?.value = 1f
                 if (!isPop) {
                     background = cur
                     foregroundExiting = null
@@ -303,7 +331,7 @@ fun <T : Any> AppSlidePageHost(
                     phase = SlidePhase.Pushing
                     withContext(FixedMotionScale) {
                         anim.snapTo(0f)
-                        anim.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+                        anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
                     }
                     background = null
                     phase = SlidePhase.Idle
@@ -314,7 +342,7 @@ fun <T : Any> AppSlidePageHost(
                     phase = SlidePhase.Popping
                     withContext(FixedMotionScale) {
                         anim.snapTo(1f)
-                        anim.animateTo(0f, tween(215, easing = FastOutSlowInEasing))
+                        anim.animateTo(0f, tween(205, easing = FastOutSlowInEasing))
                     }
                     foregroundExiting = null
                     background = null
@@ -326,27 +354,24 @@ fun <T : Any> AppSlidePageHost(
 
     val fg = frameForeground
     if (fg == null) {
-        SideEffect { onCoverProgress?.invoke(0f) }
+        SideEffect { coverState?.value = 0f }
         return
     }
-    val p = frameProgress.coerceIn(0f, 1f)
-    val coverFraction = when (framePhase) {
-        SlidePhase.Entering, SlidePhase.Exiting -> p
-        SlidePhase.Pushing, SlidePhase.Popping, SlidePhase.Idle -> 1f
-    }
-    SideEffect { onCoverProgress?.invoke(coverFraction) }
-
+    val isTransitioning = framePhase != SlidePhase.Idle
     val bg = frameBackground?.takeIf { keyOf(it) != keyOf(fg) }
     val layers = if (bg != null) listOf(bg, fg) else listOf(fg)
 
-    BoxWithConstraints(modifier = modifier.clipToBounds()) {
-        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-
+    Box(modifier = modifier.clipToBounds()) {
         if (bg == null) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.32f * p)),
+                    .drawBehind {
+                        val p = progressProvider()
+                        if (p > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = 0.32f * p))
+                        }
+                    },
             )
         }
 
@@ -359,33 +384,47 @@ fun <T : Any> AppSlidePageHost(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val p = progressProvider()
                             translationX = if (isBg) {
-                                -widthPx * 0.22f * p
+                                -size.width * 0.22f * p
                             } else {
-                                widthPx * (1f - p)
+                                size.width * (1f - p)
                             }
                         },
                 ) {
-                    CompositionLocalProvider(LocalPageActive provides isTargetLayer) {
+                    CompositionLocalProvider(
+                        LocalPageActive provides isTargetLayer,
+                        LocalPageTransitioning provides isTransitioning,
+                    ) {
                         content(item)
                     }
                     if (isBg) {
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.24f * p)),
+                                .drawBehind {
+                                    val p = progressProvider()
+                                    if (p > 0.001f) {
+                                        drawRect(Color.Black.copy(alpha = 0.24f * p))
+                                    }
+                                },
                         )
-                    } else if (p < 0.999f) {
+                    } else if (isTransitioning) {
                         Box(
                             Modifier
                                 .width(12.dp)
                                 .fillMaxHeight()
                                 .offset(x = (-12).dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f * p))
-                                    )
-                                ),
+                                .drawBehind {
+                                    val p = progressProvider()
+                                    if (p > 0.001f && p < 0.999f) {
+                                        drawRect(
+                                            Brush.horizontalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f * p))
+                                            )
+                                        )
+                                    }
+                                },
                         )
                     }
                     // 非栈顶目标页（滑出中或垫底视差中）统一吞掉触摸手势，防止连点穿透或误触已关闭控件
@@ -425,9 +464,7 @@ fun AppSlidePageHost(
 }
 
 /**
- * 分段子板块按序左右并排平移宿主（用于「分类」3 子板块、「账本」2 子板块）：
- * - 按下标增减方向决定并排滑动方向（切右边板块整体左推，切左边板块整体右推），与弹簧滑块同向呼应；
- * - 统一走 `key(page)` 单列表移动组，动画结束卸载旧板块时新板块零重建、滚动状态不跳变。
+ * 分段子板块按序左右并排平移宿主（零逐帧重组，纯图层相位平移）：
  */
 @Composable
 fun AppDirectionalTabHost(
@@ -443,18 +480,18 @@ fun AppDirectionalTabHost(
     val frameIn: Int
     val frameOut: Int?
     val frameDir: Int
-    val frameP: Float
+    val progressProvider: () -> Float
 
     if (selectedIndex != settled) {
         frameIn = selectedIndex
         frameOut = outgoing ?: settled
         frameDir = if (selectedIndex > settled) 1 else -1
-        frameP = 0f
+        progressProvider = { 0f }
     } else {
         frameIn = settled
         frameOut = outgoing
         frameDir = dir
-        frameP = if (outgoing != null) anim.value else 1f
+        progressProvider = { if (outgoing != null) anim.value.coerceIn(0f, 1f) else 1f }
     }
 
     LaunchedEffect(selectedIndex) {
@@ -465,17 +502,15 @@ fun AppDirectionalTabHost(
             settled = selectedIndex
             withContext(FixedMotionScale) {
                 anim.snapTo(0f)
-                anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
+                anim.animateTo(1f, tween(230, easing = EmphasizedDecelerate))
             }
             outgoing = null
         }
     }
 
-    val p = frameP.coerceIn(0f, 1f)
     val pages = if (frameOut != null && frameOut != frameIn) listOf(frameOut, frameIn) else listOf(frameIn)
 
-    BoxWithConstraints(modifier = modifier.clipToBounds()) {
-        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+    Box(modifier = modifier.clipToBounds()) {
         pages.forEach { page ->
             val isOut = frameOut != null && page == frameOut
             key(page) {
@@ -483,10 +518,11 @@ fun AppDirectionalTabHost(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val p = progressProvider()
                             translationX = if (isOut) {
-                                -frameDir * widthPx * p
+                                -frameDir * size.width * p
                             } else if (frameOut != null) {
-                                frameDir * widthPx * (1f - p)
+                                frameDir * size.width * (1f - p)
                             } else {
                                 0f
                             }
@@ -500,10 +536,7 @@ fun AppDirectionalTabHost(
 }
 
 /**
- * 底部主导航 4 Tab 按序左右并排过渡宿主（专为 2000+ 件稿库零卡顿保活定制）：
- * - 第 0 页（`稿库` [homeContent]）永远常驻在组合树中不卸载，非激活态仅通过 GPU `graphicsLayer` 停靠在屏幕左侧外，
- *   切回稿库第 0 帧直接丝滑拉回，零重组、零网格重测、完整保留滚动进度；
- * - 其余 Tab（`分类 / 账本 / 我的`）按下标大小严丝合缝左右并排推拉，仅由底栏点击触发，不抢内容区横向手势。
+ * 底部主导航 4 Tab 按序左右并排过渡宿主（零逐帧重组 + 2000+ 件稿库常驻 GPU 停靠）：
  */
 @Composable
 fun AppMainTabHost(
@@ -520,18 +553,18 @@ fun AppMainTabHost(
     val frameIn: Int
     val frameOut: Int?
     val frameDir: Int
-    val frameP: Float
+    val progressProvider: () -> Float
 
     if (selectedTab != settled) {
         frameIn = selectedTab
         frameOut = outgoing ?: settled
         frameDir = if (selectedTab > settled) 1 else -1
-        frameP = 0f
+        progressProvider = { 0f }
     } else {
         frameIn = settled
         frameOut = outgoing
         frameDir = dir
-        frameP = if (outgoing != null) anim.value else 1f
+        progressProvider = { if (outgoing != null) anim.value.coerceIn(0f, 1f) else 1f }
     }
 
     LaunchedEffect(selectedTab) {
@@ -542,31 +575,29 @@ fun AppMainTabHost(
             settled = selectedTab
             withContext(FixedMotionScale) {
                 anim.snapTo(0f)
-                anim.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+                anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
             }
             outgoing = null
         }
     }
 
-    val p = frameP.coerceIn(0f, 1f)
     val nonZeroPages = listOfNotNull(
         frameOut?.takeIf { it != 0 },
         frameIn.takeIf { it != 0 },
     ).distinct()
 
-    BoxWithConstraints(modifier = modifier.clipToBounds()) {
-        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-
-        // 常驻稿库层（Tab 0）：纯 RenderNode 位移，永不销毁
+    Box(modifier = modifier.clipToBounds()) {
+        // 常驻稿库层（Tab 0）：纯 RenderNode 图层相位位移，零逐帧重组
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    val p = progressProvider()
                     translationX = when {
                         frameIn == 0 && frameOut == null -> 0f
-                        frameOut == 0 -> -widthPx * p
-                        frameIn == 0 && frameOut != null -> -widthPx * (1f - p)
-                        else -> -widthPx * 1.05f
+                        frameOut == 0 -> -size.width * p
+                        frameIn == 0 && frameOut != null -> -size.width * (1f - p)
+                        else -> -size.width * 1.05f
                     }
                 },
         ) {
@@ -596,10 +627,11 @@ fun AppMainTabHost(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val p = progressProvider()
                             translationX = if (isOut) {
-                                -frameDir * widthPx * p
+                                -frameDir * size.width * p
                             } else if (frameOut != null) {
-                                frameDir * widthPx * (1f - p)
+                                frameDir * size.width * (1f - p)
                             } else {
                                 0f
                             }
