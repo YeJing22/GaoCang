@@ -1586,6 +1586,52 @@ private fun Root(
                             }
                         }
                     },
+                    onConvertToNonArt = { targetFolderId ->
+                        assignTargets = null
+                        if (root == null) {
+                            toast(ctx, "演示库不能改")
+                        } else {
+                            val artIds = tg.filter { it.kind == ArtKind.Artwork }.map { it.id }
+                            if (artIds.isNotEmpty()) {
+                                val fname = s.folders.byId(targetFolderId)?.name ?: "非稿件"
+                                scope.launch {
+                                    val total = artIds.size
+                                    busy = Busy("正在转换", 0, total)
+                                    val n = try {
+                                        OperationJournal.run(root, "convert", "批量转为非稿件（$fname）$total 件") {
+                                            var okCount = 0
+                                            artIds.forEachIndexed { idx, id ->
+                                                if (ArtworkCommands.convertToNonArt(root, id, targetFolderId, s.tax)) {
+                                                    okCount++
+                                                }
+                                                val done = idx + 1
+                                                val step = if (total <= 30) 1 else 5
+                                                if (done % step == 0 || done == total) {
+                                                    scope.launch { busy = Busy("正在转换", done, total) }
+                                                }
+                                            }
+                                            okCount
+                                        }
+                                    } catch (t: Throwable) {
+                                        toast(ctx, "转换失败，已回滚：${t.message ?: "未知原因"}")
+                                        tick++
+                                        return@launch
+                                    } finally {
+                                        busy = null
+                                    }
+                                    toast(
+                                        ctx,
+                                        when {
+                                            n == 0 -> "转换失败"
+                                            n < total -> "已转 $n 件为非稿件，${total - n} 件失败"
+                                            else -> "已将 $n 件转为非稿件（$fname）"
+                                        },
+                                    )
+                                    tick++
+                                }
+                            }
+                        }
+                    },
                     onBack = { assignTargets = null },
                 )
             }

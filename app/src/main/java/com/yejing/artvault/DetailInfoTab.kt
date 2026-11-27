@@ -784,18 +784,6 @@ internal fun InfoTab(
                                     GIcon(GI.Close, Paper, size = 10.dp, strokeWidth = 2.2f)
                                 }
                             }
-                            Text(
-                                d.title.ifBlank { "未命名" },
-                                style = T.micro,
-                                color = Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(Ink60)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
                         }
                     }
                 }

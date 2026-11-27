@@ -230,25 +230,6 @@ fun ProfileScreen(
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
-                    "详情页自动播放 GIF",
-                    sub = "关闭后仅在点开看图浮层时播放",
-                    trailing = {
-                        androidx.compose.material3.Switch(
-                            checked = autoPlayGif,
-                            onCheckedChange = onAutoPlayGif,
-                            colors = androidx.compose.material3.SwitchDefaults.colors(
-                                checkedThumbColor = OnAccent,
-                                checkedTrackColor = Accent,
-                                uncheckedThumbColor = Muted,
-                                uncheckedTrackColor = CHigh,
-                                uncheckedBorderColor = Outline,
-                            ),
-                        )
-                    },
-                    onClick = { onAutoPlayGif(!autoPlayGif) },
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
                     "附属角色标签",
                     trailing = { ValuePill("$petLabel ›") },
                     onClick = { showPetLabel = true },
@@ -273,6 +254,12 @@ fun ProfileScreen(
                         )
                     },
                     onClick = { subPage = ProfileSub.AlbumExport },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "详情页自动播放 GIF",
+                    trailing = { CompactSwitch(checked = autoPlayGif) },
+                    onClick = { onAutoPlayGif(!autoPlayGif) },
                 )
             }
 
@@ -961,6 +948,29 @@ private fun ProfileSubPage(
         ) {
             content()
         }
+    }
+}
+
+@Composable
+private fun CompactSwitch(checked: Boolean) {
+    val trackColor = if (checked) Accent else CHigh
+    val thumbColor = if (checked) OnAccent else Muted
+    Box(
+        Modifier
+            .width(40.dp)
+            .height(22.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(1.dp, if (checked) Accent else Outline, CircleShape)
+            .padding(2.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(thumbColor),
+        )
     }
 }
 

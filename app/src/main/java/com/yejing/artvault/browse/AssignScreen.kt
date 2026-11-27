@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.yejing.artvault.Accent
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.AssignPatch
@@ -43,11 +46,14 @@ import com.yejing.artvault.ArtistField
 import com.yejing.artvault.ArtistPickerDialog
 import com.yejing.artvault.DateField
 import com.yejing.artvault.Muted
+import com.yejing.artvault.OnMid
+import com.yejing.artvault.Outline
 import com.yejing.artvault.Field
 import com.yejing.artvault.FieldMode
 import com.yejing.artvault.FolderBook
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Paper
+import com.yejing.artvault.SYS_NON_ART_DERIVED
 import com.yejing.artvault.Space
 import com.yejing.artvault.T
 import com.yejing.artvault.TagBook
@@ -82,6 +88,7 @@ fun AssignScreen(
     tags: TagBook,
     folders: FolderBook,
     onApply: (AssignPatch) -> Unit,
+    onConvertToNonArt: (folderId: String) -> Unit = {},
     onBack: () -> Unit,
 ) {
     var worldId by remember { mutableStateOf<String?>(null) }
@@ -100,6 +107,7 @@ fun AssignScreen(
     var date by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var price by remember { mutableStateOf("") }
+    var askConvertNonArt by remember { mutableStateOf(false) }
 
     val pool = remember(arts, tags) { tagPool(arts, tags) }
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
@@ -109,6 +117,8 @@ fun AssignScreen(
 
     // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
     val allArtwork = targets.all { it.kind == ArtKind.Artwork }
+    val artworkTargets = remember(targets) { targets.filter { it.kind == ArtKind.Artwork } }
+    val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
     val canWorldRole = true
 
     fun patch() = AssignPatch(
@@ -266,6 +276,28 @@ fun AssignScreen(
                     }
                 }
 
+                if (artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
+                    SectionLabel("类型转换")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBg)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                            .clickable { askConvertNonArt = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (allArtwork) "批量转为非稿件" else "将其中 ${artworkTargets.size} 件普通稿转为非稿件",
+                            style = T.bodySm,
+                            color = OnMid,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("›", style = T.titleSm, color = Muted)
+                    }
+                }
+
                 Spacer(Modifier.height(Space.xxl))
             }
 
@@ -330,6 +362,58 @@ fun AssignScreen(
             onConfirm = {
                 date = it
                 showDatePicker = false
+            },
+        )
+    }
+
+    if (askConvertNonArt && artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
+        var pickedTarget by remember(nonArtFolders) {
+            mutableStateOf(
+                folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
+            )
+        }
+        val pricedCount = remember(artworkTargets) { artworkTargets.count { it.priceTotal != null } }
+        AlertDialog(
+            onDismissRequest = { askConvertNonArt = false },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("批量转为非稿件（${artworkTargets.size} 件）？", style = T.titleSm, color = Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        buildString {
+                            append("选择要归入的非稿件二级分类，保留世界观、角色、标签、备注、时间与关联；不再计入花费统计。")
+                            if (pricedCount > 0) {
+                                append("\n\n其中 $pricedCount 件原记有价格，转换后价格将清空（可在操作历史中一键撤销）。")
+                            }
+                        },
+                        style = T.bodySm,
+                        color = OnMid,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        nonArtFolders.forEach { f ->
+                            ChipPill(f.name, selected = pickedTarget == f.id) { pickedTarget = f.id }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = pickedTarget != null,
+                    onClick = {
+                        val fid = pickedTarget ?: return@TextButton
+                        askConvertNonArt = false
+                        onConvertToNonArt(fid)
+                    },
+                ) { Text("确认转换", style = T.body, color = Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { askConvertNonArt = false }) {
+                    Text("取消", style = T.body, color = Muted)
+                }
             },
         )
     }
