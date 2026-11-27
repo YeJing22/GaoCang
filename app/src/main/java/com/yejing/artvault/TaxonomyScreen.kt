@@ -148,6 +148,7 @@ fun TaxonomyScreen(
     var addingTagGroup by remember { mutableStateOf(false) }
     var renamingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var deletingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
+    var managingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var orderingTagGroups by remember { mutableStateOf(false) }
     /*
      * 这里原来有一整套「角色多选 + 长按拖动排序」：selection / orderIds / reorderState /
@@ -506,6 +507,13 @@ fun TaxonomyScreen(
                                                         containerColor = CHigh,
                                                     ) {
                                                         DropdownMenuItem(
+                                                            text = { Text("管理组内标签", style = T.bodySm, color = Accent) },
+                                                            onClick = {
+                                                                gMenu = false
+                                                                managingTagGroup = grp
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
                                                             text = { Text("重命名分组", style = T.bodySm, color = Paper) },
                                                             onClick = {
                                                                 gMenu = false
@@ -527,10 +535,13 @@ fun TaxonomyScreen(
                                     if (group.isEmpty() && grp != null) {
                                         item(key = "tag_grp_empty_${grp.id}") {
                                             Text(
-                                                "暂无标签，可在标签右侧「⋯」里移入此分组",
+                                                "暂无标签，点此批量添加标签",
                                                 style = T.micro,
-                                                color = Muted,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                                color = Accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = tags.writable) { managingTagGroup = grp }
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
                                             )
                                         }
                                     }
@@ -918,6 +929,24 @@ fun TaxonomyScreen(
         )
     }
 
+    managingTagGroup?.let { g ->
+        TagGroupMembersDialog(
+            group = g,
+            tags = tags,
+            tagWorks = tagWorks,
+            onDismiss = { managingTagGroup = null },
+            onConfirm = { pickedIds ->
+                managingTagGroup = null
+                if (tags.setGroupMembers(g.id, pickedIds)) {
+                    toast(ctx, "已更新「${g.name}」（${pickedIds.size} 个标签）")
+                    onChanged()
+                } else {
+                    toast(ctx, "保存失败，检查库目录是否可写")
+                }
+            },
+        )
+    }
+
     movingTag?.let { t ->
         AlertDialog(
             onDismissRequest = { movingTag = null },
@@ -1270,6 +1299,194 @@ private fun TagRow(
             )
         }
     }
+}
+
+@Composable
+private fun TagGroupMembersDialog(
+    group: TagGroup,
+    tags: TagBook,
+    tagWorks: Map<String, Int>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit,
+) {
+    var picked by remember(group.id) {
+        mutableStateOf(tags.all.filter { it.groupId == group.id }.mapTo(HashSet()) { it.id }.toSet())
+    }
+    var query by remember(group.id) { mutableStateOf("") }
+    val groupNameById = remember(tags.groups) { tags.groups.associate { it.id to it.name } }
+    // 排序固定：原组内 → 未分组 → 其他分组，勾选过程中列表不跳动
+    val allSorted = remember(tags.all, group.id) {
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+        tags.all.sortedWith { a, b ->
+            val ra = when (a.groupId) {
+                group.id -> 0
+                null -> 1
+                else -> 2
+            }
+            val rb = when (b.groupId) {
+                group.id -> 0
+                null -> 1
+                else -> 2
+            }
+            if (ra != rb) ra - rb else collator.compare(a.name, b.name)
+        }
+    }
+    val q = query.trim()
+    val filtered = remember(allSorted, q) {
+        if (q.isEmpty()) allSorted
+        else allSorted.filter { t ->
+            t.name.contains(q, ignoreCase = true) || t.aliases.any { it.contains(q, ignoreCase = true) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("管理分组「${group.name}」", style = T.titleSm, color = Paper) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CHigh)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                "搜索标签（共 ${allSorted.size} 个）",
+                                style = T.bodySm,
+                                color = Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = T.bodySm.copy(color = Paper),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        Spacer(Modifier.width(Space.xs))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { query = "" }
+                                .padding(4.dp),
+                        ) {
+                            GIcon(GI.Close, Muted, size = 14.dp, strokeWidth = 2f)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Space.xs))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "已选 ${picked.size} 个",
+                        style = T.micro,
+                        color = Accent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (picked.isNotEmpty()) {
+                        Text(
+                            "清空",
+                            style = T.micro,
+                            color = Muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { picked = emptySet() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Space.s))
+                if (allSorted.isEmpty()) {
+                    Text("库里还没有标签", style = T.micro, color = Muted)
+                } else if (filtered.isEmpty()) {
+                    Text("没有匹配的标签", style = T.micro, color = Muted)
+                } else {
+                    LazyColumn(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        items(filtered, key = { it.id }) { t ->
+                            val on = t.id in picked
+                            val otherGroup = if (t.groupId != null && t.groupId != group.id) {
+                                groupNameById[t.groupId]
+                            } else null
+                            val works = tagWorks[t.id] ?: 0
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (on) AccentC else CHigh)
+                                    .clickable {
+                                        picked = if (on) picked - t.id else picked + t.id
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "#${t.name}",
+                                        style = T.bodySm,
+                                        color = if (on) Accent else Paper,
+                                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (otherGroup != null) {
+                                        Text(
+                                            "当前：$otherGroup",
+                                            style = T.micro,
+                                            color = Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (works > 0) {
+                                    Spacer(Modifier.width(Space.s))
+                                    Text(
+                                        "$works 件",
+                                        style = T.micro,
+                                        color = if (on) Accent else Muted,
+                                    )
+                                }
+                                if (on) {
+                                    Spacer(Modifier.width(Space.xs))
+                                    GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(picked) }) {
+                Text("确定", style = T.body, color = Accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", style = T.body, color = Muted)
+            }
+        },
+    )
 }
 
 @Composable

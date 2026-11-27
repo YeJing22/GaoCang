@@ -626,5 +626,48 @@ class CoreDataTest {
         assertEquals(null, afterDel.byId(t1)?.groupId)
         assertEquals("厚涂", afterDel.byId(t1)?.name)
         assertEquals(g2.id, afterDel.byId(t2)?.groupId)
+
+        // 批量设置组内成员：t1 移入 g2、t2 移出回未分组
+        assertTrue(afterDel.setGroupMembers(g2.id, setOf(t1)))
+        val afterBatch = TagBook.load(vault)
+        assertEquals(g2.id, afterBatch.byId(t1)?.groupId)
+        assertEquals(null, afterBatch.byId(t2)?.groupId)
+    }
+
+    @Test
+    fun `filter excludedFolderIds excludes unsorted and user folders and round-trips in presets`() {
+        val vault = tmp.newFolder("folder_filter_vault")
+        val tax = Taxonomy(File(vault, "meta/taxonomy.json"))
+        val names = VaultNames(ArtistBook.load(vault), TagBook.load(vault))
+        val tags = TagBook.load(vault)
+        val folders = FolderBook.load(vault)
+        val f1 = folders.ensure("原创")!!
+        val f2 = folders.ensure("同人")!!
+
+        val a1 = sampleArt(id = "01F1", folderId = f1)
+        val a2 = sampleArt(id = "01F2", folderId = f2)
+        val a3 = sampleArt(id = "01F3", folderId = null)
+        val all = listOf(a1, a2, a3)
+
+        // 排除未分类
+        val fExUnsorted = Filter(excludedFolderIds = setOf(UNSORTED_FOLDER))
+        assertEquals(1, fExUnsorted.condCount)
+        assertEquals(setOf("01F1", "01F2"), fExUnsorted.apply(all, names, tax).map { it.id }.toSet())
+
+        // 同时排除未分类和原创
+        val fExMulti = Filter(excludedFolderIds = setOf(UNSORTED_FOLDER, f1))
+        assertEquals(listOf("01F2"), fExMulti.apply(all, names, tax).map { it.id })
+
+        // 预设往返保留 UNSORTED_FOLDER 空串，并清理已删文件夹
+        assertEquals("不含 未分类", FilterPresets.autoName(fExUnsorted, tax, tags, folders))
+        val decoded = FilterPresets.decode(FilterPresets.encode(listOf(FilterPreset("排文件夹", fExMulti))))
+        assertEquals(setOf(UNSORTED_FOLDER, f1), decoded.first().filter.excludedFolderIds)
+        val cleaned = FilterPresets.sanitize(
+            Filter(excludedFolderIds = setOf(UNSORTED_FOLDER, f1, "deleted_folder")),
+            tax,
+            tags,
+            folders,
+        )
+        assertEquals(setOf(UNSORTED_FOLDER, f1), cleaned.excludedFolderIds)
     }
 }

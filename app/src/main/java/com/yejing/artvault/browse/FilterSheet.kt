@@ -130,6 +130,7 @@ fun SheetDragHandleScope.FilterSheet(
 
     var worldId by remember { mutableStateOf(init.worldId) }
     var folderId by remember { mutableStateOf(init.folderId) }
+    var excludedFolderIds by remember { mutableStateOf(init.excludedFolderIds) }
     var roleIds by remember { mutableStateOf(init.roleIds) }
     var excludedRoleIds by remember { mutableStateOf(init.excludedRoleIds) }
     var roleMode by remember { mutableStateOf(init.roleMode) }
@@ -186,6 +187,7 @@ fun SheetDragHandleScope.FilterSheet(
     fun draft() = Filter(
         worldId = if (lockedKind != null) null else worldId,
         folderId = if (lockFolder) init.folderId else folderId,
+        excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
         roleIds = if (lockedKind != null) emptySet() else roleIds,
         excludedRoleIds = if (lockedKind != null) emptySet() else excludedRoleIds,
         roleMode = roleMode,
@@ -204,7 +206,7 @@ fun SheetDragHandleScope.FilterSheet(
 
     val scopeTotal = kindScoped.size
 
-    val count = remember(worldId, folderId, roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
+    val count = remember(worldId, folderId, excludedFolderIds, roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
         val t = System.nanoTime()
         val n = draft().apply(arts, names, tax).size
         android.util.Log.d(
@@ -316,13 +318,38 @@ fun SheetDragHandleScope.FilterSheet(
                     )
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        ChipPill("全部", selected = folderId == null, outlined = true) { folderId = null }
-                        ChipPill("未分类", selected = folderId == UNSORTED_FOLDER, outlined = true) {
-                            folderId = if (folderId == UNSORTED_FOLDER) null else UNSORTED_FOLDER
+                        ChipPill(
+                            "全部",
+                            selected = folderId == null && excludedFolderIds.isEmpty(),
+                            outlined = true,
+                        ) {
+                            folderId = null
+                            excludedFolderIds = emptySet()
                         }
-                        folders.all.filter { it.system == null }.forEach { f ->
-                            ChipPill(f.name, selected = folderId == f.id, outlined = true) {
-                                folderId = if (folderId == f.id) null else f.id
+                        val folderChoices = listOf(UNSORTED_FOLDER to "未分类") +
+                            folders.all.filter { it.system == null }.map { it.id to it.name }
+                        folderChoices.forEach { (fid, fname) ->
+                            val isInc = folderId == fid
+                            val isExc = fid in excludedFolderIds
+                            ChipPill(
+                                text = if (isExc) "−$fname" else fname,
+                                selected = isInc,
+                                excluded = isExc,
+                                outlined = true,
+                            ) {
+                                when {
+                                    isInc -> {
+                                        folderId = null
+                                        excludedFolderIds = excludedFolderIds + fid
+                                    }
+                                    isExc -> {
+                                        excludedFolderIds = excludedFolderIds - fid
+                                    }
+                                    else -> {
+                                        folderId = fid
+                                        excludedFolderIds = excludedFolderIds - fid
+                                    }
+                                }
                             }
                         }
                     }
