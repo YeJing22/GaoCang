@@ -240,7 +240,7 @@ fun <T : Any> AppSlidePageHost(
             progressProvider = {
                 when (phase) {
                     SlidePhase.Entering, SlidePhase.Exiting -> anim.value.coerceIn(0f, 1f)
-                    else -> 1f
+                    else -> if (settled == null) 0f else 1f
                 }
             }
         }
@@ -286,13 +286,13 @@ fun <T : Any> AppSlidePageHost(
         val curKey = cur?.let(keyOf)
         when {
             curKey == null && target != null -> {
-                settled = target
-                background = null
-                foregroundExiting = null
-                phase = SlidePhase.Entering
                 withContext(FixedMotionScale) {
                     anim.snapTo(0f)
                     coverState?.value = 0f
+                    settled = target
+                    background = null
+                    foregroundExiting = null
+                    phase = SlidePhase.Entering
                     anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate)) {
                         coverState?.value = value.coerceIn(0f, 1f)
                     }
@@ -305,13 +305,13 @@ fun <T : Any> AppSlidePageHost(
                     SlidePhase.Entering, SlidePhase.Exiting -> anim.value
                     else -> 1f
                 }
-                settled = cur
-                background = null
-                foregroundExiting = cur
-                phase = SlidePhase.Exiting
                 withContext(FixedMotionScale) {
                     anim.snapTo(startP)
                     coverState?.value = startP.coerceIn(0f, 1f)
+                    settled = cur
+                    background = null
+                    foregroundExiting = cur
+                    phase = SlidePhase.Exiting
                     anim.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) {
                         coverState?.value = value.coerceIn(0f, 1f)
                     }
@@ -323,25 +323,26 @@ fun <T : Any> AppSlidePageHost(
             }
             curKey != null && target != null && curKey != targetKey -> {
                 val isPop = rankOf(target) < rankOf(cur)
-                coverState?.value = 1f
                 if (!isPop) {
-                    background = cur
-                    foregroundExiting = null
-                    settled = target
-                    phase = SlidePhase.Pushing
                     withContext(FixedMotionScale) {
                         anim.snapTo(0f)
+                        coverState?.value = 1f
+                        background = cur
+                        foregroundExiting = null
+                        settled = target
+                        phase = SlidePhase.Pushing
                         anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
                     }
                     background = null
                     phase = SlidePhase.Idle
                 } else {
-                    foregroundExiting = cur
-                    background = target
-                    settled = target
-                    phase = SlidePhase.Popping
                     withContext(FixedMotionScale) {
                         anim.snapTo(1f)
+                        coverState?.value = 1f
+                        foregroundExiting = cur
+                        background = target
+                        settled = target
+                        phase = SlidePhase.Popping
                         anim.animateTo(0f, tween(205, easing = FastOutSlowInEasing))
                     }
                     foregroundExiting = null
@@ -497,11 +498,11 @@ fun AppDirectionalTabHost(
     LaunchedEffect(selectedIndex) {
         if (selectedIndex != settled) {
             val prev = outgoing ?: settled
-            dir = if (selectedIndex > settled) 1 else -1
-            outgoing = prev
-            settled = selectedIndex
             withContext(FixedMotionScale) {
                 anim.snapTo(0f)
+                dir = if (selectedIndex > settled) 1 else -1
+                outgoing = prev
+                settled = selectedIndex
                 anim.animateTo(1f, tween(230, easing = EmphasizedDecelerate))
             }
             outgoing = null
@@ -570,11 +571,11 @@ fun AppMainTabHost(
     LaunchedEffect(selectedTab) {
         if (selectedTab != settled) {
             val prev = outgoing ?: settled
-            dir = if (selectedTab > settled) 1 else -1
-            outgoing = prev
-            settled = selectedTab
             withContext(FixedMotionScale) {
                 anim.snapTo(0f)
+                dir = if (selectedTab > settled) 1 else -1
+                outgoing = prev
+                settled = selectedTab
                 anim.animateTo(1f, tween(240, easing = EmphasizedDecelerate))
             }
             outgoing = null

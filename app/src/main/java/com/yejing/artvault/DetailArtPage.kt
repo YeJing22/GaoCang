@@ -455,14 +455,22 @@ internal fun ProgressiveArtImage(
     val ctx = LocalContext.current
     val thumbFile = remember(ver?.blob) { ver?.let { lib.thumb(it) } }
     val fullFile = remember(ver?.blob, ver?.ext) { ver?.let { lib.image(it) } }
-    val fullModel = remember(fullFile, playGif, ver?.ext) {
-        if (!playGif && fullFile != null && ver?.ext.equals("gif", ignoreCase = true)) {
-            ImageRequest.Builder(ctx)
+    val isGif = ver?.ext.equals("gif", ignoreCase = true) ||
+        fullFile?.extension.equals("gif", ignoreCase = true)
+    val fullModel = remember(fullFile, playGif, isGif) {
+        when {
+            fullFile == null || !isGif -> fullFile
+            !playGif -> ImageRequest.Builder(ctx)
                 .data(fullFile)
                 .decoderFactory(coil.decode.BitmapFactoryDecoder.Factory())
+                .memoryCacheKey("${fullFile.path}#static")
+                .diskCachePolicy(coil.request.CachePolicy.DISABLED)
                 .build()
-        } else {
-            fullFile
+            else -> ImageRequest.Builder(ctx)
+                .data(fullFile)
+                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                .diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                .build()
         }
     }
     val hasDistinctThumb = thumbFile != null && fullFile != null && thumbFile != fullFile && thumbFile.isFile
@@ -481,10 +489,10 @@ internal fun ProgressiveArtImage(
     // 1. 底图已经是「box 尺寸」，所以只有当高清请求比 box 明显大（>1.1 倍）才值得解一次；
     // 2. 长边封顶 4096（再大就不是手机的像素了，纯烧内存）；
     // 3. 不超过源图本身的分辨率（超过等于让 Coil 帮我插值）。
-    val hdSize = remember(ver?.w, ver?.h, box, hdScale) {
+    val hdSize = remember(ver?.w, ver?.h, box, hdScale, isGif) {
         val srcW = ver?.w ?: 0
         val srcH = ver?.h ?: 0
-        if (hdScale <= 1.05f || box.width <= 0 || box.height <= 0 || srcW <= 0 || srcH <= 0) {
+        if (isGif || hdScale <= 1.05f || box.width <= 0 || box.height <= 0 || srcW <= 0 || srcH <= 0) {
             null
         } else {
             val fit = min(box.width.toFloat() / srcW, box.height.toFloat() / srcH)
