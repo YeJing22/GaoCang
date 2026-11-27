@@ -378,7 +378,7 @@ fun RoleScreen(
                 Text(
                     listOfNotNull(
                         tax.worldName(role.worldId) ?: "未归入世界观",
-                        "${roleArts.size} 件" + if (showExtra && extra.isNotEmpty()) "（含 ${extra.size} 件二次创作）" else "",
+                        "${roleArts.size} 件" + if (showExtra && extra.isNotEmpty()) "（含 ${extra.size} 件非稿件）" else "",
                         if (spend > 0) "合计 ¥$spend" else null,
                     ).joinToString("  ·  "),
                     style = T.label,
@@ -596,13 +596,13 @@ fun RoleScreen(
             ) {
                 if (extra.isNotEmpty()) {
                     item {
-                        ChipPill("含二次创作（${extra.size}）", selected = showExtra) {
+                        ChipPill("含非稿件（${extra.size}）", selected = showExtra) {
                             if (selecting) return@ChipPill
                             showExtra = !showExtra
                             // 光靠高亮和数字变化太容易被忽略，明说一句现在有几件
                             toast(
                                 ctx,
-                                if (showExtra) "含二次创作，共 ${counted.size + extra.size} 件"
+                                if (showExtra) "含非稿件，共 ${counted.size + extra.size} 件"
                                 else "只看普通稿，共 ${counted.size} 件",
                             )
                         }
