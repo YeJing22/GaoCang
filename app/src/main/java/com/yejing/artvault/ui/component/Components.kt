@@ -69,6 +69,8 @@ import com.yejing.artvault.Paper
 import com.yejing.artvault.RimBrush
 import com.yejing.artvault.T
 import com.yejing.artvault.ThemeState
+import com.yejing.artvault.Warn
+import com.yejing.artvault.WarnC
 import com.yejing.artvault.pressBounce
 import com.yejing.artvault.rememberAppColorAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -80,6 +82,7 @@ import androidx.compose.runtime.remember
 fun ChipPill(
     text: String,
     selected: Boolean = false,
+    excluded: Boolean = false,
     modifier: Modifier = Modifier,
     /** 右侧的次要数字，例如世界观胶囊上的件数。比正文小一档、弱一档 */
     badge: String? = null,
@@ -89,9 +92,30 @@ fun ChipPill(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val bgColor by rememberAppColorAsState(if (selected) Accent else CardBg, 180)
-    val bdColor by rememberAppColorAsState(if (selected) Accent else Outline, 180)
-    val txtColor by rememberAppColorAsState(if (selected) OnAccent else OnMid, 180)
+    val bgColor by rememberAppColorAsState(
+        when {
+            selected -> Accent
+            excluded -> WarnC
+            else -> CardBg
+        },
+        180,
+    )
+    val bdColor by rememberAppColorAsState(
+        when {
+            selected -> Accent
+            excluded -> Warn.copy(alpha = 0.55f)
+            else -> Outline
+        },
+        180,
+    )
+    val txtColor by rememberAppColorAsState(
+        when {
+            selected -> OnAccent
+            excluded -> Warn
+            else -> OnMid
+        },
+        180,
+    )
     val clickMod = if (onLongClick == null) {
         Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
     } else {
@@ -118,7 +142,7 @@ fun ChipPill(
             text,
             style = T.label,
             color = txtColor,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (selected || excluded) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -126,7 +150,11 @@ fun ChipPill(
             Text(
                 badge,
                 style = T.micro,
-                color = if (selected) OnAccent.copy(alpha = 0.62f) else Muted,
+                color = when {
+                    selected -> OnAccent.copy(alpha = 0.62f)
+                    excluded -> Warn.copy(alpha = 0.72f)
+                    else -> Muted
+                },
                 maxLines = 1,
             )
         }

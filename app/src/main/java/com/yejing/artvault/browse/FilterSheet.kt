@@ -54,6 +54,8 @@ import com.yejing.artvault.Outline
 import com.yejing.artvault.Filter
 import com.yejing.artvault.FilterPreset
 import com.yejing.artvault.FilterPresets
+import com.yejing.artvault.load
+import com.yejing.artvault.save
 import com.yejing.artvault.Mint
 import com.yejing.artvault.MintC
 import com.yejing.artvault.Paper
@@ -128,6 +130,7 @@ fun SheetDragHandleScope.FilterSheet(
     var roleMode by remember { mutableStateOf(init.roleMode) }
     // 叫 selTags：tags 是 TagBook 参数名，别遮住它
     var selTags by remember { mutableStateOf(init.tags) }
+    var excludedTags by remember { mutableStateOf(init.excludedTags) }
     var query by remember { mutableStateOf(init.query) }
     var gaps by remember { mutableStateOf(init.gaps) }
     var priceMin by remember { mutableStateOf(init.priceMin?.toString() ?: "") }
@@ -157,6 +160,7 @@ fun SheetDragHandleScope.FilterSheet(
         roleIds = if (lockedKind != null) emptySet() else roleIds,
         roleMode = roleMode,
         tags = selTags,
+        excludedTags = excludedTags,
         gaps = gaps,
         query = query.trim(),
         priceMin = priceMin.trim().toLongOrNull(),
@@ -170,7 +174,7 @@ fun SheetDragHandleScope.FilterSheet(
 
     val scopeTotal = kindScoped.size
 
-    val count = remember(worldId, folderId, roleIds, roleMode, selTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
+    val count = remember(worldId, folderId, roleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
         val t = System.nanoTime()
         val n = draft().apply(arts, names, tax).size
         android.util.Log.d(
@@ -376,8 +380,32 @@ fun SheetDragHandleScope.FilterSheet(
                     SectionLabel("标签")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         tags0.forEach { (t, n) ->
-                            ChipPill(if (n > 1) "$t $n" else t, selected = t in selTags, outlined = true) {
-                                selTags = if (t in selTags) selTags - t else selTags + t
+                            val isInc = t in selTags
+                            val isExc = t in excludedTags
+                            val label = when {
+                                isExc && n > 1 -> "−$t $n"
+                                isExc -> "−$t"
+                                n > 1 -> "$t $n"
+                                else -> t
+                            }
+                            ChipPill(
+                                text = label,
+                                selected = isInc,
+                                excluded = isExc,
+                                outlined = true,
+                            ) {
+                                when {
+                                    isInc -> {
+                                        selTags = selTags - t
+                                        excludedTags = excludedTags + t
+                                    }
+                                    isExc -> {
+                                        excludedTags = excludedTags - t
+                                    }
+                                    else -> {
+                                        selTags = selTags + t
+                                    }
+                                }
                             }
                         }
                     }

@@ -507,4 +507,53 @@ class CoreDataTest {
         assertEquals(setOf("a", "b"), groups.first().arts.map { it.id }.toSet())
         assertEquals(4, groups.first().avgDistance)
     }
+
+    @Test
+    fun `filter excludedTags excludes single or multiple tags and round-trips in presets`() {
+        val vault = tmp.newFolder("filter_vault")
+        val tax = Taxonomy(File(vault, "meta/taxonomy.json"))
+        val artists = ArtistBook.load(vault)
+        val tags = TagBook.load(vault)
+        val folders = FolderBook.load(vault)
+        val tStand = tags.ensure("立绘")!!
+        val tDraft = tags.ensure("草稿")!!
+        val tDoodle = tags.ensure("涂鸦")!!
+        val names = VaultNames(artists, tags)
+
+        val a1 = sampleArt(id = "01A", title = "立绘成图").copy(tagIds = listOf(tStand))
+        val a2 = sampleArt(id = "01B", title = "立绘草稿").copy(tagIds = listOf(tStand, tDraft))
+        val a3 = sampleArt(id = "01C", title = "涂鸦").copy(tagIds = listOf(tDoodle))
+        val a4 = sampleArt(id = "01D", title = "无标签").copy(tagIds = emptyList())
+        val all = listOf(a1, a2, a3, a4)
+
+        // 排除单个标签
+        val fSingle = Filter(excludedTags = setOf("草稿"))
+        assertEquals(1, fSingle.condCount)
+        assertEquals(setOf("01A", "01C", "01D"), fSingle.apply(all, names, tax).map { it.id }.toSet())
+
+        // 排除多个标签（NOR：只要命中任意一个就不展示）
+        val fMulti = Filter(excludedTags = setOf("草稿", "涂鸦"))
+        assertEquals(setOf("01A", "01D"), fMulti.apply(all, names, tax).map { it.id }.toSet())
+
+        // 复合筛选：包含「立绘」且排除「草稿」
+        val fCombo = Filter(tags = setOf("立绘"), excludedTags = setOf("草稿"))
+        assertEquals(2, fCombo.condCount)
+        assertEquals(listOf("01A"), fCombo.apply(all, names, tax).map { it.id })
+
+        // 预设序列化、自动命名与清理失效标签
+        assertEquals("不含 草稿", FilterPresets.autoName(fSingle, tax, tags, folders))
+        val encoded = FilterPresets.encode(listOf(FilterPreset("测试", fCombo)))
+        val decoded = FilterPresets.decode(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals(setOf("立绘"), decoded.first().filter.tags)
+        assertEquals(setOf("草稿"), decoded.first().filter.excludedTags)
+
+        val cleaned = FilterPresets.sanitize(
+            Filter(excludedTags = setOf("草稿", "已删标签")),
+            tax,
+            tags,
+            folders,
+        )
+        assertEquals(setOf("草稿"), cleaned.excludedTags)
+    }
 }
