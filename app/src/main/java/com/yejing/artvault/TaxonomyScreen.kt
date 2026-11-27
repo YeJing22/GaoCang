@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,6 +116,10 @@ fun TaxonomyScreen(
     onFilterTag: (String) -> Unit = {},
     artists: ArtistBook,
     tags: TagBook,
+    /** 从标签页跳去稿库看稿再回到分类 tab 时，保持停留在标签子页与原滚动位置 */
+    resumeTagPage: Boolean = false,
+    onConsumeResumeTag: () -> Unit = {},
+    tagListState: LazyListState = rememberLazyListState(),
     onBack: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -121,7 +127,7 @@ fun TaxonomyScreen(
 
     BackHandler { onBack() }
 
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(if (resumeTagPage) 1 else 0) }
     var addWorld by remember { mutableStateOf(false) }
     var orderingWorlds by remember { mutableStateOf(false) }
     var addFolder by remember { mutableStateOf(false) }
@@ -129,7 +135,14 @@ fun TaxonomyScreen(
     var orderingFolders by remember { mutableStateOf(false) }
     var orderingNonArtFolders by remember { mutableStateOf(false) }
     /** 画师段内部的子段：0 = 画师，1 = 标签 */
-    var entityTab by remember { mutableIntStateOf(0) }
+    var entityTab by remember { mutableIntStateOf(if (resumeTagPage) 1 else 0) }
+    LaunchedEffect(Unit) {
+        if (resumeTagPage) {
+            onConsumeResumeTag()
+        } else {
+            tagListState.scrollToItem(0)
+        }
+    }
     /** 正在改名的画师（null = 没有弹窗） */
     var renamingArtist by remember { mutableStateOf<ArtistEntity?>(null) }
     /** 正在合并的画师（null = 没有弹窗） */
@@ -322,7 +335,9 @@ fun TaxonomyScreen(
             selectedIndex = tab,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { page ->
+            val pageListState = if (page == 1 && entityTab == 1) tagListState else rememberLazyListState()
             LazyColumn(
+                state = pageListState,
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,

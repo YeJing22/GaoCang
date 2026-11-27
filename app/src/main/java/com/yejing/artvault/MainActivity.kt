@@ -355,6 +355,9 @@ private fun Root(
 
     var screen by remember { mutableStateOf<Screen?>(null) }
     var tab by remember { mutableIntStateOf(0) }
+    /** 从「分类 → 标签」点标签跳去稿库看稿后，再切回分类 tab 时恢复到标签子页与原滚动位置 */
+    var resumeTagPage by remember { mutableStateOf(false) }
+    val taxonomyTagListState = androidx.compose.foundation.lazy.rememberLazyListState()
     /** 当前打开的角色独立页；非空时盖住底栏与角色库 */
     var roleViewId by remember { mutableStateOf<String?>(null) }
     /**
@@ -1190,9 +1193,15 @@ private fun Root(
                                         artistOpenId = null
                                         artistView = id
                                     },
-                                    onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
+                                    onFilterTag = { tag ->
+                                        resumeTagPage = true
+                                        filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort))
+                                    },
                                     artists = s.artists,
                                     tags = s.tags,
+                                    resumeTagPage = resumeTagPage,
+                                    onConsumeResumeTag = { resumeTagPage = false },
+                                    tagListState = taxonomyTagListState,
                                 )
 
                                 2 -> StatsScreen(
