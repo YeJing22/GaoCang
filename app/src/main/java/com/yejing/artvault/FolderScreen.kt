@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -294,6 +295,21 @@ fun FolderScreen(
         } else if (!gridReady) {
             Spacer(Modifier.fillMaxWidth().weight(1f))
         } else {
+            // 统计每件条目关联到的不重复对方条目数（双向/单向均计入，普通稿件与非稿件文件夹统一显示右下角 ⇄N 角标）
+            val linkCounts by produceState<Map<String, Int>>(emptyMap(), arts) {
+                value = withContext(Dispatchers.Default) {
+                    val peers = HashMap<String, HashSet<String>>()
+                    arts.forEach { src ->
+                        src.links.forEach { l ->
+                            if (l.targetId != src.id) {
+                                peers.getOrPut(src.id) { HashSet() }.add(l.targetId)
+                                peers.getOrPut(l.targetId) { HashSet() }.add(src.id)
+                            }
+                        }
+                    }
+                    peers.mapValues { it.value.size }
+                }
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyVerticalGrid(
                     state = gridState,
@@ -317,6 +333,7 @@ fun FolderScreen(
                             lib = lib,
                             selecting = selecting,
                             selected = drag.isSelected(art),
+                            backlinkCount = linkCounts[art.id] ?: 0,
                             // 长按留给库（传 {} 会和库抢超时，拖选失效）；
                             // 长按抬手被当成点击的问题由 ArtCard 内部吞 up 解决
                             onLongClick = null,

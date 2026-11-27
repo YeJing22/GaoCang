@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -164,6 +165,9 @@ fun RoleScreen(
     val selecting = drag.inSelectionMode
 
     var showExtra by remember(roleId) { mutableStateOf(false) }
+    /** 折叠关系栏与设定图/服设栏，增大下方稿件网格的可滑动区域 */
+    var extrasCollapsed by remember(roleId) { mutableStateOf(false) }
+    var outfitsCollapsed by remember(roleId) { mutableStateOf(false) }
     fun hasRole(a: Art): Boolean = roleId in a.roleIds
     val counted = remember(arts, roleId) { arts.filter { hasRole(it) && it.counted } }
     val extra = remember(arts, roleId) { arts.filter { hasRole(it) && !it.counted } }
@@ -299,6 +303,27 @@ fun RoleScreen(
             }
         }
 
+        // ── 角色衣柜：提前计算，便于头部决定是否显示「收起 / 展开」入口 ──
+        val outfitSheets = remember(arts, roleId) {
+            val refLabels = setOf("设定图", "公式立绘")
+            val artCounts = HashMap<String, Int>()
+            val totalCounts = HashMap<String, Int>()
+            arts.forEach { src ->
+                src.links.forEach { l ->
+                    if (l.label in refLabels) {
+                        totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
+                        if (src.kind == ArtKind.Artwork) {
+                            artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+            arts.filter { a -> roleId in a.roleIds && (totalCounts[a.id] ?: 0) > 0 }
+                .sortedByDescending { totalCounts[it.id] ?: 0 }
+                .map { sheet -> Triple(sheet, artCounts[sheet.id] ?: 0, totalCounts[sheet.id] ?: 0) }
+        }
+        val hasCollapsibleExtras = tax.roles.size >= 2 || outfitSheets.isNotEmpty()
+
         Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -362,6 +387,20 @@ fun RoleScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!selecting && hasCollapsibleExtras) {
+                Spacer(Modifier.width(Space.xs))
+                Text(
+                    if (extrasCollapsed) "展开 ▾" else "收起 ▴",
+                    style = T.micro,
+                    color = OnMid,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(CardBg)
+                        .border(0.8.dp, Outline, RoundedCornerShape(50))
+                        .clickable { extrasCollapsed = !extrasCollapsed }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+            }
         }
 
         // ── 人际关系横条：按对方角色合并展示（双单向合为 1 颗胶囊），最多显示前 2 位，其余省略 ──
@@ -378,177 +417,167 @@ fun RoleScreen(
         }
         val visiblePeers = remember(groupedRelations) { groupedRelations.take(2) }
         val hiddenPeerCount = (groupedRelations.size - visiblePeers.size).coerceAtLeast(0)
-        if (!selecting && tax.roles.size >= 2) {
-            LazyRow(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(visiblePeers.size, key = { visiblePeers[it].first.id }) { idx ->
-                    val (other, rels) = visiblePeers[idx]
-                    val av = tax.avatarFile(other)
-                    val mergedLabel = rels.map { it.label }.distinct().joinToString(" / ")
-                    Row(
+        AnimatedVisibility(visible = !selecting && !extrasCollapsed && hasCollapsibleExtras) {
+            Column(Modifier.fillMaxWidth()) {
+                if (tax.roles.size >= 2) {
+                    LazyRow(
                         Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(CardBg)
-                            .border(0.8.dp, Outline, RoundedCornerShape(50))
-                            .clickable { inspectingOther = other }
-                            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(AccentC),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (av != null) {
-                                AsyncImage(
-                                    model = av,
-                                    contentDescription = other.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Text(other.name.take(1), style = T.micro, color = Accent)
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(mergedLabel, style = T.micro, color = Amber, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(" · ${other.name}", style = T.micro, color = Paper, maxLines = 1)
-                    }
-                }
-                if (hiddenPeerCount > 0) {
-                    item(key = "rel_more") {
-                        Text(
-                            "+$hiddenPeerCount",
-                            style = T.micro,
-                            color = OnMid,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(CHigh)
-                                .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                .clickable { onOpenRoleGraph(roleId) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-                if (root != null) {
-                    item(key = "rel_add") {
-                        Text(
-                            "＋关系",
-                            style = T.micro,
-                            color = Accent,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(AccentC)
-                                .border(0.8.dp, AccentC2, RoundedCornerShape(50))
-                                .clickable {
-                                    addingRelTarget = null
-                                    addingRel = true
+                        items(visiblePeers.size, key = { visiblePeers[it].first.id }) { idx ->
+                            val (other, rels) = visiblePeers[idx]
+                            val av = tax.avatarFile(other)
+                            val mergedLabel = rels.map { it.label }.distinct().joinToString(" / ")
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(CardBg)
+                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                    .clickable { inspectingOther = other }
+                                    .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentC),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (av != null) {
+                                        AsyncImage(
+                                            model = av,
+                                            contentDescription = other.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(other.name.take(1), style = T.micro, color = Accent)
+                                    }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-                item(key = "rel_graph") {
-                    Text(
-                        "关系网 ›",
-                        style = T.micro,
-                        color = OnMid,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(CHigh)
-                            .border(0.8.dp, Outline, RoundedCornerShape(50))
-                            .clickable { onOpenRoleGraph(roleId) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
-
-        // ── 角色衣柜：自动聚合该角色被「设定图 / 公式立绘」关联指向的母图，一键直达该服设全部正稿 ──
-        val outfitSheets = remember(arts, roleId) {
-            val refLabels = setOf("设定图", "公式立绘")
-            val artCounts = HashMap<String, Int>()
-            val totalCounts = HashMap<String, Int>()
-            arts.forEach { src ->
-                src.links.forEach { l ->
-                    if (l.label in refLabels) {
-                        totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
-                        if (src.kind == ArtKind.Artwork) {
-                            artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
+                                Spacer(Modifier.width(6.dp))
+                                Text(mergedLabel, style = T.micro, color = Amber, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(" · ${other.name}", style = T.micro, color = Paper, maxLines = 1)
+                            }
+                        }
+                        if (hiddenPeerCount > 0) {
+                            item(key = "rel_more") {
+                                Text(
+                                    "+$hiddenPeerCount",
+                                    style = T.micro,
+                                    color = OnMid,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CHigh)
+                                        .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                        .clickable { onOpenRoleGraph(roleId) }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        if (root != null) {
+                            item(key = "rel_add") {
+                                Text(
+                                    "＋关系",
+                                    style = T.micro,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(AccentC)
+                                        .border(0.8.dp, AccentC2, RoundedCornerShape(50))
+                                        .clickable {
+                                            addingRelTarget = null
+                                            addingRel = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        item(key = "rel_graph") {
+                            Text(
+                                "关系网 ›",
+                                style = T.micro,
+                                color = OnMid,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(CHigh)
+                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                    .clickable { onOpenRoleGraph(roleId) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         }
                     }
                 }
-            }
-            arts.filter { a -> roleId in a.roleIds && (totalCounts[a.id] ?: 0) > 0 }
-                .sortedByDescending { totalCounts[it.id] ?: 0 }
-                .map { sheet -> Triple(sheet, artCounts[sheet.id] ?: 0, totalCounts[sheet.id] ?: 0) }
-        }
-        if (!selecting && outfitSheets.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                Text(
-                    "设定图 / 服设（${outfitSheets.size}）",
-                    style = T.micro,
-                    color = Muted,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
-                Spacer(Modifier.height(6.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(outfitSheets.size, key = { "sheet_${outfitSheets[it].first.id}" }) { idx ->
-                        val (sheet, artCnt, totalCnt) = outfitSheets[idx]
-                        val pv = sheet.primary
-                        Box(
+
+                if (outfitSheets.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                        Row(
                             Modifier
-                                .size(width = 68.dp, height = 86.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(CardBg)
-                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                .clickable { onOpenLinksView(sheet.id) },
+                                .fillMaxWidth()
+                                .clickable { outfitsCollapsed = !outfitsCollapsed }
+                                .padding(horizontal = 20.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (pv != null) {
-                                AsyncImage(
-                                    model = lib.thumb(pv),
-                                    contentDescription = sheet.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                            Text(
+                                "设定图 / 服设（${outfitSheets.size}）",
+                                style = T.micro,
+                                color = Muted,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (outfitsCollapsed) "▸" else "▾",
+                                style = T.micro,
+                                color = Muted,
+                            )
+                        }
+                        AnimatedVisibility(visible = !outfitsCollapsed) {
+                            Column {
+                                Spacer(Modifier.height(6.dp))
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(outfitSheets.size, key = { "sheet_${outfitSheets[it].first.id}" }) { idx ->
+                                        val (sheet, artCnt, totalCnt) = outfitSheets[idx]
+                                        val pv = sheet.primary
+                                        Box(
+                                            Modifier
+                                                .size(width = 68.dp, height = 86.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(CardBg)
+                                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                                .clickable { onOpenLinksView(sheet.id) },
+                                        ) {
+                                            if (pv != null) {
+                                                AsyncImage(
+                                                    model = lib.thumb(pv),
+                                                    contentDescription = sheet.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                            Text(
+                                                if (artCnt > 0) "${artCnt} 稿" else "${totalCnt} 联",
+                                                style = T.micro,
+                                                color = Accent,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(4.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            Text(
-                                if (artCnt > 0) "${artCnt} 稿" else "${totalCnt} 联",
-                                style = T.micro,
-                                color = Accent,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(4.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                            Text(
-                                sheet.title.ifBlank { "未命名" },
-                                style = T.micro,
-                                color = Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(Ink60)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
                         }
                     }
                 }
