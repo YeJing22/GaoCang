@@ -670,4 +670,22 @@ class CoreDataTest {
         )
         assertEquals(setOf(UNSORTED_FOLDER, f1), cleaned.excludedFolderIds)
     }
+
+    @Test
+    fun `merge unions tag_ids from all merged slots preserving primary order`() = runBlocking {
+        val vault = tmp.newFolder("merge_tags_vault")
+        val artDir = File(vault, "meta/artworks").apply { mkdirs() }
+        File(artDir, "01M1.json").writeText(
+            """{"id":"01M1","title":"主槽","tag_ids":["t1","t2"],"versions":[{"id":"v1","blob":"b1","label":"正图","ext":"png","w":10,"h":10,"is_primary":true}]}"""
+        )
+        File(artDir, "01M2.json").writeText(
+            """{"id":"01M2","title":"副槽","tag_ids":["t2","t3"],"versions":[{"id":"v2","blob":"b2","label":"差分","ext":"png","w":10,"h":10,"is_primary":true}]}"""
+        )
+        val res = ArtworkCommands.merge(vault, listOf("01M1", "01M2"), primaryId = "01M1")
+        assertTrue(res.ok)
+        val mergedJson = JSONObject(File(artDir, "01M1.json").readText())
+        val tagArr = mergedJson.getJSONArray("tag_ids")
+        val tagIds = (0 until tagArr.length()).map { tagArr.getString(it) }
+        assertEquals(listOf("t1", "t2", "t3"), tagIds)
+    }
 }

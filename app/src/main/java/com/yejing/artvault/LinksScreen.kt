@@ -448,7 +448,15 @@ fun ArtLinkPicker(
                     Spacer(Modifier.height(7.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("关系标签", style = T.micro, color = Muted)
+                    Text(
+                        when {
+                            sourceArts.size > 1 -> "所选是这批稿的"
+                            reverseDirection -> "本稿是所选的"
+                            else -> "所选是本稿的"
+                        },
+                        style = T.micro,
+                        color = Accent,
+                    )
                     Spacer(Modifier.width(8.dp))
                     Box(
                         Modifier
@@ -515,7 +523,11 @@ fun ArtLinkPicker(
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (reverseDirection) "对方视角" else "反向标签",
+                            when {
+                                reverseDirection -> "所选是本稿的"
+                                sourceArts.size > 1 -> "这批稿是所选的"
+                                else -> "本稿是所选的"
+                            },
                             style = T.micro,
                             color = Mint,
                         )
@@ -530,7 +542,7 @@ fun ArtLinkPicker(
                         ) {
                             if (reverseLabelInput.isEmpty()) {
                                 Text(
-                                    if (reverseDirection) "所选是本稿的…（如：正稿）" else "本稿是所选的…（如：正稿）",
+                                    "选填（如：正稿）",
                                     style = T.micro,
                                     color = Muted,
                                     maxLines = 1,
@@ -815,10 +827,14 @@ fun ArtLinkPicker(
             ) {
                 Column {
                     Text("已选 ${pickedArts.size}", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
-                    val bottomSummary = if (bidirectional) {
-                        "${labelInput.trim().ifBlank { "关联" }} ⇄ ${reverseLabelInput.trim().ifBlank { "关联" }}"
-                    } else {
-                        labelInput.trim().ifBlank { "普通关联" }
+                    val lbl = labelInput.trim()
+                    val revLbl = reverseLabelInput.trim()
+                    val bottomSummary = when {
+                        bidirectional -> "双向：${lbl.ifBlank { "关联" }} / ${revLbl.ifBlank { "关联" }}"
+                        lbl.isNotBlank() && sourceArts.size == 1 ->
+                            if (reverseDirection) "本稿是所选的「$lbl」" else "所选是本稿的「$lbl」"
+                        lbl.isNotBlank() -> "所选是这批稿的「$lbl」"
+                        else -> "普通关联"
                     }
                     Text(
                         bottomSummary,
@@ -1250,9 +1266,15 @@ fun ConfirmUnlinkDialog(
         shape = RoundedCornerShape(24.dp),
         title = { Text("取消关联？", style = T.titleSm, color = Paper) },
         text = {
-            val tagPart = if (label.isNotBlank()) "「$label」" else ""
+            val fromName = fromArt.title.ifBlank { "未命名" }
+            val toName = toArt.title.ifBlank { "未命名" }
+            val msg = if (label.isNotBlank()) {
+                "确定解除「$toName」是「$fromName」的「$label」这条关联吗？此操作可从操作历史撤销。"
+            } else {
+                "确定解除「$toName」与「$fromName」的关联吗？此操作可从操作历史撤销。"
+            }
             Text(
-                "确定解除「${fromArt.title.ifBlank { "未命名" }}」→「${toArt.title.ifBlank { "未命名" }}」的${tagPart}关联吗？此操作可从操作历史撤销。",
+                msg,
                 style = T.bodySm,
                 color = OnMid,
             )
@@ -1318,6 +1340,7 @@ fun LinkTwoArtsDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // 左侧显示主语（to），右侧显示所属（from），从左到右自然读作「左图 是 右图 的 …」
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1330,7 +1353,7 @@ fun LinkTwoArtsDialog(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CHigh),
                         ) {
-                            from.primary?.let { pv ->
+                            to.primary?.let { pv ->
                                 AsyncImage(
                                     model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(200).build(),
                                     contentDescription = null,
@@ -1340,10 +1363,13 @@ fun LinkTwoArtsDialog(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(fromName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(toName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (bidirectional) "⇄" else "→", style = T.titleSm, color = Accent)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(if (bidirectional) "互为" else "是…的", style = T.micro, color = Accent)
                         Text(
                             "互换",
                             style = T.micro,
@@ -1370,7 +1396,7 @@ fun LinkTwoArtsDialog(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CHigh),
                         ) {
-                            to.primary?.let { pv ->
+                            from.primary?.let { pv ->
                                 AsyncImage(
                                     model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(200).build(),
                                     contentDescription = null,
@@ -1380,7 +1406,7 @@ fun LinkTwoArtsDialog(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(toName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fromName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -1395,16 +1421,16 @@ fun LinkTwoArtsDialog(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val fwdText = if (label.trim().isNotBlank()) {
-                        "→ 「$toName」是「$fromName」的「${label.trim()}」"
+                        "「$toName」是「$fromName」的「${label.trim()}」"
                     } else {
-                        "→ 「$fromName」指向「$toName」（普通关联）"
+                        "「$toName」是「$fromName」的关联条目"
                     }
                     Text(fwdText, style = T.micro, color = Accent)
                     if (bidirectional) {
                         val revText = if (reverseLabel.trim().isNotBlank()) {
-                            "← 「$fromName」是「$toName」的「${reverseLabel.trim()}」"
+                            "「$fromName」是「$toName」的「${reverseLabel.trim()}」"
                         } else {
-                            "← 「$toName」指向「$fromName」（普通关联）"
+                            "「$fromName」是「$toName」的关联条目"
                         }
                         Text(revText, style = T.micro, color = Mint)
                     }
@@ -1415,9 +1441,9 @@ fun LinkTwoArtsDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (bidirectional) "正向标签（$fromName → $toName）" else "关系标签（选填）",
+                        "「$toName」是「$fromName」的",
                         style = T.micro,
-                        color = Muted,
+                        color = Accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -1468,7 +1494,7 @@ fun LinkTwoArtsDialog(
 
                 if (bidirectional) {
                     Text(
-                        "反向标签（$toName → $fromName）",
+                        "「$fromName」是「$toName」的",
                         style = T.micro,
                         color = Mint,
                         maxLines = 1,

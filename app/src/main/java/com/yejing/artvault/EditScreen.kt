@@ -416,7 +416,7 @@ fun EditScreen(
                 }
                 val linkSummary = when {
                     art.links.isEmpty() && backCount == 0 -> "顺手关联设定图、公式立绘或制品（不丢当前编辑）"
-                    else -> "已有出链 ${art.links.size} · 反向链接 $backCount，点击继续关联"
+                    else -> "已关联 ${art.links.size + backCount} 条，点击继续关联"
                 }
                 Row(
                     Modifier

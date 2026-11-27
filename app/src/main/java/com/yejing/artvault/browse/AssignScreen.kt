@@ -117,6 +117,7 @@ fun AssignScreen(
 
     // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
     val allArtwork = targets.all { it.kind == ArtKind.Artwork }
+    val allNonArt = targets.isNotEmpty() && targets.all { it.kind == ArtKind.NonArt }
     val artworkTargets = remember(targets) { targets.filter { it.kind == ArtKind.Artwork } }
     val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
     val canWorldRole = true
@@ -175,7 +176,8 @@ fun AssignScreen(
             ) {
                 if (!allArtwork) {
                     Text(
-                        "选中的里面包含非稿件：不记画师、平台与价格，这里可改世界观、角色、标签与时间。",
+                        if (allNonArt) "选中的全部是非稿件：可改世界观、角色、标签、非稿件分类与时间。"
+                        else "选中的里面包含非稿件：不记画师、平台与价格，这里可改世界观、角色、标签与时间。",
                         style = T.micro,
                         color = Muted,
                     )
@@ -224,6 +226,16 @@ fun AssignScreen(
                         ChipPill("不改", selected = folderPatch == null) { folderPatch = null }
                         ChipPill("未分类", selected = folderPatch == "") { folderPatch = "" }
                         folders.all.filter { it.system == null }.forEach { f ->
+                            ChipPill(f.name, selected = folderPatch == f.id) {
+                                folderPatch = if (folderPatch == f.id) null else f.id
+                            }
+                        }
+                    }
+                } else if (allNonArt && nonArtFolders.isNotEmpty()) {
+                    SectionLabel("非稿件分类")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        ChipPill("不改", selected = folderPatch == null) { folderPatch = null }
+                        nonArtFolders.forEach { f ->
                             ChipPill(f.name, selected = folderPatch == f.id) {
                                 folderPatch = if (folderPatch == f.id) null else f.id
                             }

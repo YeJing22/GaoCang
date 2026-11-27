@@ -79,7 +79,7 @@ fun SheetDragHandleScope.MergeSheet(
 
             SectionLabel("主条目", modifier = Modifier.padding(horizontal = 20.dp))
             Text(
-                "标题 / 世界观 / 角色 / 标签 / 日期都取它的",
+                "标题 / 世界观 / 角色 / 日期都取它的，标签会自动合并全部",
                 style = T.micro,
                 color = Muted,
                 modifier = Modifier.padding(horizontal = 20.dp)
