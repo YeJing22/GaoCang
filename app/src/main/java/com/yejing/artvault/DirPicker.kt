@@ -39,6 +39,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private val UNSAFE_APP_SCOPED_REGEX = Regex(
+    "(^|/)(android/(data|media|obb)|data/(data|user))(/|$)",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * 检测路径是否落在 `/Android/data`、`/Android/media`、`/Android/obb` 或系统私有数据目录内。
+ * 这类目录在应用卸载时会被系统连根清空，绝不能用作持久化稿仓目录。
+ */
+internal fun isUnsafeAppScopedPath(dir: File): Boolean {
+    val norm = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }.replace('\\', '/')
+    return UNSAFE_APP_SCOPED_REGEX.containsMatchIn(norm)
+}
+
 @Composable
 fun DirPickerDialog(
     start: File,
@@ -59,7 +73,8 @@ fun DirPickerDialog(
         }
     }
 
-    val ok = VaultLocator.isVault(cur)
+    val unsafeDir = isUnsafeAppScopedPath(cur)
+    val ok = !unsafeDir && VaultLocator.isVault(cur)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -118,7 +133,14 @@ fun DirPickerDialog(
                         }
                     }
                 }
-                if (!ok) {
+                if (unsafeDir) {
+                    Spacer(Modifier.height(Space.s))
+                    Text(
+                        "安全拦截：请勿将库放在 Android/data、Android/media 等系统受管目录下，卸载应用时系统会清空这些目录中的所有原图。请返回公共目录（如根目录、Pictures、Documents）。",
+                        style = T.micro,
+                        color = Warn,
+                    )
+                } else if (!ok) {
                     Spacer(Modifier.height(Space.s))
                     Text(
                         "当前目录不是已有库；可点下方「新建稿仓」在此创建，或进入包含 meta/artworks 的目录。",
@@ -130,7 +152,7 @@ fun DirPickerDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                if (!ok) {
+                if (!ok && !unsafeDir) {
                     TextButton(onClick = {
                         newName = "ArtVault"
                         creating = true

@@ -634,18 +634,34 @@ fun ScrollToTopButton(visible: Boolean, onClick: () -> Unit, modifier: Modifier 
  */
 @Composable
 internal fun GuessDateHint(text: String, onConfirm: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = T.micro, color = Muted, maxLines = 1)
-        Spacer(Modifier.width(Space.s))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = T.micro,
+            color = Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Spacer(Modifier.width(Space.xs))
         Box(
             Modifier
                 .clip(RoundedCornerShape(50))
                 .background(AccentC)
                 .border(1.dp, AccentC2, RoundedCornerShape(50))
                 .clickable(onClick = onConfirm)
-                .padding(horizontal = 9.dp, vertical = 3.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
         ) {
-            Text("就是这个", style = T.micro, color = Accent)
+            Text(
+                "就是这个",
+                style = T.micro,
+                color = Accent,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

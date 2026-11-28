@@ -206,26 +206,28 @@ fun TaxonomyScreen(
         m
     }
 
-    // 画师 / 标签的显示顺序：用得多的在前。必须在这儿算 ——
-    // LazyColumn 的 scope 是 LazyListScope，不是 @Composable，分支里调不了 remember。
-    val artistRows = remember(artists.all, artistWorks) {
-        artists.all.sortedByDescending { artistWorks.first[it.id] ?: 0 }
+    // 画师 / 标签排序与中文拼音分组仅在切到「画师·标签」(tab == 1) 时按需计算，
+    // 避免切到「分类」Tab 首帧在主线程同步跑数百项 ICU Collator 造成转场掉帧
+    val needEntityData = tab == 1
+    val artistRows = remember(needEntityData, artists.all, artistWorks) {
+        if (!needEntityData) emptyList()
+        else artists.all.sortedByDescending { artistWorks.first[it.id] ?: 0 }
     }
-    // 分类 → 画师页按首字母 / 拼音分组展示（与画师选择弹窗同一口径）
-    val artistGroups = remember(artists.all) {
-        groupByInitial(artists.all) { it.name }
+    val artistGroups = remember(needEntityData, artists.all) {
+        if (!needEntityData) emptyList() else groupByInitial(artists.all) { it.name }
     }
-    // 画师花费占比条的分母：算一次，行内不再对全表求 max
-    val maxArtistWorks = remember(artistWorks) { artistWorks.first.values.maxOrNull() ?: 0 }
-    val tagRows = remember(tags.all, tagWorks) {
-        tags.all.sortedByDescending { tagWorks[it.id] ?: 0 }
+    val maxArtistWorks = remember(needEntityData, artistWorks) {
+        if (!needEntityData) 0 else artistWorks.first.values.maxOrNull() ?: 0
     }
-    // 分类 → 标签页：存在自定义分组时按分组展示（未分组落底），否则按首字母 / 拼音分组展示
-    val tagGroups = remember(tags.all) {
-        groupByInitial(tags.all) { it.name }
+    val tagRows = remember(needEntityData, tags.all, tagWorks) {
+        if (!needEntityData) emptyList()
+        else tags.all.sortedByDescending { tagWorks[it.id] ?: 0 }
     }
-    val customTagSections = remember(tags.all, tags.groups, tagWorks) {
-        if (tags.groups.isEmpty()) {
+    val tagGroups = remember(needEntityData, tags.all) {
+        if (!needEntityData) emptyList() else groupByInitial(tags.all) { it.name }
+    }
+    val customTagSections = remember(needEntityData, tags.all, tags.groups, tagWorks) {
+        if (!needEntityData || tags.groups.isEmpty()) {
             null
         } else {
             val byGid = tags.all.groupBy { it.groupId }

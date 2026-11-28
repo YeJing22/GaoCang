@@ -26,26 +26,28 @@ android {
 
     defaultConfig {
         applicationId = "com.yejing.artvault"
-        minSdk = 28
+        minSdk = 30
         targetSdk = 35
         versionCode = 5
         versionName = "0.2.0"
     }
 
-    signingConfigs {
+    val releaseSign = signingConfigs.let { configs ->
         val storePath = propOrEnv("RELEASE_STORE_FILE")
         if (storePath != null) {
-            create("release") {
+            configs.create("release") {
                 storeFile = file(storePath)
                 storePassword = propOrEnv("RELEASE_STORE_PASSWORD")
                 keyAlias = propOrEnv("RELEASE_KEY_ALIAS")
                 keyPassword = propOrEnv("RELEASE_KEY_PASSWORD")
             }
-        }
+        } else null
     }
 
     buildTypes {
         debug {
+            // 测试包独立 applicationId（com.yejing.artvault.comstore），可与真机正式版「稿仓」并存
+            applicationIdSuffix = ".comstore"
         }
         release {
             isMinifyEnabled = true
@@ -54,7 +56,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            if (releaseSign != null) {
+                signingConfig = releaseSign
+            }
+        }
+        // 真机流畅测试包：开启完整 R8 优化与非 Debuggable 模式（动画帧率与正式版完全一致），
+        // 同时保持 .comstore 独立包名并使用本机 debug 签名以便直接覆盖安装测试
+        create("staging") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".comstore"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug", "release")
         }
     }
 
@@ -76,6 +88,10 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
 }
 
 dependencies {

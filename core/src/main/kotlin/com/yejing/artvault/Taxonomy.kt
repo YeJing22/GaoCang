@@ -98,7 +98,7 @@ class Taxonomy(private val file: File?) {
      */
     private fun persist(): Boolean {
         val f = file ?: run {
-            android.util.Log.w("GaoCangTax", "persist skipped: file == null")
+            VaultLog.w("GaoCangTax", "persist skipped: file == null")
             return false
         }
         val o = JSONObject()
@@ -132,7 +132,7 @@ class Taxonomy(private val file: File?) {
         }
         f.parentFile?.mkdirs()
         val ok = writeJsonAtomic(f, o)
-        android.util.Log.d(
+        VaultLog.d(
             "GaoCangTax",
             "persist ${if (ok) "ok" else "FAILED"} ${f.absolutePath} worlds=${worlds.size} roles=${roles.size}",
         )
@@ -246,13 +246,11 @@ class Taxonomy(private val file: File?) {
      * **不动稿件引用**——那是 [EntityCommands.deleteWorld] 的活（它改完实体立刻扫稿件）。
      * 别直接调这个方法，否则稿件上会留下一堆悬空 world_id。
      */
-    internal fun deleteWorldEntity(id: String) {
+    fun deleteWorldEntity(id: String) {
         val before = worlds.size
         worlds = worlds.filterNot { it.id == id }
         roles = roles.map { if (it.worldId == id) it.copy(worldId = null) else it }
-        android.util.Log.d("GaoCangTax", "deleteWorld id=$id worlds $before -> ${worlds.size}")
-        // 写盘失败必须让调用方知道。以前这里丢掉返回值：内存已经删了、文件没删，
-        // 事务再一回滚，表现就是「界面上删掉了，退出重进又回来」，而且一声不响。
+        VaultLog.d("GaoCangTax", "deleteWorld id=$id worlds $before -> ${worlds.size}")
         if (!persist()) throw java.io.IOException("taxonomy.json 写入失败")
     }
 
@@ -261,10 +259,10 @@ class Taxonomy(private val file: File?) {
      *
      * **不动稿件引用**——见 [EntityCommands.deleteRole]。
      */
-    internal fun deleteRoleEntity(id: String): Boolean = deleteRoleEntities(setOf(id))
+    fun deleteRoleEntity(id: String): Boolean = deleteRoleEntities(setOf(id))
 
     /** 批量版：先写盘（同时清理涉及被删角色的关系边），成功后才删头像文件 */
-    internal fun deleteRoleEntities(ids: Set<String>): Boolean {
+    fun deleteRoleEntities(ids: Set<String>): Boolean {
         if (ids.isEmpty()) return true
         val victims = roles.filter { it.id in ids }
         if (victims.isEmpty()) return true
@@ -408,7 +406,7 @@ private fun JSONArray?.objects(): List<JSONObject> {
 }
 
 /** 把 string_array 这类字段安全读出来 */
-internal fun JSONObject.strList(key: String): List<String> {
+fun JSONObject.strList(key: String): List<String> {
     val a = optJSONArray(key) ?: return emptyList()
     return (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
 }

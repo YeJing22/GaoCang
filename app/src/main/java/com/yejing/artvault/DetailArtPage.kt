@@ -322,7 +322,8 @@ private fun ImageBlock(
                         ver = ver,
                         lib = lib,
                         modifier = Modifier.fillMaxSize(),
-                        playGif = LocalAutoPlayGif.current,
+                        // 转场推拉动画飞行期间暂缓启动多帧 GIF 解码，落地瞬间自动起播，消除进出详情页掉帧
+                        playGif = LocalAutoPlayGif.current && !LocalPageTransitioning.current,
                     )
                 }
             }

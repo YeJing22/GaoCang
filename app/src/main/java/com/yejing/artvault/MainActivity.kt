@@ -223,6 +223,7 @@ private suspend fun load(ctx: Context, prefs: Prefs): Screen {
     if (root != null) {
         // 先把上次没走完的操作回滚掉，再读库——否则会把「合并到一半」的状态读进内存
         OperationJournal.recover(root)
+        runCatching { cleanStaleStagingParts(root) }
         val artworksDir = File(root, "meta/artworks")
         val lib = Library(artworksDir, File(root, "thumbs"), File(root, "blobs"), demo = false)
         val cached = LibraryCache.tryLoad(ctx, root, artworksDir)
@@ -460,6 +461,19 @@ private fun Root(
     var mirrorOrphans by remember { mutableStateOf<List<String>?>(null) }
     // 取消标志用 AtomicBoolean：它在 IO 线程被循环读取，Compose 的 state 跨线程读不安全
     val mirrorStop = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var showFolderScan by remember { mutableStateOf(false) }
+    var folderScanBusy by remember { mutableStateOf(false) }
+    val folderScanStop = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    DisposableEffect(mirrorBusy || folderScanBusy) {
+        val win = (ctx as? android.app.Activity)?.window
+        if (mirrorBusy || folderScanBusy) {
+            win?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            win?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     /**
      * 批量写入的进行中状态。放 Root 而不是放到各个 sheet 里：
@@ -705,7 +719,7 @@ private fun Root(
         (showFilter || mergeTargets != null || deleteTargets != null)
 
     val fullOpen = s0 != null &&
-        (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker ||
+        (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker || showFolderScan ||
             searchOpen || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
             folderView != null || artistView != null || showTrash || showHistory ||
             linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
@@ -738,6 +752,7 @@ private fun Root(
                 mediaMode = null
             }
             showDirPicker -> showDirPicker = false
+            showFolderScan -> showFolderScan = false
             linkedArtId != null -> {
                 val prev = linkedArtId
                 linkedArtId = null
@@ -1103,6 +1118,24 @@ private fun Root(
         val folderCover = remember { CoverProgressState() }
         val fullCover = remember { CoverProgressState() }
 
+        fun requestFolderScan(sc: Screen) {
+            when {
+                !sc.hasPerm -> {
+                    toast(ctx, "请先授予所有文件访问权限")
+                    openAllFilesSettings(ctx)
+                }
+                sc.demo || sc.root == null -> {
+                    toast(ctx, "请先选择或新建一个本地稿仓目录")
+                    showDirPicker = true
+                }
+                !folderScanBusy -> {
+                    showMedia = false
+                    mediaMode = null
+                    showFolderScan = true
+                }
+            }
+        }
+
         if (s == null) {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center).size(28.dp),
@@ -1157,6 +1190,7 @@ private fun Root(
                             lastCleanedId = lastCleanedId,
                             lastStarredId = lastStarredId,
                             isActiveTab = tab == 0,
+                            onOpenFolderScan = { requestFolderScan(s) },
                         )
                     },
                     otherTabContent = { page ->
@@ -1238,6 +1272,7 @@ private fun Root(
                                     onOpenHistory = { showHistory = true },
                                     onOpenDoctor = { showDoctor = true },
                                     onOpenSimilar = { showSimilar = true },
+                                    onOpenFolderScan = { requestFolderScan(s) },
                                     lib = s.lib,
                                     arts = s.arts,
                                     tax = s.tax,
@@ -1729,6 +1764,9 @@ private fun Root(
                 // 库内自产目录不进选择器：镜像刚写完就是最新的 DATE_ADDED，
                 // 不排除会整屏堆在最前面（用户实际踩到）
                 excludeDirs = s.root?.let { Mirror.generatedDirs(it) } ?: emptyList(),
+                onOpenFolderScan = if (mediaMode == MediaMode.NewArtwork && senseCaptureDraft == null && !s.demo && s.root != null) {
+                    { requestFolderScan(s) }
+                } else null,
                 onClose = {
                     showMedia = false
                     mediaMode = null
@@ -2514,6 +2552,58 @@ private fun Root(
             )
         }
 
+        if (showFolderScan && s != null && s.root != null) {
+            FolderBatchImportFlow(
+                vaultRoot = s.root,
+                arts = s.arts,
+                tax = s.tax,
+                artists = s.artists,
+                tags = s.tags,
+                folders = s.folders,
+                onDismiss = { showFolderScan = false },
+                onStartImport = { images, opts ->
+                    val r = s.root
+                    showFolderScan = false
+                    folderScanStop.set(false)
+                    folderScanBusy = true
+                    busy = Busy("正在扫描入库", 0, images.size)
+                    scope.launch {
+                        val res = try {
+                            runFolderBatchImport(
+                                ctx = ctx,
+                                root = r,
+                                images = images,
+                                opts = opts,
+                                arts = s.arts,
+                                artists = s.artists,
+                                tags = s.tags,
+                                folders = s.folders,
+                                tax = s.tax,
+                                shouldStop = { folderScanStop.get() },
+                                onProgress = { d, t ->
+                                    scope.launch { busy = Busy("正在扫描入库", d, t) }
+                                },
+                            )
+                        } finally {
+                            folderScanBusy = false
+                            busy = null
+                        }
+                        tick++
+                        val msg = buildString {
+                            if (res.cancelled) append("已中止：")
+                            append("入库 ${res.done} 件")
+                            if (res.skipped > 0) append(" · 跳过重复 ${res.skipped} 张")
+                            if (res.failed > 0) {
+                                append(" · 失败 ${res.failed} 张")
+                                res.firstError?.let { append("（$it）") }
+                            }
+                        }
+                        toast(ctx, msg)
+                    }
+                },
+            )
+        }
+
         linkTwoTargets?.let { (a, b) ->
             val sc = screen
             if (sc == null) {
@@ -2835,8 +2925,11 @@ private fun Root(
         // 批量写入的遮罩压在最上层：它出现时下面的网格、动作条、sheet 都不该能被点到
         BusyOverlay(
             busy,
-            // 只有全量同步能取消：其他写入是秒级、取消语义不清
-            onCancel = if (mirrorBusy) ({ mirrorStop.set(true) }) else null,
+            onCancel = when {
+                mirrorBusy -> ({ mirrorStop.set(true) })
+                folderScanBusy -> ({ folderScanStop.set(true) })
+                else -> null
+            },
         )
     }
 

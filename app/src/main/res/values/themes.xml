@@ -1,8 +1,8 @@
 <resources>
-    <style name="Theme.ArtVault" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF141413</item>
-        <item name="android:statusBarColor">#FF141413</item>
-        <item name="android:navigationBarColor">#FF141413</item>
-        <item name="android:windowLightStatusBar">false</item>
+    <style name="Theme.ArtVault" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF6F3EE</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

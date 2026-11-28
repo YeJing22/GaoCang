@@ -79,8 +79,15 @@ object OperationJournal {
     @Volatile
     private var opAt: Long = 0
 
-    private fun journalDir(root: File) = File(root, ".artvault/journal")
-    private fun undoDir(root: File) = File(root, ".artvault/undo")
+    /**
+     * 本机日志目录解析器：默认落在 `<vaultRoot>/.artvault`（Android 保持兼容），
+     * 桌面端可指向本机数据目录，避免未配 `.stignore` 时与手机端互相覆盖操作日志。
+     */
+    @Volatile
+    var journalRootResolver: (File) -> File = { File(it, ".artvault") }
+
+    private fun journalDir(root: File) = File(journalRootResolver(root), "journal")
+    private fun undoDir(root: File) = File(journalRootResolver(root), "undo")
     private fun journalFile(root: File, id: String) = File(journalDir(root), "$id.json")
     private fun recordFile(root: File, id: String) = File(undoDir(root), "$id.json")
 
@@ -373,15 +380,5 @@ object OperationJournal {
     }
 
     /** 原子写纯文本：undo 的快照是完整 JSON 文本，不需要过 normalize / rev */
-    private fun writeRaw(f: File, text: String): Boolean {
-        val parent = f.parentFile ?: return false
-        parent.mkdirs()
-        val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
-        return runCatching {
-            tmp.writeText(text)
-            val ok = tmp.renameTo(f)
-            if (!ok) tmp.delete()
-            ok
-        }.getOrDefault(false)
-    }
+    private fun writeRaw(f: File, text: String): Boolean = writeRawAtomic(f, text)
 }

@@ -96,6 +96,13 @@ class CoreDataTest {
         )
         assertFalse(okVers.matchesGap(Gap.NoVerLabel))
 
+        // Gap.NoTime: 只要 dateGuessed = true（无论是否带时分秒）或 receivedAt 为空均命中；确认后不命中
+        assertTrue(sampleArt(receivedAt = "2026-10-01", dateGuessed = true).matchesGap(Gap.NoTime))
+        assertTrue(sampleArt(receivedAt = "2026-10-01 18:30:22", dateGuessed = true).matchesGap(Gap.NoTime))
+        assertTrue(sampleArt(receivedAt = null, dateGuessed = false).matchesGap(Gap.NoTime))
+        assertFalse(sampleArt(receivedAt = "2026-10-01", dateGuessed = false).matchesGap(Gap.NoTime))
+        assertFalse(sampleArt(receivedAt = "2026-10-01 18:30:22", dateGuessed = false).matchesGap(Gap.NoTime))
+
         val dupVers = sampleArt(
             versions = listOf(
                 Ver("v1", "b1", "带背景", "png", 10, 10, false, true),
@@ -687,5 +694,106 @@ class CoreDataTest {
         val tagArr = mergedJson.getJSONArray("tag_ids")
         val tagIds = (0 until tagArr.length()).map { tagArr.getString(it) }
         assertEquals(listOf("t1", "t2", "t3"), tagIds)
+    }
+
+    @Test
+    fun `folderBatchScan guards self dirs, ignores noise, counts non-images, prunes vault, and maps subfolders`() {
+        val parent = tmp.newFolder("pictures_root")
+        val vault = File(parent, "ArtVault").apply { VaultLocator.initVault(this) }
+        File(vault, "相册/测试").mkdirs()
+        File(vault, "blobs/aa").apply { mkdirs(); File(this, "aa11.png").writeBytes(byteArrayOf(1, 2)) }
+
+        // 1. 自身与内部目录防呆拦截
+        assertTrue(checkForbiddenScanSource(vault, vault) != null)
+        assertTrue(checkForbiddenScanSource(File(vault, "blobs"), vault) != null)
+        assertTrue(checkForbiddenScanSource(File(vault, "blobs/aa"), vault) != null)
+        assertTrue(checkForbiddenScanSource(File(vault, "相册/测试"), vault) != null)
+        assertEquals(null, checkForbiddenScanSource(parent, vault))
+
+        // 2. 构造混合测试源目录（含散图、两级子目录、隐藏目录、系统噪音文件、.psd/.zip 非图片、以及库目录子树）
+        File(parent, "loose.png").writeBytes(byteArrayOf(1, 2, 3))
+        File(parent, ".nomedia").createNewFile()
+        File(parent, "Thumbs.db").writeBytes(byteArrayOf(9))
+        File(parent, "desktop.ini").writeBytes(byteArrayOf(9))
+        File(parent, "工程1.psd").writeBytes(byteArrayOf(4, 5))
+        File(parent, "工程2.psd").writeBytes(byteArrayOf(4, 5))
+        File(parent, "打包.zip").writeBytes(byteArrayOf(6, 7))
+
+        val subNormal = File(parent, "奇幻企划/精草").apply { mkdirs() }
+        File(subNormal, "01.jpg").writeBytes(byteArrayOf(10, 11))
+        val subDerived = File(parent, "制品").apply { mkdirs() }
+        File(subDerived, "badge.webp").writeBytes(byteArrayOf(12, 13))
+        val hiddenDir = File(parent, ".stversions").apply { mkdirs() }
+        File(hiddenDir, "old.png").writeBytes(byteArrayOf(99))
+
+        // 不含子文件夹：只扫出根目录 loose.png，跳过子目录图片但仍统计根目录非图片
+        val flat = preScanLocalFolder(parent, vault, includeSubdirs = false, supportAvif = true)
+        assertEquals(1, flat.images.size)
+        assertEquals(null, flat.images.first().firstSubdir)
+        assertEquals(3, flat.nonImageCount)
+
+        // 含子文件夹：自动剪枝跳过 vault 子树与 .stversions，忽略 .nomedia/Thumbs.db/desktop.ini
+        val rec = preScanLocalFolder(parent, vault, includeSubdirs = true, supportAvif = true)
+        assertEquals(3, rec.images.size)
+        val byName = rec.images.associate { it.file.name to it.firstSubdir }
+        assertEquals(null, byName["loose.png"])
+        assertEquals("奇幻企划", byName["01.jpg"]) // 二级子目录仍归入第一级子目录名
+        assertEquals("制品", byName["badge.webp"])
+        assertEquals(setOf("奇幻企划", "制品"), rec.subDirNames)
+        assertEquals(3, rec.nonImageCount)
+        assertEquals(listOf("psd" to 2, "zip" to 1), rec.nonImageExtCounts)
+
+        // 3. 子目录归档映射：散图/未分类 -> null；「制品」命中系统非稿件分类 -> NonArt；普通目录 -> 新建普通归档
+        val folders = FolderBook.load(vault).also { it.ensureSystem() }
+        val fallbackId = folders.ensure("默认箱")!!
+
+        assertEquals(ArtKind.Artwork to fallbackId, resolveSubfolderMapping(null, mapSubfolder = true, fallbackFolderId = fallbackId, folders = folders))
+        assertEquals(ArtKind.Artwork to null, resolveSubfolderMapping("未分类", mapSubfolder = true, fallbackFolderId = fallbackId, folders = folders))
+
+        val (derKind, derFid) = resolveSubfolderMapping("制品", mapSubfolder = true, fallbackFolderId = fallbackId, folders = folders)
+        assertEquals(ArtKind.NonArt, derKind)
+        assertEquals(folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id, derFid)
+
+        val (artKind, artFid) = resolveSubfolderMapping("奇幻企划", mapSubfolder = true, fallbackFolderId = fallbackId, folders = folders)
+        assertEquals(ArtKind.Artwork, artKind)
+        assertTrue(artFid != null && folders.byId(artFid)?.isNonArt == false)
+
+        // 4. 扩展名归一化兼容 heif / avif
+        assertEquals("heic", extOfMimeOrName("image/heif", "photo.HEIF"))
+        assertEquals("avif", extOfMimeOrName("image/avif", "art.avif"))
+        assertEquals("avif", extOfMimeOrName("", "art.AVIF"))
+
+        // 5. 自绘月历固定 42 格（周日起始）边界校验
+        val nov2026 = com.yejing.artvault.ui.component.buildCalendarCells(java.time.YearMonth.of(2026, 11))
+        assertEquals(42, nov2026.size)
+        // 2026-11-01 恰为周日 -> 首格即为 11-01 且 inCurrentMonth = true
+        assertEquals(java.time.LocalDate.of(2026, 11, 1), nov2026.first().date)
+        assertTrue(nov2026.first().inCurrentMonth)
+        assertFalse(nov2026.last().inCurrentMonth)
+
+        val feb2024 = com.yejing.artvault.ui.component.buildCalendarCells(java.time.YearMonth.of(2024, 2))
+        assertEquals(42, feb2024.size)
+        assertEquals(29, feb2024.count { it.inCurrentMonth })
+
+        // 6. 拦截 Android/data 等卸载即清空目录，放行正常公共目录（含名字带 Android 的普通目录）
+        assertTrue(isUnsafeAppScopedPath(File("/storage/emulated/0/Android/data/com.yejing.artvault/files")))
+        assertTrue(isUnsafeAppScopedPath(File("/storage/emulated/0/android/media/com.tencent.mm")))
+        assertTrue(isUnsafeAppScopedPath(File("/data/user/0/com.yejing.artvault/files")))
+        assertFalse(isUnsafeAppScopedPath(File("/storage/emulated/0/ArtVault")))
+        assertFalse(isUnsafeAppScopedPath(File("/storage/emulated/0/Pictures/AndroidArt")))
+
+        // 7. 冷启动清理过期 .staging/*.part 残片，保留新鲜正在写入的分片
+        val staging = File(vault, "blobs/.staging").apply { mkdirs() }
+        val stalePart = File(staging, "in.old.part").apply {
+            writeBytes(byteArrayOf(1, 2))
+            setLastModified(1_000_000L)
+        }
+        val freshPart = File(staging, "in.fresh.part").apply {
+            writeBytes(byteArrayOf(3, 4))
+            setLastModified(9_900_000L)
+        }
+        assertEquals(1, cleanStaleStagingParts(vault, maxAgeMs = 3_600_000L, nowMs = 10_000_000L))
+        assertFalse(stalePart.exists())
+        assertTrue(freshPart.exists())
     }
 }

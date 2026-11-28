@@ -40,17 +40,7 @@ object ArtworkCommands {
      * 历史只管"改内容"，两边都管会逼出「撤销恢复要挪回回收站」这种自相矛盾的实现。
      */
     private fun moveToTrash(src: File, dst: File): Boolean {
-        val srcLen = src.length()
-        val ok = src.renameTo(dst) || runCatching {
-            src.copyTo(dst, overwrite = true)
-            // 跨层复制兜底：先核对目标文件大小一致再删源文件，防止半写丢稿
-            if (dst.isFile && dst.length() == srcLen) {
-                src.delete()
-            } else {
-                dst.delete()
-                false
-            }
-        }.getOrDefault(false)
+        val ok = moveFileSafe(src, dst)
         // 挪进回收站 = 这条稿在库里消失了，刷新时要把它从列表里摘掉
         if (ok) VaultChanges.mark(src.nameWithoutExtension)
         return ok
@@ -582,6 +572,14 @@ object ArtworkCommands {
             if (!hasPrimary) merged.first().put("is_primary", true)
 
             target.put("versions", JSONArray().also { a -> merged.forEach { a.put(it) } })
+            // 合并所有被并入槽的标签（主槽优先保序 + 其余槽去重并入），不再只保留主图标签
+            val mergedTagIds = LinkedHashSet<String>()
+            (listOf(primary) + ids.filter { it != primary }).forEach { id ->
+                objs.getValue(id).strList("tag_ids").forEach { tid ->
+                    if (tid.isNotBlank()) mergedTagIds.add(tid)
+                }
+            }
+            target.put("tag_ids", JSONArray().also { a -> mergedTagIds.forEach { a.put(it) } })
             // 合并所有被并入槽自身的出链到主槽（去重且剔除指向本批合并槽的自链），防止合并后丢失服设等关联
             val mergedIdSet = ids.toSet()
             val mergedLinksMap = LinkedHashMap<String, ArtLink>()

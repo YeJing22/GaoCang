@@ -83,8 +83,6 @@ suspend fun queryMedia(
     /** 这些目录里的图不展示：库里自己产出的东西，不该被当成「手机里的新图」拿来导 （绝对路径，不带尾斜杠） */
     exclude: List<String> = emptyList(),
 ): List<MediaItem> = withContext(Dispatchers.IO) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext emptyList()
-
     val proj = arrayOf(
         MediaStore.Images.Media._ID,
         MediaStore.Images.Media.DISPLAY_NAME,
@@ -183,11 +181,24 @@ fun MediaPickerScreen(
     onDone: (List<MediaItem>) -> Unit,
     /** 库内自产目录，不展示 */
     excludeDirs: List<java.io.File> = emptyList(),
+    /** 本地文件夹批量扫描入口（仅新建普通稿件模式传入，追加版本/建制品不传） */
+    onOpenFolderScan: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     var all by remember { mutableStateOf<List<MediaItem>?>(null) }
     var bucket by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    var permTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val needMediaPerm = remember(permTick) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val mediaPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { permTick++ }
 
     // 系统选择器：交给系统/图库 App 去选，选完直接进建档流程。
     // 用 ACTION_GET_CONTENT（GetMultipleContents 内部就是它）——多选、系统原生界面。
@@ -202,7 +213,7 @@ fun MediaPickerScreen(
         }
     }
 
-    LaunchedEffect(excludeDirs) {
+    LaunchedEffect(excludeDirs, permTick) {
         all = queryMedia(ctx, excludeDirs.map { it.absolutePath })
     }
 
@@ -236,6 +247,16 @@ fun MediaPickerScreen(
                     style = T.micro,
                     color = if (list?.isEmpty() == true) Warn else Muted,
                 )
+            }
+            if (list?.isEmpty() == true && needMediaPerm) {
+                ChipPill("授权读图", selected = true) {
+                    mediaPermLauncher.launch(android.Manifest.permission.READ_MEDIA_IMAGES)
+                }
+                Spacer(Modifier.width(Space.xs))
+            }
+            if (picked.isEmpty() && onOpenFolderScan != null) {
+                ChipPill("扫文件夹", onClick = onOpenFolderScan)
+                Spacer(Modifier.width(Space.xs))
             }
             ChipPill("系统图库") { sysPick.launch("image/*") }
             if (picked.isNotEmpty()) {

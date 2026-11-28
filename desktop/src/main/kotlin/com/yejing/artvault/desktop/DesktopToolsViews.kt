@@ -1,0 +1,661 @@
+package com.yejing.artvault.desktop
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yejing.artvault.Art
+import com.yejing.artvault.CsvExport
+import com.yejing.artvault.Dates
+import com.yejing.artvault.HealthReport
+import com.yejing.artvault.OperationJournal
+import com.yejing.artvault.Purge
+import com.yejing.artvault.PurgeReport
+import com.yejing.artvault.SimilarCore
+import com.yejing.artvault.Trash
+import com.yejing.artvault.TrashEntry
+import com.yejing.artvault.artistStats
+import com.yejing.artvault.countedOnly
+import com.yejing.artvault.fixVersionDimensionsCore
+import com.yejing.artvault.formatFileSize
+import com.yejing.artvault.inspectVaultCore
+import com.yejing.artvault.purgeDanglingRefs
+import com.yejing.artvault.recentMonthsSpend
+import com.yejing.artvault.shareFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// ── 账本统计 ──────────────────────────────────────────────────────────
+
+@Composable
+fun DesktopStatsView(state: DesktopVaultState) {
+    val counted = remember(state.arts) { state.arts.countedOnly() }
+    val nonArtCount = state.arts.size - counted.size
+    val priced = remember(counted) { counted.mapNotNull { it.priceTotal } }
+    val totalSpend = remember(priced) { priced.sum() }
+    val avgPrice = if (priced.isNotEmpty()) totalSpend / priced.size else 0L
+    val monthly = remember(counted) { recentMonthsSpend(counted, count = 12) }
+    val topArtists = remember(counted, state.artists.all) { artistStats(counted, state.artists).take(12) }
+    val petIds = remember(state.tax.roles) { state.tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id } }
+    val roleSpends = remember(counted, state.tax.roles) {
+        state.tax.roles.map { r ->
+            val rArts = counted.filter { r.id in it.roleIds }
+            Triple(r.name, rArts.size, rArts.sumOf { it.shareFor(r.id, petIds) })
+        }.filter { it.second > 0 }.sortedByDescending { it.third }.take(12)
+    }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(20.dp).verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("账本与分摊统计", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            DButton("导出账单 CSV", icon = DI.External, primary = true, onClick = {
+                val root = state.root ?: return@DButton
+                val out = CsvExport.exportLedger(root, state.arts, state.tax, state.names, state.folders)
+                state.showToast("已导出账单：${out.name}")
+                DesktopOsActions.revealInExplorer(out)
+            })
+        }
+        Spacer(Modifier.height(14.dp))
+
+        // KPI 卡片行
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            KpiCard("累计支出", "¥$totalSpend", "已记价 ${priced.size}/${counted.size} 件", Accent, Modifier.weight(1f))
+            KpiCard("件均花费", "¥$avgPrice", "含 0 元免费稿", Amber, Modifier.weight(1f))
+            KpiCard("普通稿件", "${counted.size}", "非稿件 $nonArtCount 件", Mint, Modifier.weight(1f))
+            KpiCard("画师 / 角色", "${state.artists.all.size} / ${state.tax.roles.size}", "标签 ${state.tags.all.size} 个", Paper, Modifier.weight(1f))
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // 近 12 月柱状图
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CardBg)
+                .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+        ) {
+            Text("近 12 个月约稿支出趋势", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            val maxVal = monthly.months.maxOfOrNull { it.second }?.coerceAtLeast(1L) ?: 1L
+            Row(
+                modifier = Modifier.fillMaxWidth().height(150.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                monthly.months.forEach { (ym, amount) ->
+                    val ratio = (amount.toFloat() / maxVal.toFloat()).coerceIn(0.03f, 1f)
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom,
+                    ) {
+                        if (amount > 0) {
+                            Text("¥$amount", color = Muted, fontSize = 9.5.sp, maxLines = 1)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.62f)
+                                .fillMaxHeight(ratio * 0.78f)
+                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                .background(if (amount > 0) Accent else CHigh),
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Text(ym.takeLast(5), color = OnMid, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 画师榜 + 角色分摊榜并排
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("画师约稿排行 (Top 12)", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                val maxA = topArtists.maxOfOrNull { it.spend }?.coerceAtLeast(1L) ?: 1L
+                topArtists.forEachIndexed { idx, st ->
+                    RankBarRow(
+                        label = "${st.name} (${st.count}件)",
+                        valueText = "¥${st.spend}",
+                        fraction = st.spend.toFloat() / maxA.toFloat(),
+                        color = ChartColors[idx % ChartColors.size],
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("角色人均分摊排行（已排除${state.prefs.petLabel}分母）", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                val maxR = roleSpends.maxOfOrNull { it.third }?.coerceAtLeast(1L) ?: 1L
+                roleSpends.forEachIndexed { idx, (name, cnt, spend) ->
+                    RankBarRow(
+                        label = "$name ($cnt 件)",
+                        valueText = "¥$spend",
+                        fraction = spend.toFloat() / maxR.toFloat(),
+                        color = ChartColors[(idx + 1) % ChartColors.size],
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpiCard(title: String, value: String, sub: String, tint: androidx.compose.ui.graphics.Color, modifier: Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+    ) {
+        Text(title, color = Muted, fontSize = 11.5.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(value, color = tint, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(sub, color = OnMid, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun RankBarRow(label: String, valueText: String, fraction: Float, color: androidx.compose.ui.graphics.Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, color = Paper, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(valueText, color = OnMid, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(CHigh)) {
+            Box(Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).fillMaxHeight().background(color))
+        }
+    }
+}
+
+// ── 128-bit 相似图 / 重复图查重 ───────────────────────────────────────
+
+@Composable
+fun DesktopSimilarView(state: DesktopVaultState) {
+    val root = state.root ?: return
+    val lib = state.lib ?: return
+    val cacheDir = remember(root) { DesktopPaths.cacheDirFor(root) }
+    val hashCacheFile = remember(cacheDir) { File(cacheDir, "dhash_cache_v2.json") }
+    val ignoredFile = remember(cacheDir) { File(cacheDir, "similar_ignored_v1.json") }
+
+    var threshold by remember { mutableIntStateOf(12) }
+    var scanning by remember { mutableStateOf(false) }
+    var progressDone by remember { mutableIntStateOf(0) }
+    var progressTotal by remember { mutableIntStateOf(0) }
+    var entries by remember { mutableStateOf<List<SimilarCore.Entry>?>(null) }
+    var ignored by remember { mutableStateOf(SimilarCore.loadIgnored(ignoredFile)) }
+    val scope = rememberCoroutineScope()
+
+    fun runScan(clearFirst: Boolean = false) {
+        scope.launch {
+            scanning = true
+            if (clearFirst) hashCacheFile.delete()
+            val cache = withContext(Dispatchers.IO) { SimilarCore.loadCache(hashCacheFile) }
+            val arts = state.arts
+            progressTotal = arts.size
+            progressDone = 0
+            val out = ArrayList<SimilarCore.Entry>(arts.size)
+            var dirty = false
+            withContext(Dispatchers.IO) {
+                arts.forEachIndexed { i, art ->
+                    val v = art.primary
+                    if (v != null && v.blob.isNotBlank()) {
+                        val dh = cache[v.blob] ?: run {
+                            val f = lib.thumb(v).takeIf { it.isFile } ?: lib.blob(v)
+                            f?.let(DesktopImages::computeDualHash)?.also {
+                                cache[v.blob] = it
+                                dirty = true
+                            }
+                        }
+                        if (dh != null) {
+                            val aspect = if (v.w > 0 && v.h > 0) v.w.toFloat() / v.h.toFloat() else 0f
+                            out += SimilarCore.Entry(art, dh, aspect)
+                        }
+                    }
+                    if (i % 16 == 0 || i == arts.lastIndex) {
+                        progressDone = i + 1
+                    }
+                }
+                if (dirty) SimilarCore.saveCache(hashCacheFile, cache)
+            }
+            entries = out
+            scanning = false
+        }
+    }
+
+    LaunchedEffect(root) {
+        if (entries == null && !scanning) runScan()
+    }
+
+    val groups = remember(entries, threshold, ignored, state.arts) {
+        val liveIds = state.arts.mapTo(HashSet()) { it.id }
+        val filteredEntries = entries.orEmpty().filter { it.art.id in liveIds }
+        SimilarCore.groupByHash(filteredEntries, maxDistance = threshold).filterNot { it.key in ignored }
+    }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("相似图 / 重复图查重 (128-bit 双向 dHash)", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text("宽松度 ≤ $threshold", color = OnMid, fontSize = 12.sp)
+            Slider(
+                value = threshold.toFloat(),
+                onValueChange = { threshold = it.roundToInt() },
+                valueRange = 4f..22f,
+                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
+                modifier = Modifier.width(130.dp),
+            )
+            if (ignored.isNotEmpty()) {
+                DButton("恢复忽略 (${ignored.size})", onClick = {
+                    ignoredFile.delete()
+                    ignored = emptySet()
+                })
+            }
+            DButton("重新全量扫描", primary = true, enabled = !scanning, onClick = { runScan(clearFirst = true) })
+        }
+
+        if (scanning) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { if (progressTotal > 0) progressDone.toFloat() / progressTotal else 0f },
+                color = Accent,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("正在计算感知指纹：$progressDone / $progressTotal", color = Muted, fontSize = 12.sp)
+        }
+
+        Spacer(Modifier.height(12.dp))
+        if (!scanning && groups.isEmpty()) {
+            DEmptyState("未发现相似或重复稿件", "可适当调大上方「宽松度」滑杆，或检查是否全部已忽略")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(groups, key = { it.key }) { g ->
+                    var pickId by remember(g.key) { mutableStateOf(g.arts.first().id) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("相似度 ${g.similarityPct}% · ${g.arts.size} 件", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            DButton("忽略此组", onClick = {
+                                val next = ignored + g.key
+                                SimilarCore.saveIgnored(ignoredFile, next)
+                                ignored = next
+                            })
+                            DButton("合并为多版本", icon = DI.Merge, onClick = {
+                                state.mergeSelectedArts(g.arts.map { it.id }, pickId)
+                            })
+                            DButton("仅保留选中份（其余进回收站）", danger = true, onClick = {
+                                val others = g.arts.map { it.id }.filterNot { it == pickId }
+                                state.deleteArtSlots(others)
+                            })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            g.arts.forEach { a ->
+                                val isPick = a.id == pickId
+                                val v = a.primary
+                                val thumb = v?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
+                                val bmp = rememberThumbBitmap(thumb)
+                                val sz = v?.let { lib.blob(it)?.length() }?.let(::formatFileSize).orEmpty()
+                                Column(
+                                    modifier = Modifier
+                                        .width(180.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isPick) AccentC else CHigh)
+                                        .border(if (isPick) 2.dp else 1.dp, if (isPick) Accent else OutlineSoft, RoundedCornerShape(10.dp))
+                                        .clickable { pickId = a.id }
+                                        .padding(8.dp),
+                                ) {
+                                    Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(6.dp)).background(CardBg)) {
+                                        if (bmp != null) Image(bmp, a.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(a.title.ifBlank { "未命名" }, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${v?.w ?: 0}×${v?.h ?: 0} $sz", color = Muted, fontSize = 10.5.sp)
+                                    Text("${a.versions.size}版 · ${Dates.datePart(a.receivedAt)}", color = Muted, fontSize = 10.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 一致性体检与孤儿原图两步清理 ──────────────────────────────────────
+
+@Composable
+fun DesktopDoctorView(state: DesktopVaultState) {
+    val root = state.root ?: return
+    val lib = state.lib ?: return
+    var report by remember { mutableStateOf<HealthReport?>(null) }
+    var purgeReport by remember { mutableStateOf<PurgeReport?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    fun runCheck() {
+        scope.launch {
+            busy = true
+            progress = "正在扫描全库元数据与原图头尺寸…"
+            report = inspectVaultCore(
+                root, state.arts, state.artists, state.tags, state.folders, state.tax,
+                readBlobSize = DesktopImages::readBlobSize,
+                onProgress = { d, t -> progress = "已校验原图头：$d / $t" },
+            )
+            purgeReport = Purge.scan(root, lib)
+            busy = false
+            progress = ""
+        }
+    }
+
+    LaunchedEffect(root) { runCheck() }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp).verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("库一致性体检与孤儿清理", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            report?.let { r ->
+                DButton("复制体检报告", onClick = {
+                    DesktopOsActions.copyTextToClipboard(r.text())
+                    state.showToast("已复制体检报告")
+                })
+            }
+            DButton("重新体检", primary = true, enabled = !busy, onClick = { runCheck() })
+        }
+
+        if (busy) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(color = Accent, modifier = Modifier.fillMaxWidth())
+            Text(progress, color = Muted, fontSize = 12.sp)
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 体检结果卡
+        report?.let { r ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (r.ok) "全部通过 · ${r.artCount} 件稿件 · ${r.blobCount} 个原图" else "发现 ${r.issues.size} 个问题",
+                        color = if (r.ok) Mint else Warn,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (r.hasDangling) {
+                        DButton("一键清理悬空引用", onClick = {
+                            scope.launch {
+                                VaultWatcher.markLocalWrite()
+                                val n = purgeDanglingRefs(root, state.arts, state.artists, state.tags, state.folders, state.tax)
+                                state.reloadAfterLocalWrite()
+                                state.showToast("已修复 $n 件悬空引用")
+                                runCheck()
+                            }
+                        })
+                    }
+                    if (r.hasDimMismatch) {
+                        DButton("一键校正版本尺寸", onClick = {
+                            scope.launch {
+                                VaultWatcher.markLocalWrite()
+                                val n = fixVersionDimensionsCore(root, state.arts, DesktopImages::readBlobSize)
+                                state.reloadAfterLocalWrite()
+                                state.showToast("已校正 $n 件尺寸记录")
+                                runCheck()
+                            }
+                        })
+                    }
+                }
+                r.issues.groupBy { it.kind }.forEach { (kind, list) ->
+                    Text("【$kind】${list.size} 条", color = Paper, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    list.take(10).forEach { item ->
+                        Text("  • ${item.detail}", color = OnMid, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 孤儿原图两步隔离清理
+        purgeReport?.let { pr ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("孤儿图片两步安全清理", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "已受保护引用：${pr.referencedCount} 个 blob（含回收站）；未被引用的孤儿原图 ${pr.orphanBlobs.size} 个 (${formatFileSize(pr.orphanBytes).ifBlank { "0 B" }})、缩略图 ${pr.orphanThumbs.size} 个；隔离区待清空 ${pr.isolatedTotalCount} 个 (${formatFileSize(pr.isolatedBytes + pr.isolatedThumbBytes).ifBlank { "0 B" }})",
+                    color = OnMid,
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DButton("第一步：移入隔离区 (.trash)", enabled = pr.orphanTotalCount > 0 && !busy, onClick = {
+                        scope.launch {
+                            busy = true
+                            val res = Purge.isolate(root, pr)
+                            state.showToast("已隔离 ${res.succeeded} 个孤儿文件")
+                            runCheck()
+                        }
+                    })
+                    DButton("第二步：彻底清空隔离区", danger = true, enabled = pr.isolatedTotalCount > 0 && !busy, onClick = {
+                        scope.launch {
+                            busy = true
+                            val res = Purge.emptyTrash(root, pr)
+                            state.showToast("已彻底清理 ${res.succeeded} 个隔离文件")
+                            runCheck()
+                        }
+                    })
+                }
+            }
+        }
+    }
+}
+
+// ── 回收站与操作历史 ──────────────────────────────────────────────────
+
+@Composable
+fun DesktopTrashView(state: DesktopVaultState) {
+    val root = state.root ?: return
+    val trash = remember(root) { Trash(root) }
+    var entries by remember(root, state.dataRevision) { mutableStateOf(trash.list()) }
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp)) {
+        Text("回收站 (${entries.size})", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("删除/合并仅转移 JSON 快照，blobs/ 原图永不删除，随时可无损恢复", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(12.dp))
+
+        if (entries.isEmpty()) {
+            DEmptyState("回收站是空的")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(entries, key = { it.file.absolutePath }) { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            when (entry) {
+                                is TrashEntry.Slot -> {
+                                    val t = entry.t
+                                    Text(
+                                        "[整槽] ${t.art?.title?.ifBlank { "未命名" } ?: t.id}" +
+                                            if (t.viaMerge) "（合并自 ${t.mergedIntoTitle ?: "目标槽"}）" else "",
+                                        color = Paper,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                is TrashEntry.Version -> {
+                                    val v = entry.v
+                                    Text(
+                                        "[单版本] ${v.artTitleNow ?: v.artTitle} · ${v.ver.label.ifBlank { "未命名版本" }}",
+                                        color = Paper,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            Text("删除时间：${fmt.format(Date(entry.deletedAt))}", color = Muted, fontSize = 11.sp)
+                        }
+                        DButton("恢复", primary = true, onClick = {
+                            VaultWatcher.markLocalWrite()
+                            val ok = when (entry) {
+                                is TrashEntry.Slot -> trash.restore(entry.t)
+                                is TrashEntry.Version -> trash.restore(entry.v)
+                            }
+                            if (ok) {
+                                entries = trash.list()
+                                state.reloadAfterLocalWrite()
+                                state.showToast("已恢复到稿仓")
+                            } else {
+                                state.showToast("恢复失败（目标已存在或所属槽已不存在）")
+                            }
+                        })
+                        DButton("彻底删除", danger = true, onClick = {
+                            if (trash.purge(entry)) {
+                                entries = trash.list()
+                                state.reloadAfterLocalWrite()
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DesktopHistoryView(state: DesktopVaultState) {
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("本机操作历史（最近 ${OperationJournal.KEEP} 步）", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("日志独立保存在本机数据目录，不污染 Syncthing 同步目录；删除操作请前往回收站恢复", color = Muted, fontSize = 12.sp)
+            }
+            DButton("撤销 (Ctrl+Z)", icon = DI.Undo, onClick = { state.undoLatest() })
+            DButton("重做 (Ctrl+Y)", icon = DI.Redo, onClick = { state.redoLatest() })
+        }
+        Spacer(Modifier.height(12.dp))
+        if (state.undoHistory.isEmpty()) {
+            DEmptyState("暂无可撤销的操作记录")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.undoHistory, key = { it.id }) { rec ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                rec.label,
+                                color = if (rec.done) Paper else Muted,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "${fmt.format(Date(rec.at))} · 影响 ${rec.changes.size} 个文件 · ${if (rec.done) "已生效" else "已撤销"}",
+                                color = Muted,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

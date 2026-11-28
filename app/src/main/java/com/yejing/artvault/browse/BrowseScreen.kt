@@ -76,7 +76,6 @@ import com.yejing.artvault.Gap
 import com.yejing.artvault.gapCount
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Library
-import com.yejing.artvault.Lilac
 import com.yejing.artvault.Mint
 import com.yejing.artvault.OnAccent
 import com.yejing.artvault.OnMid
@@ -145,6 +144,8 @@ fun BrowseScreen(
     lastStarredId: String? = null,
     /** 当前是否位于稿库 Tab（保活在组合树中时，切到别的 Tab 需关闭本页 BackHandler） */
     isActiveTab: Boolean = true,
+    /** 空库快速建库入口：打开本地文件夹批量扫描 */
+    onOpenFolderScan: (() -> Unit)? = null,
 ) {
     // 滑动多选的状态归库管：网格必须用它的 gridState，否则库算命中/自动滚时用的是另一份滚动位置。
     // compareSelector 用 id：Art 是 data class，但每次重载都是新实例，靠 equals 也能过；
@@ -381,9 +382,17 @@ fun BrowseScreen(
         if (shown.isEmpty()) {
             EmptyState(
                 title = if (filter.isEmpty) "这个库还是空的" else "没有符合条件的稿件",
-                sub = if (filter.isEmpty) "从相册选几张图，建档后就会出现在这里" else "放宽筛选条件试试",
-                action = if (filter.isEmpty) null else "清空筛选",
-                onAction = { onFilter(Filter(sort = filter.sort)) },
+                sub = if (filter.isEmpty) "从相册选图建档，或扫描本地文件夹批量建库" else "放宽筛选条件试试",
+                action = when {
+                    !filter.isEmpty -> "清空筛选"
+                    !demo && onOpenFolderScan != null -> "扫描本地文件夹建库"
+                    else -> null
+                },
+                onAction = when {
+                    !filter.isEmpty -> ({ onFilter(Filter(sort = filter.sort)) })
+                    !demo && onOpenFolderScan != null -> onOpenFolderScan
+                    else -> null
+                },
             )
         } else {
             val indexById = remember(shown) { shown.withIndex().associate { it.value.id to it.index } }
@@ -683,14 +692,14 @@ private fun Header(
                         Modifier
                             .size(5.dp)
                             .clip(CircleShape)
-                            .background(if (demo) Lilac else Mint)
+                            .background(if (demo) Accent else Mint)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (demo) "演示数据 · $total 件"
                         else "$total 件 · $versionTotal 版本 · $worldCount 世界观",
                         style = T.label,
-                        color = if (demo) Lilac else Muted,
+                        color = if (demo) Accent else Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -772,28 +781,29 @@ private fun DemoBanner(hasPerm: Boolean, onGrant: () -> Unit, onPick: () -> Unit
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1E1B3A))
+            .background(AccentC)
+            .border(1.dp, AccentC2, RoundedCornerShape(14.dp))
             .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             if (hasPerm) "现在看的是演示数据，选一个库目录就能接管" else "先授权「所有文件访问」，再选库目录",
             style = T.label,
-            color = Lilac,
+            color = Accent,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(Space.s))
         Box(
             Modifier
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xFF322B66))
+                .background(Accent)
                 .clickable(onClick = if (hasPerm) onPick else onGrant)
                 .padding(horizontal = 13.dp, vertical = 7.dp),
         ) {
             Text(
                 if (hasPerm) "选择库" else "去授权",
                 style = T.label,
-                color = Color(0xFFD6D1FF),
+                color = OnAccent,
                 fontWeight = FontWeight.Medium,
             )
         }

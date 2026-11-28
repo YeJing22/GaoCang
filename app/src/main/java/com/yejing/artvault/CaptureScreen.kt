@@ -489,7 +489,7 @@ fun CaptureScreen(
                         DateField(date) { showDatePicker = true }
                         if (guessedDate != null && !dateTouched) {
                             Spacer(Modifier.height(5.dp))
-                            GuessDateHint("取自图片文件时间") { dateTouched = true }
+                            GuessDateHint("来自文件时间") { dateTouched = true }
                         }
                     }
                 }
@@ -734,12 +734,12 @@ internal fun DateField(value: String, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
             .border(1.dp, Outline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(Dates.display(value), style = T.bodySm, color = Paper, maxLines = 1)
@@ -785,7 +785,7 @@ internal fun Field(
             .fillMaxWidth()
             .then(
                 if (multiline) Modifier.heightIn(min = MultilineMinH, max = MultilineMaxH)
-                else Modifier.height(44.dp)
+                else Modifier.heightIn(min = 44.dp)
             )
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
@@ -793,8 +793,8 @@ internal fun Field(
             .padding(
                 start = 13.dp,
                 end = 13.dp,
-                top = if (multiline) 11.dp else 0.dp,
-                bottom = if (multiline) 8.dp else 0.dp,
+                top = if (multiline) 11.dp else 10.dp,
+                bottom = if (multiline) 8.dp else 10.dp,
             ),
         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
     ) {

@@ -27,8 +27,8 @@ enum class Gap(val label: String) {
     NoVerLabel("待改版名"),
 
     /**
-     * 日期是推断的、而且只有日期没有时分秒 —— 这类稿在图库里排不出先后（镜像 mtime 只能落到当天 12:00）。
-     * 和其他缺口不同，它缺的不是"用户还没填"，而是"源文件里就没有"。
+     * 收稿时间尚未经人工确认（来自文件时间/导入自动推断，无论是否带时分秒）或为空。
+     * 与详情页「推断」角标、编辑页「就是这个」确认使用同一把尺子；确认或手选日期后即消除。
      */
     NoTime("待矫时"),
 }
@@ -115,8 +115,8 @@ fun Art.matchesGap(g: Gap): Boolean {
         Gap.NoFolder -> folderId == null
         Gap.NoPrice -> priceTotal == null
         Gap.NoTitle -> title.isBlank()
-        // 推断出来的日期且没有时分秒：显示上就是"只有年月日"，排序时挤在当天 12:00
-        Gap.NoTime -> dateGuessed && !Dates.hasTime(receivedAt)
+        // 收稿时间是推断值（无论是否带文件/脚本生成的时分秒）或根本未填：点「就是这个」或手改日期后 dateGuessed 变 false 即清掉
+        Gap.NoTime -> dateGuessed || receivedAt.isNullOrBlank()
         Gap.NoVerLabel -> verLabelsNeedFix()
     }
 }
@@ -170,10 +170,16 @@ data class Filter(
     val worldId: String? = null,
     /** 归档分类（导出文件夹）筛选；和世界观互不影响的独立维度。空串见 [UNSORTED_FOLDER] */
     val folderId: String? = null,
+    /** 排除文件夹：支持排除单个或多个文件夹，空串 [UNSORTED_FOLDER] 表示排除「未分类」 */
+    val excludedFolderIds: Set<String> = emptySet(),
     val roleIds: Set<String> = emptySet(),
+    /** 排除角色：稿件只要包含其中任意一个角色就不展示 */
+    val excludedRoleIds: Set<String> = emptySet(),
     /** 多角色时：同框（都要出现）还是任一（出现其一） */
     val roleMode: RoleMode = RoleMode.And,
     val tags: Set<String> = emptySet(),
+    /** 排除标签：稿件只要命中其中任意一个标签就不展示 */
+    val excludedTags: Set<String> = emptySet(),
     /** 待整理：勾中的缺口任意一项命中即保留 */
     val gaps: Set<Gap> = emptySet(),
     val query: String = "",
@@ -190,8 +196,11 @@ data class Filter(
         get() = listOf(
             worldId != null,
             folderId != null,
+            excludedFolderIds.isNotEmpty(),
             roleIds.isNotEmpty(),
+            excludedRoleIds.isNotEmpty(),
             tags.isNotEmpty(),
+            excludedTags.isNotEmpty(),
             gaps.isNotEmpty(),
             query.isNotBlank(),
             priceMin != null || priceMax != null,
@@ -218,6 +227,13 @@ data class Filter(
             else out.filter { it.folderId == f }
         }
 
+        if (excludedFolderIds.isNotEmpty()) {
+            out = out.filter { a ->
+                val key = a.folderId ?: UNSORTED_FOLDER
+                key !in excludedFolderIds
+            }
+        }
+
         if (roleIds.isNotEmpty()) {
             out = when (roleMode) {
                 // 同框：这几个角色必须同时出现在这个槽里（双人图 / 群像）
@@ -226,8 +242,16 @@ data class Filter(
             }
         }
 
+        if (excludedRoleIds.isNotEmpty()) {
+            out = out.filter { a -> a.roleIds.none { it in excludedRoleIds } }
+        }
+
         if (tags.isNotEmpty()) {
             out = out.filter { a -> names.tagsOf(a.tagIds).any { it in tags } }
+        }
+
+        if (excludedTags.isNotEmpty()) {
+            out = out.filter { a -> names.tagsOf(a.tagIds).none { it in excludedTags } }
         }
 
         if (gaps.isNotEmpty()) {
@@ -242,8 +266,7 @@ data class Filter(
                 val hay = names.searchText(a, tax)
                 tokens.all { hay.contains(it) }
             }
-            // 量化验收用：每敲一个字符这一段的耗时（搜索串已缓存，正常应 < 5ms）
-            android.util.Log.d(
+            VaultLog.d(
                 "GaoCangPerf",
                 "search '${query.trim()}' hit=${out.size} ${(System.nanoTime() - t0) / 1_000_000.0}ms",
             )

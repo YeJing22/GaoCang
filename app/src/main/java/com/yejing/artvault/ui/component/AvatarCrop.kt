@@ -77,6 +77,17 @@ fun AvatarSinglePicker(
     var list by remember { mutableStateOf<List<MediaItem>?>(null) }
     var bucket by remember { mutableStateOf<String?>(null) }
     var folderMenu by remember { mutableStateOf(false) }
+    var permTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val needMediaPerm = remember(permTick) {
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { permTick++ }
 
     // 与稿库 MediaPickerScreen 保持一致：接入系统图库单选，选完直接进裁剪流程
     val sysPick = rememberLauncherForActivityResult(
@@ -85,7 +96,7 @@ fun AvatarSinglePicker(
         if (uri != null) onPick(uri)
     }
 
-    LaunchedEffect(excludeDirs) {
+    LaunchedEffect(excludeDirs, permTick) {
         list = withContext(Dispatchers.IO) {
             queryMedia(ctx, excludeDirs.map { it.absolutePath })
         }
@@ -121,6 +132,12 @@ fun AvatarSinglePicker(
                     style = T.micro,
                     color = Muted,
                 )
+            }
+            if (list?.isEmpty() == true && needMediaPerm) {
+                ChipPill("授权读图", selected = true) {
+                    mediaPermLauncher.launch(android.Manifest.permission.READ_MEDIA_IMAGES)
+                }
+                Spacer(Modifier.width(Space.xs))
             }
             ChipPill("系统图库") { sysPick.launch("image/*") }
         }
@@ -370,7 +387,7 @@ fun AvatarCropScreen(
                                 // 先写临时文件，成功后覆盖固定文件名；不会积累历史头像。
                                 val temp = File(target.parentFile, "${target.name}.tmp")
                                 temp.outputStream().use {
-                                    bitmap.compress(Bitmap.CompressFormat.WEBP, 90, it)
+                                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, it)
                                 }
                                 if (bitmap !== cropped) bitmap.recycle()
                                 if (target.exists() && !target.delete()) error("旧头像无法覆盖")

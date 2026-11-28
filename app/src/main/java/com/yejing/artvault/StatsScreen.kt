@@ -48,80 +48,8 @@ import java.time.YearMonth
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** 画师聚合结果：一件稿只算一次（多版本、多角色都不影响计数） */
-data class ArtistStat(
-    /** 画师实体 id——点进画师页靠它，改名也不受影响 */
-    val id: String,
-    val name: String,
-    val count: Int,
-    /** 已记价格的合计（元） */
-    val spend: Long,
-    val pricedCount: Int,
-    /** 最近一件的收稿时间原串，展示时再用 Dates 格式化 */
-    val latest: String?,
-    /** 列表左侧最多三张缩略图，按收稿时间新→旧 */
-    val preview: List<Art>,
-)
-
-/**
- * 画师反查的数据层：按 `artist_id` 分组（实体化后名字只是显示）。
- * 档案解析不出来的组显示「档案缺失」——那是数据坏了，不能装成没填。
- */
-fun artistStats(arts: List<Art>, book: ArtistBook): List<ArtistStat> =
-    arts.asSequence()
-        .mapNotNull { a -> a.artistId?.let { it to a } }
-        .groupBy({ it.first }, { it.second })
-        .map { (id, list) ->
-            val priced = list.mapNotNull { it.priceTotal }
-            ArtistStat(
-                id = id,
-                name = book.byId(id)?.name ?: VaultNames.MISSING,
-                count = list.size,
-                spend = priced.sum(),
-                pricedCount = priced.size,
-                latest = list.filter { Dates.parse(it.receivedAt) != null }
-                    .maxByOrNull { Dates.sortKey(it.receivedAt) }
-                    ?.receivedAt,
-                preview = list.sortedByDescending { Dates.sortKey(it.receivedAt) }.take(3),
-            )
-        }
-        .sortedWith(
-            compareByDescending<ArtistStat> { it.count }
-                .thenByDescending { it.spend }
-                .thenBy { it.name }
-        )
-
 /** 近 6 个自然月的约稿支出汇总（右端对齐库里最新一条稿的月份，而非系统今天） */
-private data class SixMonthSpend(
-    val months: List<Pair<String, Long>>,
-    val undated: Int,
-)
-
-private fun recentSixMonthsSpend(arts: List<Art>): SixMonthSpend {
-    val latest = arts.mapNotNull { Dates.parse(it.receivedAt) }.maxOrNull()
-    val undated = arts.count { Dates.parse(it.receivedAt) == null }
-    if (latest == null) {
-        return SixMonthSpend(months = List(6) { "" to 0L }, undated = undated)
-    }
-    val endMonth = YearMonth.of(latest.year, latest.monthValue)
-    val keys = (5 downTo 0).map { offset ->
-        val ym = endMonth.minusMonths(offset.toLong())
-        "%04d-%02d".format(Locale.US, ym.year, ym.monthValue)
-    }
-    val byMonth = HashMap<String, Long>(6)
-    for (a in arts) {
-        val price = a.priceTotal ?: continue
-        val dt = Dates.parse(a.receivedAt) ?: continue
-        val k = "%04d-%02d".format(Locale.US, dt.year, dt.monthValue)
-        if (k in keys) {
-            byMonth[k] = (byMonth[k] ?: 0L) + price
-        }
-    }
-    return SixMonthSpend(
-        months = keys.map { it to (byMonth[it] ?: 0L) },
-        undated = undated,
-    )
-}
+private fun recentSixMonthsSpend(arts: List<Art>): SixMonthSpend = recentMonthsSpend(arts, 6)
 
 /**
  * 账本：只做「现有数据的汇总」，不引入新数据源。

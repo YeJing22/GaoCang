@@ -1,11 +1,9 @@
 package com.yejing.artvault
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 
 /* ────────────────────────────────────────────────────────────────
  * 实体层（v2-B「轻实体化」）。
@@ -29,10 +27,16 @@ data class ArtistEntity(
     val homepage: String? = null,
 )
 
+data class TagGroup(
+    val id: String,
+    val name: String,
+)
+
 data class TagEntity(
     val id: String,
     val name: String,
     val aliases: List<String> = emptyList(),
+    val groupId: String? = null,
 )
 
 /**
@@ -162,11 +166,15 @@ class TagBook private constructor(
     private val file: File?,
     private val readOnly: Boolean,
     private var list: List<TagEntity>,
+    private var groupList: List<TagGroup>,
 ) {
     val writable: Boolean get() = file != null && !readOnly
     val all: List<TagEntity> get() = list
+    val groups: List<TagGroup> get() = groupList
 
     fun byId(id: String?): TagEntity? = list.firstOrNull { it.id == id }
+
+    fun groupById(id: String?): TagGroup? = groupList.firstOrNull { it.id == id }
 
     fun byName(name: String): TagEntity? {
         val k = name.trim()
@@ -180,8 +188,13 @@ class TagBook private constructor(
         if (k.isEmpty()) return null
         byName(k)?.let { return it.id }
         val e = TagEntity(newId(), k)
+        val prev = list
         list = list + e
-        return if (persist()) e.id else null
+        if (!persist()) {
+            list = prev
+            return null
+        }
+        return e.id
     }
 
     @Synchronized
@@ -195,8 +208,13 @@ class TagBook private constructor(
             name = k,
             aliases = (e.aliases + e.name).map { it.trim() }.filter { key(it) != k }.distinct(),
         )
+        val prev = list
         list = list.map { if (it.id == id) next else it }
-        return persist()
+        if (!persist()) {
+            list = prev
+            return false
+        }
+        return true
     }
 
     /** 实体没被任何稿件引用时才允许真删。标签是单文件，写失败要说出来，别只清内存 */
@@ -213,41 +231,163 @@ class TagBook private constructor(
         return true
     }
 
+    @Synchronized
+    fun addGroup(name: String): TagGroup? {
+        val k = name.trim()
+        if (k.isEmpty()) return null
+        if (groupList.any { key(it.name).equals(k, ignoreCase = true) }) return null
+        val g = TagGroup(newId(), k)
+        val prev = groupList
+        groupList = groupList + g
+        if (!persist()) {
+            groupList = prev
+            return null
+        }
+        return g
+    }
+
+    @Synchronized
+    fun renameGroup(id: String, newName: String): Boolean {
+        val k = newName.trim()
+        if (k.isEmpty()) return false
+        val cur = groupById(id) ?: return false
+        if (key(cur.name) == k) return true
+        if (groupList.any { it.id != id && key(it.name).equals(k, ignoreCase = true) }) return false
+        val prev = groupList
+        groupList = groupList.map { if (it.id == id) it.copy(name = k) else it }
+        if (!persist()) {
+            groupList = prev
+            return false
+        }
+        return true
+    }
+
+    /** 删除标签分组：同时将组内所有标签的 groupId 置空（回到未分组），不删除标签实体本身 */
+    @Synchronized
+    fun deleteGroup(id: String): Boolean {
+        groupById(id) ?: return false
+        val prevGroups = groupList
+        val prevTags = list
+        groupList = groupList.filterNot { it.id == id }
+        list = list.map { if (it.groupId == id) it.copy(groupId = null) else it }
+        if (!persist()) {
+            groupList = prevGroups
+            list = prevTags
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun reorderGroups(orderedIds: List<String>): Boolean {
+        val byId = groupList.associateBy { it.id }
+        val next = orderedIds.mapNotNull { byId[it] } + groupList.filterNot { it.id in orderedIds }
+        if (next == groupList) return true
+        val prev = groupList
+        groupList = next
+        if (!persist()) {
+            groupList = prev
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun setTagGroup(tagId: String, groupId: String?): Boolean {
+        val e = byId(tagId) ?: return false
+        if (groupId != null && groupById(groupId) == null) return false
+        if (e.groupId == groupId) return true
+        val prev = list
+        list = list.map { if (it.id == tagId) it.copy(groupId = groupId) else it }
+        if (!persist()) {
+            list = prev
+            return false
+        }
+        return true
+    }
+
+    /** 批量更新某个分组的成员标签：勾选的移入该组，原在该组但未勾选的移回未分组，单次原子写盘 */
+    @Synchronized
+    fun setGroupMembers(groupId: String, memberTagIds: Set<String>): Boolean {
+        if (groupById(groupId) == null) return false
+        val next = list.map { t ->
+            when {
+                t.id in memberTagIds -> if (t.groupId == groupId) t else t.copy(groupId = groupId)
+                t.groupId == groupId -> t.copy(groupId = null)
+                else -> t
+            }
+        }
+        if (next == list) return true
+        val prev = list
+        list = next
+        if (!persist()) {
+            list = prev
+            return false
+        }
+        return true
+    }
+
     private fun persist(): Boolean {
         val f = file ?: return false
         if (readOnly) return false
+        val groupsArr = JSONArray()
+        groupList.forEach { g ->
+            groupsArr.put(JSONObject().put("id", g.id).put("name", g.name))
+        }
         val arr = JSONArray()
         list.forEach { t ->
-            arr.put(
-                JSONObject()
-                    .put("id", t.id)
-                    .put("name", t.name)
-                    .put("aliases", JSONArray().also { a -> t.aliases.forEach { a.put(it) } })
-            )
+            val o = JSONObject()
+                .put("id", t.id)
+                .put("name", t.name)
+                .put("aliases", JSONArray().also { a -> t.aliases.forEach { a.put(it) } })
+            if (t.groupId != null) o.put("group_id", t.groupId)
+            arr.put(o)
         }
-        return writeJsonAtomic(f, JSONObject().put("version", 1).put("tags", arr))
+        val rootObj = JSONObject()
+            .put("version", 1)
+            .put("tags", arr)
+        if (groupList.isNotEmpty()) {
+            rootObj.put("groups", groupsArr)
+        }
+        return writeJsonAtomic(f, rootObj)
     }
 
     companion object {
         private fun key(s: String) = s.trim()
 
         fun load(root: File?, readOnly: Boolean = false): TagBook {
-            val f = root?.let { File(it, "meta/tags.json") } ?: return TagBook(null, true, emptyList())
-            val list = runCatching {
-                val arr = JSONObject(f.readText()).optJSONArray("tags")
-                    ?: return@runCatching emptyList<TagEntity>()
-                (0 until arr.length()).mapNotNull { i ->
+            val f = root?.let { File(it, "meta/tags.json") }
+                ?: return TagBook(null, true, emptyList(), emptyList())
+            val (groups, list) = runCatching {
+                val obj = JSONObject(f.readText())
+                val gArr = obj.optJSONArray("groups")
+                val parsedGroups = if (gArr == null) emptyList() else {
+                    (0 until gArr.length()).mapNotNull { i ->
+                        val g = gArr.optJSONObject(i) ?: return@mapNotNull null
+                        val name = g.optString("name").trim()
+                        val id = g.strOrNull("id") ?: return@mapNotNull null
+                        if (name.isEmpty()) return@mapNotNull null
+                        TagGroup(id = id, name = name)
+                    }
+                }
+                val validGroupIds = parsedGroups.mapTo(HashSet()) { it.id }
+                val arr = obj.optJSONArray("tags")
+                    ?: return@runCatching parsedGroups to emptyList<TagEntity>()
+                val parsedTags = (0 until arr.length()).mapNotNull { i ->
                     val e = arr.optJSONObject(i) ?: return@mapNotNull null
                     val name = e.optString("name").trim()
                     if (name.isEmpty()) return@mapNotNull null
+                    val gid = e.strOrNull("group_id")?.takeIf { it in validGroupIds }
                     TagEntity(
                         id = e.optString("id").ifBlank { newId() },
                         name = name,
                         aliases = e.optJSONArray("aliases").strList(),
+                        groupId = gid,
                     )
                 }
-            }.getOrDefault(emptyList())
-            return TagBook(f, readOnly, list)
+                parsedGroups to parsedTags
+            }.getOrDefault(emptyList<TagGroup>() to emptyList())
+            return TagBook(f, readOnly, list, groups)
         }
     }
 }
@@ -341,20 +481,12 @@ object ArtistLink {
         if (t.isEmpty()) return null
         val u = URL_RE.find(t)?.value ?: t
         val withScheme = if (u.startsWith("http://") || u.startsWith("https://")) u else "https://" + u.trimStart('/')
-        val host = runCatching { Uri.parse(withScheme).host }.getOrNull().orEmpty()
+        val host = runCatching { URI(withScheme).host }.getOrNull().orEmpty()
         return withScheme.takeIf { host.contains('.') }
     }
 
     fun label(url: String): String {
-        val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty().removePrefix("www.")
+        val host = runCatching { URI(url).host }.getOrNull().orEmpty().removePrefix("www.")
         return HOST_LABEL.firstOrNull { (d, _) -> host == d || host.endsWith(".$d") }?.second ?: "主页"
     }
-
-    fun open(ctx: Context, url: String): Boolean = runCatching {
-        ctx.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        true
-    }.getOrDefault(false)
 }

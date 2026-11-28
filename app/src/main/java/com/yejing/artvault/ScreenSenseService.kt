@@ -299,11 +299,15 @@ class ScreenSenseService : AccessibilityService() {
             return
         }
 
-        val out = runCatching { save(text) }.getOrNull()
+        val enableDump = Prefs(this).senseDebugDump
+        val out = if (enableDump) runCatching { save(text) }.getOrNull() else null
         flash("?")
         toast(
-            if (out != null) "未能识别，抓取信息请查看库文件夹下的 .debug 文件"
-            else "未能识别，且写入 .debug 失败",
+            when {
+                !enableDump -> "未能识别（目前仅支持米画师稿件详情页）"
+                out != null -> "未能识别，调试快照已保存至库目录下的 .debug"
+                else -> "未能识别，且写入 .debug 失败"
+            },
         )
     }
 
@@ -376,12 +380,22 @@ class ScreenSenseService : AccessibilityService() {
 
     /** 把用户带回稿仓：Root 读到 [SenseHandoff.draft] 就打开选图 → 建档 */
     private fun openApp() {
-        runCatching {
+        val launched = runCatching {
             startActivity(
                 Intent(this, MainActivity::class.java).addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
                 ),
             )
+            true
+        }.getOrDefault(false)
+        mainHandler.postDelayed({
+            if (!SenseHandoff.appVisible && SenseHandoff.draft != null) {
+                flash("待")
+                toast("已识别，若未自动跳回请手动切回稿仓（小米/OV 可开启「后台弹出界面」）")
+            }
+        }, 550)
+        if (!launched) {
+            toast("已识别，请切回稿仓完成录入")
         }
     }
 

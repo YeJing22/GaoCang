@@ -13,8 +13,14 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
         mavenCentral()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
         maven { setUrl("https://mirrors.cloud.tencent.com/nexus/repository/maven-public") }
         maven { setUrl("https://maven.aliyun.com/repository/central") }
         maven { setUrl("https://maven.aliyun.com/repository/google") }
@@ -22,4 +28,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ArtVault"
-include(":app")
+include(":core", ":app", ":desktop")

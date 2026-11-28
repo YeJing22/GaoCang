@@ -83,6 +83,7 @@ fun ProfileScreen(
     onOpenHistory: () -> Unit = {},
     onOpenDoctor: () -> Unit = {},
     onOpenSimilar: () -> Unit = {},
+    onOpenFolderScan: (() -> Unit)? = null,
     lib: Library? = null,
     arts: List<Art> = emptyList(),
     tax: Taxonomy? = null,
@@ -105,6 +106,7 @@ fun ProfileScreen(
     var showPetLabel by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showScreenSense by remember { mutableStateOf(false) }
+    var senseDebugDump by remember { mutableStateOf(Prefs(ctx).senseDebugDump) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf<ProfileSub?>(null) }
@@ -176,13 +178,13 @@ fun ProfileScreen(
                         Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (demo) Lilac else Mint)
+                            .background(if (demo) Accent else Mint)
                     )
                     Spacer(Modifier.width(Space.s))
                     Text(
                         if (demo) "演示数据" else "本地库",
                         style = T.body,
-                        color = if (demo) Lilac else Mint,
+                        color = if (demo) Accent else Mint,
                         fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.weight(1f))
@@ -414,10 +416,20 @@ fun ProfileScreen(
 
         ProfileSub.Maintenance -> ProfileSubPage(
             title = "维护与清理",
-            subtitle = "一致性体检、重复图扫描、无效图片清理与崩溃日志",
+            subtitle = "批量文件夹扫描、一致性体检、重复图扫描与无效图片清理",
             onBack = { subPage = null },
         ) {
             SubGroupCard {
+                if (onOpenFolderScan != null) {
+                    SettingRow(
+                        "从本地文件夹批量入库",
+                        trailing = { ValuePill("扫描 ›") },
+                        sub = "递归扫描指定文件夹（支持按子目录自动归档），重复图自动跳过",
+                        enabled = root != null && !demo,
+                        onClick = if (root != null && !demo) onOpenFolderScan else null,
+                    )
+                    HairLine(color = OutlineSoft)
+                }
                 SettingRow(
                     "一致性检查",
                     trailing = { ValuePill("体检 ›") },
@@ -471,6 +483,16 @@ fun ProfileScreen(
                 SettingRow("应用", value = "稿仓 v$versionName")
                 HairLine(color = OutlineSoft)
                 SettingRow("开源协议", value = "MIT License")
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "开源仓库",
+                    trailing = { ValuePill("复制地址 ›") },
+                    sub = "https://github.com/YeJing22/GaoCang",
+                    onClick = {
+                        clip.setText(androidx.compose.ui.text.AnnotatedString("https://github.com/YeJing22/GaoCang"))
+                        toast(ctx, "已复制仓库地址")
+                    },
+                )
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "隐私与权限说明",
@@ -645,6 +667,44 @@ fun ProfileScreen(
                         style = T.micro,
                         color = Muted,
                     )
+                    if (!senseOn && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CHigh)
+                                .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Android 13+ 安装包提示：若系统无障碍开关置灰并提示「受限设置」，请先进入本应用信息页，点右上角 ⋮ 选择「允许受限设置」后再返回开启。（小米/OV 系统建议同时开启「后台弹出界面」。）",
+                                style = T.micro,
+                                color = OnMid,
+                            )
+                            Text(
+                                "前往应用信息解锁受限设置 ›",
+                                style = T.label,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        runCatching {
+                                            ctx.startActivity(
+                                                android.content.Intent(
+                                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    android.net.Uri.fromParts("package", ctx.packageName, null),
+                                                ),
+                                            )
+                                        }.onFailure {
+                                            toast(ctx, "无法打开应用信息页，请在系统设置→应用管理中手动打开")
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
                     if (senseOn) {
                         Box(
                             Modifier
@@ -662,6 +722,26 @@ fun ProfileScreen(
                         ) {
                             Text("重新显示悬浮球", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
                         }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CHigh)
+                            .clickable {
+                                val next = !senseDebugDump
+                                senseDebugDump = next
+                                Prefs(ctx).senseDebugDump = next
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("保存未识别调试快照 (.debug)", style = T.label, color = Paper)
+                            Text("仅在排查识别规则时开启，日常建议保持关闭", style = T.micro, color = Muted)
+                        }
+                        Spacer(Modifier.width(Space.s))
+                        CompactSwitch(checked = senseDebugDump)
                     }
                 }
             },

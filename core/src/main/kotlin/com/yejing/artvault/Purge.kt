@@ -167,7 +167,10 @@ object Purge {
                 true
             } else {
                 dstDir.mkdirs()
-                f.renameTo(dst)
+                runCatching {
+                    java.nio.file.Files.move(f.toPath(), dst.toPath())
+                    true
+                }.getOrDefault(false)
             }
             if (moved) ok++ else failed++
             done++
@@ -180,7 +183,10 @@ object Purge {
                 true
             } else {
                 thumbsTrash.mkdirs()
-                f.renameTo(dst)
+                runCatching {
+                    java.nio.file.Files.move(f.toPath(), dst.toPath())
+                    true
+                }.getOrDefault(false)
             }
             if (moved) ok++ else failed++
             done++

@@ -1,0 +1,489 @@
+package com.yejing.artvault
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+data class HealthIssue(val kind: String, val detail: String)
+
+data class HealthReport(
+    val rootPath: String,
+    val artCount: Int,
+    val blobCount: Int,
+    val issues: List<HealthIssue>,
+) {
+    val ok: Boolean get() = issues.isEmpty()
+    val hasDangling: Boolean get() = issues.any { it.kind.endsWith("引用悬空") }
+    val hasDimMismatch: Boolean get() = issues.any { it.kind == "版本尺寸不符" }
+
+    fun text(): String = buildString {
+        appendLine("稿仓 · 一致性检查")
+        appendLine("库：$rootPath")
+        appendLine("$artCount 件稿件 · $blobCount 个 blob")
+        if (ok) {
+            appendLine("结果：全部通过")
+        } else {
+            val grouped = issues.groupBy { it.kind }
+            appendLine("结果：${issues.size} 个问题，分 ${grouped.size} 类")
+            grouped.forEach { (kind, list) ->
+                appendLine()
+                appendLine("【$kind】${list.size} 条")
+                list.forEach { appendLine("  - ${it.detail}") }
+            }
+        }
+    }
+}
+
+suspend fun inspectVaultCore(
+    root: File,
+    arts: List<Art>,
+    artists: ArtistBook,
+    tags: TagBook,
+    folders: FolderBook,
+    tax: Taxonomy,
+    readBlobSize: (File) -> Pair<Int, Int>?,
+    onProgress: ((done: Int, total: Int) -> Unit)? = null,
+): HealthReport = withContext(Dispatchers.IO) {
+    val cap = 20
+    val issues = ArrayList<HealthIssue>()
+    val sizeCache = ConcurrentHashMap<String, Pair<Int, Int>>()
+    val blobDir = File(root, "blobs")
+    val thumbDir = File(root, "thumbs")
+
+    val uniqueBlobs = LinkedHashMap<String, File>()
+    arts.forEach { a ->
+        a.versions.forEach { v ->
+            if (v.blob.isNotBlank()) {
+                val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
+                if (b.isFile) uniqueBlobs.putIfAbsent(b.absolutePath, b)
+            }
+        }
+    }
+    val blobList = uniqueBlobs.values.toList()
+    val totalBlobs = blobList.size
+    onProgress?.invoke(0, totalBlobs)
+    if (totalBlobs > 0) {
+        val doneCounter = AtomicInteger(0)
+        val workers = 4
+        val chunkSize = (totalBlobs + workers - 1) / workers
+        coroutineScope {
+            blobList.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.IO) {
+                    chunk.forEach { f ->
+                        readBlobSize(f)?.let { sizeCache[f.absolutePath] = it }
+                        val d = doneCounter.incrementAndGet()
+                        if (d % 25 == 0 || d == totalBlobs) onProgress?.invoke(d, totalBlobs)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+    fun cachedSize(f: File): Pair<Int, Int>? = sizeCache[f.absolutePath]
+    fun add(kind: String, detail: String) {
+        if (issues.count { it.kind == kind } < cap) issues += HealthIssue(kind, detail)
+    }
+
+    val artworkDir = File(root, "meta/artworks")
+    val jsonCount = artworkDir.listFiles { f -> f.isFile && f.extension == "json" }?.size ?: 0
+    if (jsonCount != arts.size) {
+        add("稿件文件数与解析数不一致", "目录 $jsonCount 个 .json，实际解析出 ${arts.size} 件（有槽没有版本，或 JSON 坏了）")
+    }
+
+    val blobCount = runCatching {
+        blobDir.walkTopDown()
+            .onEnter { it.name != ".staging" }
+            .count { it.isFile && it.name != ".nomedia" }
+    }.getOrDefault(0)
+
+    val artistNames = HashMap<String, String>()
+    artists.all.forEach { e ->
+        (listOf(e.name) + e.aliases).forEach { n ->
+            val k = n.trim()
+            if (k.isEmpty()) return@forEach
+            val prev = artistNames.put(k, e.id)
+            if (prev != null && prev != e.id) add("画师名字重复", "「$k」同时属于 $prev 和 ${e.id}")
+        }
+    }
+    val tagNames = HashMap<String, String>()
+    tags.all.forEach { e ->
+        (listOf(e.name) + e.aliases).forEach { n ->
+            val k = n.trim()
+            if (k.isEmpty()) return@forEach
+            val prev = tagNames.put(k, e.id)
+            if (prev != null && prev != e.id) add("标签名字重复", "「$k」同时属于 $prev 和 ${e.id}")
+        }
+    }
+
+    folders.all.forEach { f ->
+        val sys = f.system
+        if (sys != null && sys !in VALID_SYSTEM_FOLDER_KEYS) {
+            add("系统归档标记未知", "归档「${f.name}」(${f.id}) → system=$sys")
+        }
+    }
+    val validRoleIds = tax.roles.mapTo(HashSet()) { it.id }
+    tax.relations.forEach { rel ->
+        if (rel.fromId !in validRoleIds || rel.toId !in validRoleIds) {
+            add("角色关系悬空", "关系「${rel.label}」(${rel.fromId} → ${rel.toId}) 指向不存在的角色")
+        }
+    }
+
+    val artIds = arts.mapTo(HashSet()) { it.id }
+    val trashedArtIds = File(artworkDir, ".trash")
+        .listFiles { f -> f.isFile && f.extension == "json" }
+        ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
+        ?: emptySet()
+
+    arts.forEach { a ->
+        val label = buildString {
+            append("「").append(a.title.takeIf { it.isNotBlank() }?.take(14) ?: "未命名").append("」")
+            a.receivedAt?.let { append(" ").append(Dates.datePart(it)) }
+            append(" · ${a.id.take(8)}")
+        }
+
+        val file = File(artworkDir, "${a.id}.json")
+        if (!file.isFile) add("文件名与 id 不一致", "稿件 $label 找不到 ${a.id}.json")
+
+        if (a.rawKind != null && a.kind == ArtKind.Artwork) {
+            add("未知 kind", "稿件 $label → kind=${a.rawKind}")
+        }
+        if (a.kind == ArtKind.NonArt) {
+            val fld = a.folderId?.let { folders.byId(it) }
+            if (fld != null && !fld.isNonArt) {
+                add("归档与类型不符", "非稿件 $label 放在普通文件夹「${fld.name}」里")
+            }
+            if (a.priceTotal != null) add("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
+        }
+        a.links.forEach { l ->
+            if (l.targetId !in artIds) {
+                if (l.targetId in trashedArtIds) {
+                    add("关联目标在回收站", "稿件 $label → target_id=${l.targetId}（恢复后自动生效）")
+                } else {
+                    add("关联引用悬空", "稿件 $label → target_id=${l.targetId} 已永久不存在")
+                }
+            }
+        }
+
+        val primaries = a.versions.count { it.isPrimary }
+        if (primaries == 0) add("没有主图", "稿件 $label 的 ${a.versions.size} 个版本都没有 is_primary")
+        if (primaries > 1) add("多个主图", "稿件 $label 有 $primaries 个 is_primary")
+
+        val vIds = a.versions.map { it.id }
+        if (vIds.any { it.isBlank() }) add("版本缺少 id", "稿件 $label 有版本没有 id")
+        val dupV = vIds.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }
+        dupV.keys.forEach { add("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
+
+        if (a.kind == ArtKind.Artwork) {
+            a.artistId?.let { if (artists.byId(it) == null) add("画师引用悬空", "稿件 $label → artist_id=$it 不存在") }
+        }
+        a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) add("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
+        a.roleIds.forEach { id ->
+            if (tax.roles.none { r -> r.id == id }) add("角色引用悬空", "稿件 $label → character_id=$id 不存在")
+        }
+        a.tagIds.forEach { id ->
+            if (tags.byId(id) == null) add("标签引用悬空", "稿件 $label → tag_id=$id 不存在")
+        }
+        a.folderId?.let { id ->
+            if (folders.byId(id) == null) add("归档引用悬空", "稿件 $label → folder_id=$id 不存在")
+        }
+
+        a.versions.forEach { v ->
+            if (v.blob.isBlank()) {
+                add("版本缺少 blob", "稿件 $label 版本「${v.label}」没有 blob")
+                return@forEach
+            }
+            val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
+            if (!b.isFile) {
+                add("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+            } else {
+                val real = cachedSize(b)
+                if (real != null && (v.w != real.first || v.h != real.second)) {
+                    add("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}")
+                }
+            }
+            if (!File(thumbDir, "${v.blob}.w640.webp").isFile) {
+                add("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp")
+            }
+        }
+
+        a.priceTotal?.let { if (it < 0) add("价格为负", "稿件 $label → $it") }
+        if (a.receivedAt != null && Dates.parse(a.receivedAt) == null) {
+            add("日期解析失败", "稿件 $label → 「${a.receivedAt}」")
+        }
+    }
+
+    HealthReport(
+        rootPath = root.absolutePath,
+        artCount = arts.size,
+        blobCount = blobCount,
+        issues = issues,
+    )
+}
+
+suspend fun purgeDanglingRefs(
+    root: File,
+    arts: List<Art>,
+    artists: ArtistBook,
+    tags: TagBook,
+    folders: FolderBook,
+    tax: Taxonomy,
+): Int = withContext(Dispatchers.IO) {
+    val worldIds = tax.worlds.mapTo(HashSet()) { it.id }
+    val roleIds = tax.roles.mapTo(HashSet()) { it.id }
+    val artistIds = artists.all.mapTo(HashSet()) { it.id }
+    val tagIds = tags.all.mapTo(HashSet()) { it.id }
+    val folderIds = folders.all.mapTo(HashSet()) { it.id }
+    val validArtIds = arts.mapTo(HashSet()) { it.id }
+    val trashedArtIds = File(root, "meta/artworks/.trash")
+        .listFiles { f -> f.isFile && f.extension == "json" }
+        ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
+        ?: emptySet()
+    val keepLinkTargets = validArtIds + trashedArtIds
+    val dir = File(root, "meta/artworks")
+    var n = 0
+
+    arts.forEach { a ->
+        val f = File(dir, "${a.id}.json")
+        if (!f.isFile) return@forEach
+        runCatching {
+            val o = JSONObject(f.readText(Charsets.UTF_8))
+            var changed = false
+
+            fun single(key: String, valid: Set<String>) {
+                val v = o.strOrNull(key) ?: return
+                if (v !in valid) {
+                    o.put(key, JSONObject.NULL)
+                    changed = true
+                }
+            }
+            single("world_id", worldIds)
+            single("artist_id", artistIds)
+            single("folder_id", folderIds)
+
+            listOf("character_ids" to roleIds, "tag_ids" to tagIds).forEach { (key, valid) ->
+                val arr = o.optJSONArray(key) ?: return@forEach
+                val next = (0 until arr.length()).mapNotNull { arr.optString(it) }.filter { it in valid }
+                if (next.size != arr.length()) {
+                    o.put(key, JSONArray().also { out -> next.forEach { out.put(it) } })
+                    changed = true
+                }
+            }
+
+            o.optJSONArray("links")?.let { arr ->
+                val kept = ArrayList<JSONObject>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val tid = item.strOrNull("target_id") ?: continue
+                    if (tid in keepLinkTargets) kept += item
+                }
+                if (kept.size != arr.length()) {
+                    if (kept.isEmpty()) o.remove("links")
+                    else o.put("links", JSONArray().also { out -> kept.forEach { out.put(it) } })
+                    changed = true
+                }
+            }
+
+            if (changed && ArtworkCommands.commit(root, a.id, o)) n++
+        }
+    }
+    n
+}
+
+suspend fun fixVersionDimensionsCore(
+    root: File,
+    arts: List<Art>,
+    readBlobSize: (File) -> Pair<Int, Int>?,
+): Int = withContext(Dispatchers.IO) {
+    val dir = File(root, "meta/artworks")
+    val blobDir = File(root, "blobs")
+    val sizeCache = HashMap<String, Pair<Int, Int>?>()
+    fun cachedSize(blob: String, ext: String): Pair<Int, Int>? {
+        if (blob.isBlank()) return null
+        val f = File(File(blobDir, blob.take(2)), "$blob.$ext")
+        if (!f.isFile) return null
+        return sizeCache.getOrPut(f.absolutePath) { readBlobSize(f) }
+    }
+
+    var fixed = 0
+    arts.forEach { a ->
+        val needsFix = a.versions.any { v ->
+            val real = cachedSize(v.blob, v.ext)
+            real != null && (v.w != real.first || v.h != real.second)
+        }
+        if (!needsFix) return@forEach
+        val f = File(dir, "${a.id}.json")
+        if (!f.isFile) return@forEach
+        runCatching {
+            val o = JSONObject(f.readText(Charsets.UTF_8))
+            val arr = o.optJSONArray("versions") ?: return@runCatching
+            var changed = false
+            for (i in 0 until arr.length()) {
+                val vo = arr.optJSONObject(i) ?: continue
+                val blob = vo.optString("blob", "")
+                val ext = vo.optString("ext", "png")
+                val real = cachedSize(blob, ext) ?: continue
+                if (vo.optInt("w", 0) != real.first || vo.optInt("h", 0) != real.second) {
+                    vo.put("w", real.first)
+                    vo.put("h", real.second)
+                    changed = true
+                }
+            }
+            if (changed && ArtworkCommands.commit(root, a.id, o)) fixed++
+        }
+    }
+    fixed
+}
+
+/** 账单明细 CSV 导出（UTF-8 BOM + RFC 4180 转义，走原子替换落盘） */
+object CsvExport {
+    private val tsFmt = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+
+    fun exportLedger(
+        root: File,
+        arts: List<Art>,
+        tax: Taxonomy,
+        names: VaultNames,
+        folders: FolderBook,
+        targetFile: File? = null,
+    ): File {
+        val out = targetFile ?: File(root, "稿仓账单_${LocalDateTime.now().format(tsFmt)}.csv")
+        val sorted = arts.sortedByDescending { Dates.sortKey(it.receivedAt) }
+        val sb = StringBuilder(sorted.size * 96 + 128)
+        sb.append('\uFEFF')
+        sb.appendLine("收稿日期,标题,类型,价格(元),画师,自制,平台,世界观,角色,标签,文件夹,版本数,备注")
+        for (a in sorted) {
+            val kindStr = when (a.kind) {
+                ArtKind.Artwork -> "稿件"
+                ArtKind.NonArt -> folders.byId(a.folderId)?.name?.let { "非稿件/$it" } ?: "非稿件"
+            }
+            val priceStr = a.priceTotal?.toString() ?: ""
+            val artistStr = when {
+                a.selfMade -> "自制"
+                a.artistId == null -> ""
+                else -> names.artist(a.artistId)
+            }
+            val worldStr = a.worldId?.let { tax.worldName(it) }.orEmpty()
+            val rolesStr = a.roleIds.mapNotNull { tax.roleName(it) }.joinToString(" / ")
+            val tagsStr = names.tagsOf(a.tagIds).joinToString(" / ")
+            val folderStr = folders.byId(a.folderId)?.name ?: "未分类"
+            val cols = listOf(
+                a.receivedAt.orEmpty(),
+                a.title,
+                kindStr,
+                priceStr,
+                artistStr,
+                if (a.selfMade) "是" else "否",
+                a.platform,
+                worldStr,
+                rolesStr,
+                tagsStr,
+                folderStr,
+                a.versions.size.toString(),
+                a.note,
+            )
+            sb.appendLine(cols.joinToString(",") { escape(it) })
+        }
+        writeRawAtomic(out, sb.toString())
+        return out
+    }
+
+    fun escape(field: String): String {
+        val needQuote = field.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+        return if (!needQuote) field else "\"" + field.replace("\"", "\"\"") + "\""
+    }
+}
+
+/** 画师聚合结果：一件稿只算一次（多版本、多角色都不影响计数） */
+data class ArtistStat(
+    val id: String,
+    val name: String,
+    val count: Int,
+    val spend: Long,
+    val pricedCount: Int,
+    val latest: String?,
+    val preview: List<Art>,
+)
+
+fun artistStats(arts: List<Art>, book: ArtistBook): List<ArtistStat> =
+    arts.asSequence()
+        .mapNotNull { a -> a.artistId?.let { it to a } }
+        .groupBy({ it.first }, { it.second })
+        .map { (id, list) ->
+            val priced = list.mapNotNull { it.priceTotal }
+            val sorted = list.sortedByDescending { Dates.sortKey(it.receivedAt) }
+            ArtistStat(
+                id = id,
+                name = book.byId(id)?.name ?: VaultNames.MISSING,
+                count = list.size,
+                spend = priced.sum(),
+                pricedCount = priced.size,
+                latest = sorted.firstOrNull { Dates.sortKey(it.receivedAt) != Long.MIN_VALUE }?.receivedAt,
+                preview = sorted.take(3),
+            )
+        }
+        .sortedWith(
+            compareByDescending<ArtistStat> { it.count }
+                .thenByDescending { it.spend }
+                .thenBy { it.name }
+        )
+
+data class SixMonthSpend(
+    val months: List<Pair<String, Long>>,
+    val undated: Int,
+)
+
+/** 快速提取合法日期串的前缀 `yyyy-MM`（零 DateTimeFormatter 分配，避免切账本 Tab 首帧主线程卡顿） */
+private fun fastYearMonthOf(s: String?): Pair<Int, Int>? {
+    if (Dates.sortKey(s) == Long.MIN_VALUE) return null
+    val t = s!!.trim()
+    val y = t.substring(0, 4).toIntOrNull() ?: return null
+    val m = t.substring(5, 7).toIntOrNull() ?: return null
+    return if (m in 1..12) y to m else null
+}
+
+fun recentMonthsSpend(arts: List<Art>, count: Int = 6): SixMonthSpend {
+    var maxY = -1
+    var maxM = -1
+    var undated = 0
+    for (a in arts) {
+        val ym = fastYearMonthOf(a.receivedAt)
+        if (ym == null) {
+            undated++
+        } else if (ym.first > maxY || (ym.first == maxY && ym.second > maxM)) {
+            maxY = ym.first
+            maxM = ym.second
+        }
+    }
+    if (maxY < 0) {
+        return SixMonthSpend(months = List(count) { "" to 0L }, undated = undated)
+    }
+    val endMonth = YearMonth.of(maxY, maxM)
+    val keys = ((count - 1) downTo 0).map { offset ->
+        val ym = endMonth.minusMonths(offset.toLong())
+        "%04d-%02d".format(Locale.US, ym.year, ym.monthValue)
+    }
+    val keySet = keys.toHashSet()
+    val byMonth = HashMap<String, Long>(count)
+    for (a in arts) {
+        val price = a.priceTotal ?: continue
+        val ym = fastYearMonthOf(a.receivedAt) ?: continue
+        val k = "%04d-%02d".format(Locale.US, ym.first, ym.second)
+        if (k in keySet) {
+            byMonth[k] = (byMonth[k] ?: 0L) + price
+        }
+    }
+    return SixMonthSpend(
+        months = keys.map { it to (byMonth[it] ?: 0L) },
+        undated = undated,
+    )
+}

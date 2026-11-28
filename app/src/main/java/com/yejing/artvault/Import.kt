@@ -15,75 +15,7 @@ import java.time.ZoneId
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-data class ImportForm(
-    val worldId: String? = null,
-    /** 归档文件夹（导出成一级目录）；和世界观无关，可空 */
-    val folderId: String? = null,
-    val roleIds: List<String> = emptyList(),
-    val title: String = "",
-    /** 画师**名字**（表单输入什么就是什么）；落盘时经 ensure() 换成 artist_id */
-    val artist: String = "",
-    /** 自己画的：不建画师实体，只落一个 self_made 标记 */
-    val selfMade: Boolean = false,
-    val platform: String = "",
-    /** 自由备注，进搜索 */
-    val note: String = "",
-    /** 本批总价；多张时按张均摊，保证统计不翻倍 */
-    val priceTotal: Long? = null,
-    val receivedAt: String = Dates.now(),
-    /** receivedAt 是从图片文件时间猜的（用户没改过的话就是 true） */
-    val dateGuessed: Boolean = false,
-    /** 标签**名字**；落盘时经 ensure() 换成 tag_ids */
-    val tags: List<String> = emptyList(),
-    /** 稿件类型：普通稿不写 `kind` 键；非稿件写 `"non_art"` */
-    val kind: ArtKind = ArtKind.Artwork,
-    /** 初始关联出链列表 */
-    val links: List<ArtLink> = emptyList(),
-)
-
-data class ImportResult(
-    val done: Int,
-    val failed: Int,
-    val firstError: String? = null,
-    /** 已跳过：内容已在库（或被本批前面的那张顶掉） */
-    val skipped: Int = 0,
-    /**
-     * 建成/追加的**版本数**。只有「多版到一件」这条路会填（那时 `done` 是 1），
-     * 别的路径留 0 —— 别拿它当"张数"用。
-     */
-    val versions: Int = 0,
-    /** 本次实际新建的稿件 id 列表（供建档页写反向关联用） */
-    val createdIds: List<String> = emptyList(),
-)
-
-private fun extOf(mime: String, name: String): String {
-    val byMime = when (mime.lowercase()) {
-        "image/png" -> "png"
-        "image/jpeg" -> "jpg"
-        "image/webp" -> "webp"
-        "image/gif" -> "gif"
-        "image/bmp" -> "bmp"
-        "image/heic", "image/heif" -> "heic"
-        else -> null
-    }
-    if (byMime != null) return byMime
-    val n = name.substringAfterLast('.', "").lowercase()
-    return if (n in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")) {
-        if (n == "jpeg") "jpg" else n
-    } else "png"
-}
-
-/**
- * 统一按十进制 SI（1 KB = 1000 B、1 MB = 1,000,000 B、1 GB = 1,000,000,000 B）格式化文件体积，
- * 与 Android 系统相册及文件管理器口径保持一致。
- */
-internal fun formatFileSize(bytes: Long): String = when {
-    bytes <= 0L -> ""
-    bytes >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> String.format(java.util.Locale.US, "%.2f MB", bytes / 1_000_000.0)
-    bytes >= 1_000L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1_000.0)
-    else -> "$bytes B"
-}
+private fun extOf(mime: String, name: String): String = extOfMimeOrName(mime, name)
 
 private data class DecodedThumb(
     val bitmap: Bitmap,
@@ -112,7 +44,7 @@ private fun decodeBounded(cr: ContentResolver, item: MediaItem): DecodedThumb? =
 }.getOrNull()
 
 /** 采样检查是否真有透明像素（很多 PNG 带 alpha 通道但全不透明） */
-private fun reallyHasAlpha(bmp: Bitmap): Boolean {
+internal fun reallyHasAlpha(bmp: Bitmap): Boolean {
     if (!bmp.hasAlpha()) return false
     val stepX = max(1, bmp.width / 24)
     val stepY = max(1, bmp.height / 24)
@@ -128,7 +60,7 @@ private fun reallyHasAlpha(bmp: Bitmap): Boolean {
     return false
 }
 
-private fun writeThumb(bmp: Bitmap, dst: File) {
+internal fun writeThumb(bmp: Bitmap, dst: File) {
     val m = max(bmp.width, bmp.height)
     val scale = if (m > 640) 640f / m else 1f
     val w = (bmp.width * scale).roundToInt().coerceAtLeast(1)
@@ -136,7 +68,7 @@ private fun writeThumb(bmp: Bitmap, dst: File) {
     val out = if (scale < 1f) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
     dst.parentFile?.mkdirs()
     val tmp = File(dst.parentFile, dst.name + ".tmp")
-    FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.WEBP, 82, it) }
+    FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, it) }
     if (!tmp.renameTo(dst)) {
         dst.delete()
         tmp.renameTo(dst)
@@ -160,6 +92,9 @@ private data class Stored(
  */
 private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
     val ext = extOf(item.mime, item.name)
+    if (ext == "avif" && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+        error("Android 11 暂不支持解码 AVIF 图片")
+    }
     val md = MessageDigest.getInstance("SHA-256")
 
     // 流式：边读边算哈希边写临时文件。原来是 readBytes() 整文件进内存，
@@ -226,38 +161,7 @@ private fun Stored.toJson(primary: Boolean, label: String? = null): JSONObject =
     .put("is_primary", primary)
     .put("src_name", srcName)
 
-/**
- * 先写 .tmp 再 rename，避免 Syncthing 读到半截 JSON。
- *
- * 失败时**绝不先删原文件**——那是盘上唯一的好副本，删掉再 rename 失败就什么都不剩了。
- * Linux 上同目录 rename 原子替换目标，失败本来就极罕见；真失败了就清掉 .tmp 返回 false，
- * 让调用方决定要不要报错。tmp 名带纳秒后缀，防并发写同一文件时两个 .tmp 互相覆盖。
- * 返回 false 的语义是「盘上内容没变」，调用方按这个处理就行。
- */
-internal fun writeJsonAtomic(f: File, o: JSONObject): Boolean {
-    val parent = f.parentFile ?: return false
-    parent.mkdirs()
-    val text = o.toString(2)
-    // before 只在有活动操作时才读（平时多一次无谓 IO 没必要）
-    val before = if (OperationJournal.isRecording()) {
-        runCatching { if (f.isFile) f.readText() else null }.getOrNull()
-    } else {
-        null
-    }
-    val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
-    val ok = runCatching {
-        tmp.writeText(text)
-        val renamed = tmp.renameTo(f)
-        if (!renamed) tmp.delete()
-        renamed
-    }.onFailure {
-        // 以前这里只 getOrDefault(false)，写失败连原因都看不到——
-        // 「删了又回来」「改完没保存」这类问题全被这一行吞掉。
-        android.util.Log.e("GaoCangIO", "writeJsonAtomic failed: ${f.absolutePath}", it)
-    }.getOrDefault(false)
-    if (ok) OperationJournal.record(f, before, text)
-    return ok
-}
+// writeJsonAtomic 已迁入 :core/AtomicIo.kt 共享
 
 /**
  * 一张图一个槽，写一个 JSON。
@@ -549,19 +453,6 @@ suspend fun appendVersions(
     return ImportResult(done, failed, firstErr, skipped)
 }
 
-/**
- * 修改已有槽的元数据。只动这几个字段，versions / created_at 等原样保留，
- * 不改写不认识的键，避免把别的工具写的字段冲掉。
- */
-suspend fun updateArtwork(
-    root: File,
-    artId: String,
-    form: ImportForm,
-    artists: ArtistBook,
-    tags: TagBook,
-    tax: Taxonomy? = null,
-): Boolean = ArtworkCommands.edit(root, artId, form, artists, tags, tax)
-
 /** 取一批图里最早的保存日期，用来预填收稿日期 */
 fun guessDate(items: List<MediaItem>): String? {
     val d = items.firstOrNull()?.dateMs?.takeIf { it > 0 } ?: return null
@@ -569,13 +460,6 @@ fun guessDate(items: List<MediaItem>): String? {
         Instant.ofEpochMilli(d).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     }.getOrNull()
 }
-
-/** 导入判重命中记录：某件既有稿件的某个版本已包含同一张图 */
-data class DupMatch(
-    val art: Art,
-    val ver: Ver,
-    val verIndex: Int,
-)
 
 /** 一张待导入图片命中了库内的一条或多条既有记录 */
 data class DupHit(

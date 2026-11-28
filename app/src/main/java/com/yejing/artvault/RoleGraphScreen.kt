@@ -100,23 +100,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** 计算一对角色在库里的同框稿件数（不含顺序，A+B == B+A） */
-internal fun computeCoAppearCounts(arts: List<Art>): Map<Pair<String, String>, Int> {
-    val counts = HashMap<Pair<String, String>, Int>()
-    arts.forEach { a ->
-        val rs = a.roleIds.distinct()
-        if (rs.size < 2) return@forEach
-        for (i in 0 until rs.size) {
-            for (j in i + 1 until rs.size) {
-                val k = if (rs[i] < rs[j]) rs[i] to rs[j] else rs[j] to rs[i]
-                counts[k] = (counts[k] ?: 0) + 1
-            }
-        }
-    }
-    return counts
-}
-
-internal fun pairKey(a: String, b: String): Pair<String, String> = if (a < b) a to b else b to a
+// computeCoAppearCounts 与 pairKey 已迁入 :core/Library.kt 共享
 
 private val WORLD_RING_COLORS = listOf(
     Color(0xFFD98B3A),

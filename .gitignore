@@ -1,7 +1,8 @@
 # 构建产物
 .gradle/
 build/
-app/build/
+app/build
+/dist/
 dist/
 .kotlin/
 

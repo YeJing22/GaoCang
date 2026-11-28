@@ -219,7 +219,7 @@ private fun HistoryRow(rec: OpRecord, status: String) {
         "assign" -> Accent
         "edit" -> Accent
         "versions", "version" -> Mint
-        "entity" -> Lilac
+        "entity" -> Amber
         else -> Muted
     }
     Row(

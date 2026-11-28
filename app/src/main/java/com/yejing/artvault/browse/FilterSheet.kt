@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -78,6 +79,7 @@ import com.yejing.artvault.Warn
 import com.yejing.artvault.WarnC
 import com.yejing.artvault.tagPool
 import com.yejing.artvault.toast
+import com.yejing.artvault.ui.component.DateTimeDialog
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.PrimaryButton
 import com.yejing.artvault.ui.component.SectionLabel
@@ -145,6 +147,8 @@ fun SheetDragHandleScope.FilterSheet(
     var priceMax by remember { mutableStateOf(init.priceMax?.toString() ?: "") }
     var dateFrom by remember { mutableStateOf(init.dateFrom ?: "") }
     var dateTo by remember { mutableStateOf(init.dateTo ?: "") }
+    /** 0 = 未打开，1 = 选起始日期，2 = 选截止日期 */
+    var pickingRangeDate by remember { mutableStateOf(0) }
     var starredOnly by remember { mutableStateOf(init.starredOnly) }
     var kind by remember { mutableStateOf(lockedKind ?: init.kind) }
     var sort by remember { mutableStateOf(init.sort) }
@@ -576,8 +580,20 @@ fun SheetDragHandleScope.FilterSheet(
 
                 SectionLabel("收稿日期")
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    NumField("2019-01-01", dateFrom) { dateFrom = it }
-                    NumField("至今", dateTo) { dateTo = it }
+                    RangeDateSlot(
+                        placeholder = "起始日期",
+                        value = dateFrom,
+                        modifier = Modifier.weight(1f),
+                        onClick = { pickingRangeDate = 1 },
+                        onClear = { dateFrom = "" },
+                    )
+                    RangeDateSlot(
+                        placeholder = "截止日期",
+                        value = dateTo,
+                        modifier = Modifier.weight(1f),
+                        onClick = { pickingRangeDate = 2 },
+                        onClear = { dateTo = "" },
+                    )
                 }
 
                 SectionLabel("排序")
@@ -732,6 +748,60 @@ fun SheetDragHandleScope.FilterSheet(
                 TextButton(onClick = { showSaveDialog = false }) { Text("取消", color = Muted) }
             },
         )
+    }
+
+    if (pickingRangeDate != 0) {
+        val isFrom = pickingRangeDate == 1
+        DateTimeDialog(
+            initial = if (isFrom) dateFrom.takeIf { it.isNotBlank() } else dateTo.takeIf { it.isNotBlank() },
+            title = if (isFrom) "起始日期" else "截止日期",
+            dateOnly = true,
+            onDismiss = { pickingRangeDate = 0 },
+            onConfirm = { picked ->
+                if (isFrom) dateFrom = picked else dateTo = picked
+                pickingRangeDate = 0
+            },
+        )
+    }
+}
+
+@Composable
+private fun RangeDateSlot(
+    placeholder: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val active = value.isNotBlank()
+    Row(
+        modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) AccentC else CardBg)
+            .border(1.dp, if (active) AccentC2 else Outline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 13.dp, end = if (active) 8.dp else 13.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (active) value else placeholder,
+            style = if (active) T.numLg else T.bodySm,
+            color = if (active) Accent else Muted,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        if (active) {
+            Text(
+                "×",
+                style = T.body,
+                color = Accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onClear)
+                    .padding(horizontal = 6.dp),
+            )
+        }
     }
 }
 

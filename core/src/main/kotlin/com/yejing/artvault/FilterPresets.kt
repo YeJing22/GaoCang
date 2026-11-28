@@ -12,13 +12,7 @@ data class FilterPreset(val name: String, val filter: Filter)
 object FilterPresets {
     const val MAX = 8
 
-    fun load(prefs: Prefs): List<FilterPreset> = decode(prefs.filterPresets)
-
-    fun save(prefs: Prefs, list: List<FilterPreset>) {
-        prefs.filterPresets = encode(list.take(MAX))
-    }
-
-    internal fun decode(raw: String): List<FilterPreset> {
+    fun decode(raw: String): List<FilterPreset> {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val out = ArrayList<FilterPreset>(arr.length())
         for (i in 0 until arr.length()) {
@@ -30,7 +24,7 @@ object FilterPresets {
         return out
     }
 
-    internal fun encode(list: List<FilterPreset>): String {
+    fun encode(list: List<FilterPreset>): String {
         val arr = JSONArray()
         list.forEach { p ->
             val f = p.filter
@@ -38,9 +32,12 @@ object FilterPresets {
             o.put("name", p.name)
             o.put("worldId", f.worldId ?: JSONObject.NULL)
             o.put("folderId", f.folderId ?: JSONObject.NULL)
+            o.put("excludedFolderIds", JSONArray().apply { f.excludedFolderIds.forEach { put(it) } })
             o.put("roleIds", JSONArray().apply { f.roleIds.forEach { put(it) } })
+            o.put("excludedRoleIds", JSONArray().apply { f.excludedRoleIds.forEach { put(it) } })
             o.put("roleMode", f.roleMode.name)
             o.put("tags", JSONArray().apply { f.tags.forEach { put(it) } })
+            o.put("excludedTags", JSONArray().apply { f.excludedTags.forEach { put(it) } })
             o.put("gaps", JSONArray().apply { f.gaps.forEach { put(it.name) } })
             o.put("query", f.query)
             o.put("priceMin", f.priceMin ?: JSONObject.NULL)
@@ -55,8 +52,13 @@ object FilterPresets {
     }
 
     private fun parseFilter(o: JSONObject): Filter? = runCatching {
-        // folderId 允许空串（UNSORTED_FOLDER = "" 表示「未分类」），不能走 strOrNull
+        // folderId 与 excludedFolderIds 允许空串（UNSORTED_FOLDER = "" 表示「未分类」），不能过滤空串
         val folderId = if (o.isNull("folderId")) null else o.optString("folderId")
+        val excludedFolderIds = o.optJSONArray("excludedFolderIds")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                if (arr.isNull(i)) null else arr.optString(i)
+            }.toSet()
+        }.orEmpty()
         val roleMode = o.strOrNull("roleMode")
             ?.let { runCatching { RoleMode.valueOf(it) }.getOrNull() }
             ?: RoleMode.And
@@ -69,9 +71,12 @@ object FilterPresets {
         Filter(
             worldId = o.strOrNull("worldId"),
             folderId = folderId,
+            excludedFolderIds = excludedFolderIds,
             roleIds = o.optJSONArray("roleIds").toStringList().toSet(),
+            excludedRoleIds = o.optJSONArray("excludedRoleIds").toStringList().toSet(),
             roleMode = roleMode,
             tags = o.optJSONArray("tags").toStringList().toSet(),
+            excludedTags = o.optJSONArray("excludedTags").toStringList().toSet(),
             gaps = gaps,
             query = o.strOrNull("query").orEmpty(),
             priceMin = if (o.isNull("priceMin")) null else o.optLong("priceMin"),
@@ -102,8 +107,11 @@ object FilterPresets {
         return f.copy(
             worldId = f.worldId?.takeIf { it in validWorlds },
             folderId = f.folderId?.takeIf { it == UNSORTED_FOLDER || it in validFolders },
+            excludedFolderIds = f.excludedFolderIds.filterTo(LinkedHashSet()) { it == UNSORTED_FOLDER || it in validFolders },
             roleIds = f.roleIds.filterTo(LinkedHashSet()) { it in validRoles },
+            excludedRoleIds = f.excludedRoleIds.filterTo(LinkedHashSet()) { it in validRoles },
             tags = f.tags.filterTo(LinkedHashSet()) { it in validTags },
+            excludedTags = f.excludedTags.filterTo(LinkedHashSet()) { it in validTags },
         )
     }
 
@@ -114,8 +122,13 @@ object FilterPresets {
         f.folderId?.let { id ->
             if (id == UNSORTED_FOLDER) "未分类" else folders.byId(id)?.name
         }?.takeIf { it.isNotBlank() }?.let { parts += it }
+        f.excludedFolderIds.firstOrNull()?.let { id ->
+            if (id == UNSORTED_FOLDER) "未分类" else folders.byId(id)?.name
+        }?.takeIf { it.isNotBlank() }?.let { parts += "不含 $it" }
         f.tags.firstOrNull()?.takeIf { it.isNotBlank() }?.let { parts += it }
+        f.excludedTags.firstOrNull()?.takeIf { it.isNotBlank() }?.let { parts += "不含 $it" }
         f.roleIds.firstOrNull()?.let { id -> tax.roles.firstOrNull { it.id == id }?.name }?.takeIf { it.isNotBlank() }?.let { parts += it }
+        f.excludedRoleIds.firstOrNull()?.let { id -> tax.roles.firstOrNull { it.id == id }?.name }?.takeIf { it.isNotBlank() }?.let { parts += "不含 $it" }
         f.query.trim().take(10).takeIf { it.isNotEmpty() }?.let { parts += it }
         if (parts.isEmpty() && f.starredOnly) parts += "星标"
         if (parts.isEmpty() && f.gaps.size == 1) parts += f.gaps.first().label

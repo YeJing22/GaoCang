@@ -53,6 +53,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("auto_play_gif", true)
         set(v) = sp.edit().putBoolean("auto_play_gif", v).apply()
 
+    /** 屏幕取字未能识别时，是否将当前屏原始节点写入 <库>/.debug/ 供排查适配；公开发布默认关闭以保护隐私 */
+    var senseDebugDump: Boolean
+        get() = sp.getBoolean("sense_debug_dump", false)
+        set(v) = sp.edit().putBoolean("sense_debug_dump", v).apply()
+
     /** 最近搜索关键词（最多 5 条，设备本地，不进 meta/） */
     var searchHistory: List<String>
         get() {
