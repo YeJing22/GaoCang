@@ -796,4 +796,120 @@ class CoreDataTest {
         assertFalse(stalePart.exists())
         assertTrue(freshPart.exists())
     }
+
+    @Test
+    fun `batch assign clears world, removes specific roles and tags without ghost entities, and supports undo`() = runBlocking {
+        val vault = tmp.newFolder("batch_remove_vault")
+        val tax = Taxonomy(File(vault, "meta/taxonomy.json"))
+        val w1 = tax.addWorld("苍穹界")
+        val rA = tax.addRole("阿绫", w1.id)
+        val rB = tax.addRole("白夜", w1.id)
+        val rC = tax.addRole("赤霄", w1.id)
+        val artists = ArtistBook.load(vault)
+        val tags = TagBook.load(vault)
+        val tStand = tags.ensure("立绘")!!
+        val tDraft = tags.ensure("草稿")!!
+        val tBg = tags.ensure("带背景")!!
+
+        val artDir = File(vault, "meta/artworks").apply { mkdirs() }
+        File(artDir, "01A.json").writeText(
+            """{"id":"01A","title":"双人草稿","world_id":"${w1.id}","character_ids":["${rA.id}","${rB.id}"],"tag_ids":["$tStand","$tDraft"],"versions":[{"id":"v1","blob":"b1","label":"主图","ext":"png","w":10,"h":10,"is_primary":true}]}"""
+        )
+        File(artDir, "01B.json").writeText(
+            """{"id":"01B","title":"单人成图","world_id":"${w1.id}","character_ids":["${rB.id}","${rC.id}"],"tag_ids":["$tStand","$tBg"],"versions":[{"id":"v2","blob":"b2","label":"主图","ext":"png","w":10,"h":10,"is_primary":true}]}"""
+        )
+
+        // 空的 Add / Remove 视为无实质改动（isEmpty = true），而 Clear / 清空世界观立即可执行
+        assertTrue(AssignPatch(roleMode = FieldMode.Remove, roleIds = emptyList()).isEmpty)
+        assertTrue(AssignPatch(tagMode = FieldMode.Remove, tags = emptyList()).isEmpty)
+        assertFalse(AssignPatch(worldId = "").isEmpty)
+        assertFalse(AssignPatch(roleMode = FieldMode.Clear).isEmpty)
+        assertFalse(AssignPatch(tagMode = FieldMode.Clear).isEmpty)
+
+        // 1. 批量清空世界观 + 移除指定角色 rB + 移除指定标签「草稿」（附带一个不存在的名字，确认不会新建幽灵标签实体）
+        val tagCountBefore = tags.all.size
+        OperationJournal.run(vault, "art", "批量移除字段") {
+            ArtworkCommands.assign(
+                root = vault,
+                ids = listOf("01A", "01B"),
+                patch = AssignPatch(
+                    worldId = "",
+                    roleMode = FieldMode.Remove,
+                    roleIds = listOf(rB.id),
+                    tagMode = FieldMode.Remove,
+                    tags = listOf("草稿", "根本不存在的标签"),
+                ),
+                artists = artists,
+                tags = tags,
+                tax = tax,
+            )
+        }
+        assertEquals(tagCountBefore, tags.all.size)
+        assertEquals(null, tags.byName("根本不存在的标签"))
+
+        val aAfter = parseArt(File(artDir, "01A.json").readText())!!
+        val bAfter = parseArt(File(artDir, "01B.json").readText())!!
+        assertEquals(null, aAfter.worldId)
+        assertEquals(null, bAfter.worldId)
+        assertEquals(listOf(rA.id), aAfter.roleIds)
+        assertEquals(listOf(rC.id), bAfter.roleIds)
+        assertEquals(listOf(tStand), aAfter.tagIds)
+        assertEquals(listOf(tStand, tBg), bAfter.tagIds)
+
+        // 2. 撤销应完整还原世界观、角色与标签
+        OperationJournal.undoLatest(vault)
+        val aUndo = parseArt(File(artDir, "01A.json").readText())!!
+        val bUndo = parseArt(File(artDir, "01B.json").readText())!!
+        assertEquals(w1.id, aUndo.worldId)
+        assertEquals(listOf(rA.id, rB.id), aUndo.roleIds)
+        assertEquals(listOf(tStand, tDraft), aUndo.tagIds)
+        assertEquals(listOf(rB.id, rC.id), bUndo.roleIds)
+
+        // 3. 批量一键清空全部角色与全部标签
+        ArtworkCommands.assign(
+            root = vault,
+            ids = listOf("01A", "01B"),
+            patch = AssignPatch(roleMode = FieldMode.Clear, tagMode = FieldMode.Clear),
+            artists = artists,
+            tags = tags,
+            tax = tax,
+        )
+        assertTrue(parseArt(File(artDir, "01A.json").readText())!!.roleIds.isEmpty())
+        assertTrue(parseArt(File(artDir, "01A.json").readText())!!.tagIds.isEmpty())
+        assertTrue(parseArt(File(artDir, "01B.json").readText())!!.roleIds.isEmpty())
+        assertTrue(parseArt(File(artDir, "01B.json").readText())!!.tagIds.isEmpty())
+    }
+
+    @Test
+    fun `media picker native image ordering and alphabetical bucket grouping`() {
+        // 1. 有效时间：DATE_TAKEN（含秒级脏数据折算）优先 -> DATE_MODIFIED * 1000 -> DATE_ADDED * 1000
+        assertEquals(1_730_000_000_000L, effectiveMediaTimeMs(takenMs = 1_730_000_000_000L, modifiedSec = 1_700_000_000L, addedSec = 1_750_000_000L))
+        assertEquals(1_720_000_000_000L, effectiveMediaTimeMs(takenMs = 1_720_000_000L, modifiedSec = 1_700_000_000L, addedSec = 1_750_000_000L))
+        // 关键防退化：无 EXIF 的 PNG 即使刚被重扫导致 DATE_ADDED 最新，也按 DATE_MODIFIED 排，与原生图库一致
+        assertEquals(1_700_000_000_000L, effectiveMediaTimeMs(takenMs = 0L, modifiedSec = 1_700_000_000L, addedSec = 1_760_000_000L))
+        assertEquals(1_760_000_000_000L, effectiveMediaTimeMs(takenMs = 0L, modifiedSec = 0L, addedSec = 1_760_000_000L))
+
+        val entries = listOf(
+            Triple(10L, "微信", 2_000L),
+            Triple(12L, "Pictures", 2_000L),
+            Triple(9L, "Camera", 3_000L),
+            Triple(15L, "米画师", 1_000L),
+            Triple(16L, "123备份", 500L),
+        )
+
+        // 2. 同秒多图按 _ID 倒序稳定打平
+        val sorted = entries.sortedWith(
+            compareByDescending<Triple<Long, String, Long>> { it.third }.thenByDescending { it.first }
+        )
+        assertEquals(listOf(9L, 12L, 10L, 15L, 16L), sorted.map { it.first })
+
+        // 3. 文件夹按首字母 A–Z 升序排列（中英文按拼音首字母混排，数字/符号置末 `#`），不再按张数乱跳
+        val grouped = groupByInitial(sorted.map { it.second }.distinct()) { it }
+        assertEquals(listOf("C", "M", "P", "W", "#"), grouped.map { it.first })
+        assertEquals("Camera", grouped[0].second.single())
+        assertEquals("米画师", grouped[1].second.single())
+        assertEquals("Pictures", grouped[2].second.single())
+        assertEquals("微信", grouped[3].second.single())
+        assertEquals("123备份", grouped[4].second.single())
+    }
 }

@@ -67,7 +67,30 @@ internal fun GroupHint(text: String) {
 }
 
 private val alphaIndex by lazy {
-    AlphabeticIndex<Unit>(ULocale.SIMPLIFIED_CHINESE).buildImmutableIndex()
+    runCatching {
+        AlphabeticIndex<Unit>(ULocale.SIMPLIFIED_CHINESE).buildImmutableIndex()
+    }.getOrNull()
+}
+
+private val pinyinAnchors = listOf(
+    '阿' to "A", '八' to "B", '擦' to "C", '搭' to "D", '蛾' to "E",
+    '发' to "F", '噶' to "G", '哈' to "H", '击' to "J", '喀' to "K",
+    '垃' to "L", '妈' to "M", '拿' to "N", '哦' to "O", '啪' to "P",
+    '期' to "Q", '然' to "R", '撒' to "S", '塌' to "T", '挖' to "W",
+    '昔' to "X", '压' to "Y", '匝' to "Z",
+)
+
+private fun pinyinInitialFallback(ch: Char): String {
+    if (ch.code !in 0x4E00..0x9FFF) return "#"
+    val collator = Collator.getInstance(Locale.CHINA)
+    val s = ch.toString()
+    if (collator.compare(s, "阿") < 0) return "#"
+    for (i in pinyinAnchors.indices.reversed()) {
+        if (collator.compare(s, pinyinAnchors[i].first.toString()) >= 0) {
+            return pinyinAnchors[i].second
+        }
+    }
+    return "#"
 }
 
 /** 取名称的首字母分组键：英文 A–Z、中文按拼音首字母 A–Z，其余归 `#` */
@@ -76,8 +99,11 @@ internal fun initialLetterOf(name: String): String {
     if (t.isEmpty()) return "#"
     val c = t[0]
     if (c in 'a'..'z' || c in 'A'..'Z') return c.uppercaseChar().toString()
-    val label = alphaIndex.getBucket(alphaIndex.getBucketIndex(t)).label
-    return if (label.length == 1 && label[0] in 'A'..'Z') label else "#"
+    val label = runCatching {
+        alphaIndex?.let { idx -> idx.getBucket(idx.getBucketIndex(t))?.label }
+    }.getOrNull()
+    if (label != null && label.length == 1 && label[0] in 'A'..'Z') return label
+    return pinyinInitialFallback(c)
 }
 
 /** 按首字母（A–Z 在前，`#` 在末）分组，组内按中英文拼音 / 字母升序排列 */
@@ -385,11 +411,17 @@ internal fun TagField(
     }
 }
 
+private data class TagDialogSection(
+    val key: String,
+    val label: String,
+    val muted: Boolean,
+    val items: List<Triple<String, Int, List<String>>>,
+)
+
 /**
  * 标签二级选择弹窗（多选）：**一个框干两件事**。
- * - 搜到的：按首字母 / 拼音升序分组粘性标头，顶部搜索过滤（同时匹配别名），点一下切换选中；
- * - 搜不到的：搜索框下方出现「添加新标签「xxx」」，点一下加入已选，保存稿件时由
- *   `TagBook.ensure()` 建档。要一次建多个，就建完一个再搜下一个（空格逗号批量那个框已删）。
+ * - 搜到的：按自定义分组或首字母升序分组（支持点击组头折叠/展开），顶部搜索过滤（同时匹配别名），点一下切换选中；
+ * - 搜不到的：搜索框下方出现「添加新标签「xxx」」，点一下加入已选，保存稿件时由 `TagBook.ensure()` 建档。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -399,14 +431,20 @@ internal fun TagPickerDialog(
     current: List<String>,
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit,
+    title: String = "标签",
+    onlyFromPool: Boolean = false,
+    allowCreate: Boolean = true,
 ) {
     var picked by remember(current) { mutableStateOf(current.distinct()) }
+    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val allSorted = remember(pool, tags.all, picked) {
+    val allSorted = remember(pool, tags.all, picked, onlyFromPool) {
         val counts = pool.toMap()
         val aliasesByName = tags.all.associate { it.name to it.aliases }
         val names = linkedSetOf<String>()
-        tags.all.forEach { names.add(it.name) }
+        if (!onlyFromPool) {
+            tags.all.forEach { names.add(it.name) }
+        }
         pool.forEach { names.add(it.first) }
         picked.forEach { names.add(it) }
         val collator = Collator.getInstance(Locale.CHINA)
@@ -432,7 +470,9 @@ internal fun TagPickerDialog(
     }
     val grouped = remember(filtered, tags.groups, tags.all) {
         if (tags.groups.isEmpty()) {
-            groupByInitial(filtered) { it.first }
+            groupByInitial(filtered) { it.first }.map { (letter, items) ->
+                TagDialogSection("ltr:$letter", letter, muted = false, items = items)
+            }
         } else {
             val gidByName = tags.all.associate { it.name to it.groupId }
             val byGroup = LinkedHashMap<String, MutableList<Triple<String, Int, List<String>>>>()
@@ -446,22 +486,41 @@ internal fun TagPickerDialog(
             buildList {
                 tags.groups.forEach { g ->
                     val items = byGroup[g.id].orEmpty()
-                    if (items.isNotEmpty()) add(g.name to items)
+                    if (items.isNotEmpty()) add(TagDialogSection("grp:${g.id}", g.name, muted = false, items = items))
                 }
-                if (ungrouped.isNotEmpty()) add("未分组" to ungrouped)
+                if (ungrouped.isNotEmpty()) add(TagDialogSection("grp:__ungrouped__", "未分组", muted = true, items = ungrouped))
             }
         }
     }
     val hasExactInPool = remember(allSorted, q) {
         q.isNotEmpty() && allSorted.any { it.first.equals(q, ignoreCase = true) }
     }
+    val allCollapsed = q.isEmpty() && grouped.size > 1 && grouped.all { it.key in collapsedGroups }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text("标签", style = T.titleSm, color = Paper)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = T.titleSm, color = Paper, modifier = Modifier.weight(1f))
+                if (q.isEmpty() && grouped.size > 1) {
+                    Text(
+                        if (allCollapsed) "全部展开" else "全部折叠",
+                        style = T.micro,
+                        color = Muted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                collapsedGroups = if (allCollapsed) emptySet() else grouped.mapTo(HashSet()) { it.key }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
         },
         text = {
             Column(Modifier.fillMaxWidth()) {
@@ -535,7 +594,7 @@ internal fun TagPickerDialog(
 
                     Spacer(Modifier.height(Space.s))
 
-                    if (q.isNotEmpty() && !hasExactInPool) {
+                    if (allowCreate && q.isNotEmpty() && !hasExactInPool) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -565,77 +624,117 @@ internal fun TagPickerDialog(
                     }
 
                     if (allSorted.isEmpty()) {
-                        Text("库里还没有标签，在上面输入就是新建", style = T.micro, color = Muted)
+                        Text(
+                            if (allowCreate) "库里还没有标签，在上面输入就是新建" else "没有可选标签",
+                            style = T.micro,
+                            color = Muted,
+                        )
                     } else if (filtered.isEmpty()) {
                         Text("没有匹配的已有标签", style = T.micro, color = Muted)
                     } else {
+                        val pickedSet = remember(picked) { picked.toSet() }
                         LazyColumn(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 260.dp),
+                                .heightIn(max = 280.dp),
                             verticalArrangement = Arrangement.spacedBy(Space.xs),
                         ) {
-                            grouped.forEach { (letter, group) ->
-                                stickyHeader(key = "tag_hdr_$letter") {
+                            grouped.forEach { sec ->
+                                // 搜索过滤时自动展开所有匹配组，避免命中的标签藏在折叠里看不见
+                                val collapsed = q.isEmpty() && sec.key in collapsedGroups
+                                val selCount = sec.items.count { it.first in pickedSet }
+                                stickyHeader(key = "tag_hdr_${sec.key}") {
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
                                             .background(CardBg)
-                                            .padding(top = 4.dp, bottom = 2.dp, start = 2.dp),
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = q.isEmpty()) {
+                                                collapsedGroups = if (sec.key in collapsedGroups) {
+                                                    collapsedGroups - sec.key
+                                                } else {
+                                                    collapsedGroups + sec.key
+                                                }
+                                            }
+                                            .padding(vertical = 5.dp, horizontal = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        if (q.isEmpty()) {
+                                            Text(
+                                                if (collapsed) "▸" else "▾",
+                                                style = T.micro,
+                                                color = Muted,
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                        }
                                         Text(
-                                            letter,
+                                            sec.label,
                                             style = T.micro,
-                                            color = Accent,
+                                            color = if (sec.muted) Muted else Accent,
                                             fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(Modifier.width(Space.xs))
                                         Text(
-                                            "${group.size}",
+                                            "${sec.items.size}",
                                             style = T.num,
                                             color = Muted,
                                         )
-                                    }
-                                }
-                                items(group, key = { it.first }) { (name, count, _) ->
-                                    val on = name in picked
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (on) AccentC else CHigh)
-                                            .clickable {
-                                                picked = if (on) picked - name else picked + name
-                                                if (!on) {
-                                                    query = ""
-                                                    focusRequester.requestFocus()
-                                                    keyboard?.show()
-                                                }
-                                            }
-                                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            name,
-                                            style = T.bodySm,
-                                            color = if (on) Accent else Paper,
-                                            fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (count > 0) {
-                                            Spacer(Modifier.width(Space.s))
+                                        Spacer(Modifier.weight(1f))
+                                        if (selCount > 0) {
                                             Text(
-                                                "$count 件",
+                                                "已选 $selCount",
                                                 style = T.micro,
-                                                color = if (on) Accent else Muted,
+                                                color = Accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(AccentC)
+                                                    .padding(horizontal = 7.dp, vertical = 1.dp),
                                             )
                                         }
-                                        if (on) {
-                                            Spacer(Modifier.width(Space.xs))
-                                            GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
+                                    }
+                                }
+                                if (!collapsed) {
+                                    items(sec.items, key = { it.first }) { (name, count, _) ->
+                                        val on = name in pickedSet
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (on) AccentC else CHigh)
+                                                .clickable {
+                                                    picked = if (on) picked - name else picked + name
+                                                    if (!on && q.isNotEmpty()) {
+                                                        query = ""
+                                                        focusRequester.requestFocus()
+                                                        keyboard?.show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                name,
+                                                style = T.bodySm,
+                                                color = if (on) Accent else Paper,
+                                                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (count > 0) {
+                                                Spacer(Modifier.width(Space.s))
+                                                Text(
+                                                    "$count 件",
+                                                    style = T.micro,
+                                                    color = if (on) Accent else Muted,
+                                                )
+                                            }
+                                            if (on) {
+                                                Spacer(Modifier.width(Space.xs))
+                                                GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
+                                            }
                                         }
                                     }
                                 }

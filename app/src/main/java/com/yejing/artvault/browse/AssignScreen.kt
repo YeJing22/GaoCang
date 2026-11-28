@@ -110,9 +110,23 @@ fun AssignScreen(
     var askConvertNonArt by remember { mutableStateOf(false) }
 
     val pool = remember(arts, tags) { tagPool(arts, tags) }
+    val targetTagPool = remember(targets, tags) {
+        val counts = LinkedHashMap<String, Int>()
+        targets.forEach { a ->
+            a.tagIds.distinct().forEach { tid ->
+                tags.byId(tid)?.name?.let { name -> counts[name] = (counts[name] ?: 0) + 1 }
+            }
+        }
+        counts.entries.map { it.key to it.value }
+    }
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
-    val roles = remember(worldId, tax) {
-        if (worldId == null) tax.roles else tax.rolesOf(worldId)
+    val targetRoleIds = remember(targets) { targets.flatMapTo(linkedSetOf()) { it.roleIds } }
+    val roles = remember(worldId, roleMode, tax, targetRoleIds) {
+        when {
+            roleMode == FieldMode.Remove -> tax.roles.filter { it.id in targetRoleIds }
+            worldId.isNullOrEmpty() -> tax.roles
+            else -> tax.rolesOf(worldId)
+        }
     }
 
     // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
@@ -186,8 +200,14 @@ fun AssignScreen(
 
                 if (canWorldRole) {
                     SectionLabel("世界观")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         ChipPill("不改", selected = worldId == null) { worldId = null }
+                        ChipPill("清空", selected = worldId == "") {
+                            worldId = if (worldId == "") null else ""
+                        }
                         tax.worlds.forEach { w ->
                             ChipPill(w.name, selected = worldId == w.id) {
                                 worldId = if (worldId == w.id) null else w.id
@@ -196,10 +216,23 @@ fun AssignScreen(
                     }
 
                     SectionLabel("角色")
-                    ModeRow(roleMode) { roleMode = it; if (it == FieldMode.Skip) roleIds = emptySet() }
-                    if (roleMode != FieldMode.Skip) {
+                    ModeRow(roleMode) { next ->
+                        roleMode = next
+                        when (next) {
+                            FieldMode.Skip, FieldMode.Clear -> roleIds = emptySet()
+                            FieldMode.Remove -> roleIds = roleIds.intersect(targetRoleIds)
+                            else -> Unit
+                        }
+                    }
+                    if (roleMode == FieldMode.Clear) {
+                        Spacer(Modifier.height(Space.xs))
+                        Text("将清空所选条目的全部角色", style = T.micro, color = Muted)
+                    } else if (roleMode != FieldMode.Skip) {
                         Spacer(Modifier.height(Space.s))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
                             roles.forEach { r ->
                                 ChipPill(r.name, selected = r.id in roleIds) {
                                     roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
@@ -208,16 +241,39 @@ fun AssignScreen(
                         }
                         if (roles.isEmpty()) {
                             Spacer(Modifier.height(Space.xs))
-                            Text("这个世界观下还没有角色", style = T.micro, color = Muted)
+                            Text(
+                                if (roleMode == FieldMode.Remove) "所选条目还没有可移除的角色" else "这个世界观下还没有角色",
+                                style = T.micro,
+                                color = Muted,
+                            )
                         }
                     }
                 }
 
                 SectionLabel("标签")
-                ModeRow(tagMode) { tagMode = it; if (it == FieldMode.Skip) chosenTags = emptyList() }
-                if (tagMode != FieldMode.Skip) {
+                ModeRow(tagMode) { next ->
+                    tagMode = next
+                    when (next) {
+                        FieldMode.Skip, FieldMode.Clear -> chosenTags = emptyList()
+                        FieldMode.Remove -> {
+                            val validNames = targetTagPool.mapTo(HashSet()) { it.first }
+                            chosenTags = chosenTags.filter { it in validNames }
+                        }
+                        else -> Unit
+                    }
+                }
+                if (tagMode == FieldMode.Clear) {
+                    Spacer(Modifier.height(Space.xs))
+                    Text("将清空所选条目的全部标签", style = T.micro, color = Muted)
+                } else if (tagMode == FieldMode.Remove && targetTagPool.isEmpty()) {
+                    Spacer(Modifier.height(Space.xs))
+                    Text("所选条目还没有可移除的标签", style = T.micro, color = Muted)
+                } else if (tagMode != FieldMode.Skip) {
                     Spacer(Modifier.height(Space.s))
-                    TagField(chosenTags, "点击选择已有标签或新建") { showTagPicker = true }
+                    TagField(
+                        selected = chosenTags,
+                        placeholder = if (tagMode == FieldMode.Remove) "点击选择要移除的标签" else "点击选择已有标签或新建",
+                    ) { showTagPicker = true }
                 }
 
                 if (allArtwork) {
@@ -355,10 +411,14 @@ fun AssignScreen(
     }
 
     if (showTagPicker) {
+        val isRemoveTag = tagMode == FieldMode.Remove
         TagPickerDialog(
-            pool = pool,
+            pool = if (isRemoveTag) targetTagPool else pool,
             tags = tags,
             current = chosenTags,
+            title = if (isRemoveTag) "选择要移除的标签" else "标签",
+            onlyFromPool = isRemoveTag,
+            allowCreate = !isRemoveTag,
             onDismiss = { showTagPicker = false },
             onConfirm = {
                 chosenTags = it
@@ -434,9 +494,14 @@ fun AssignScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModeRow(mode: FieldMode, onChange: (FieldMode) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
         ChipPill("不改", selected = mode == FieldMode.Skip) { onChange(FieldMode.Skip) }
         ChipPill("追加", selected = mode == FieldMode.Add) { onChange(FieldMode.Add) }
+        ChipPill("移除", selected = mode == FieldMode.Remove) { onChange(FieldMode.Remove) }
         ChipPill("覆盖", selected = mode == FieldMode.Replace) { onChange(FieldMode.Replace) }
+        ChipPill("清空", selected = mode == FieldMode.Clear) { onChange(FieldMode.Clear) }
     }
 }

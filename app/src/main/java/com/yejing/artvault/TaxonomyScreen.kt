@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +164,16 @@ fun TaxonomyScreen(
     var deletingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var managingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var orderingTagGroups by remember { mutableStateOf(false) }
+    /** 标签分组折叠键集合（用 List 走 rememberSaveable，跳去稿库筛标签再回来也保留折叠态） */
+    var collapsedTagGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val collapsedTagGroupSet = remember(collapsedTagGroups) { collapsedTagGroups.toSet() }
+    fun toggleTagGroupCollapse(key: String) {
+        collapsedTagGroups = if (key in collapsedTagGroupSet) {
+            collapsedTagGroups - key
+        } else {
+            collapsedTagGroups + key
+        }
+    }
     /*
      * 这里原来有一整套「角色多选 + 长按拖动排序」：selection / orderIds / reorderState /
      * exitWithSave / exitWithoutSave / 多选动作条（移动到 · 删除）。
@@ -392,6 +403,13 @@ fun TaxonomyScreen(
 
                     // ── 画师 / 标签：同一段里两个子段 ──────────────────────
                     1 -> {
+                        val allTagSectionKeys = if (customTagSections != null) {
+                            customTagSections.map { (grp, _) -> grp?.let { "grp:${it.id}" } ?: "grp:__ungrouped__" }
+                        } else {
+                            tagGroups.map { (letter, _) -> "ltr:$letter" }
+                        }
+                        val allTagSectionsCollapsed =
+                            allTagSectionKeys.size > 1 && allTagSectionKeys.all { it in collapsedTagGroupSet }
                         item {
                             Row(
                                 Modifier.fillMaxWidth().padding(bottom = Space.m),
@@ -401,32 +419,53 @@ fun TaxonomyScreen(
                                 listOf("画师", "标签").forEachIndexed { i, label ->
                                     ChipPill(label, selected = entityTab == i) { entityTab = i }
                                 }
-                                if (entityTab == 1 && tags.writable) {
+                                if (entityTab == 1 && (allTagSectionKeys.size > 1 || tags.writable)) {
                                     Spacer(Modifier.weight(1f))
-                                    if (tags.groups.size > 1) {
+                                    if (allTagSectionKeys.size > 1) {
                                         Text(
-                                            "排序",
+                                            if (allTagSectionsCollapsed) "全展" else "全折",
                                             style = T.micro,
                                             color = OnMid,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
                                                 .background(CardBg)
                                                 .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                                .clickable { orderingTagGroups = true }
+                                                .clickable {
+                                                    collapsedTagGroups = if (allTagSectionsCollapsed) {
+                                                        collapsedTagGroups.filterNot { it in allTagSectionKeys }
+                                                    } else {
+                                                        (collapsedTagGroups + allTagSectionKeys).distinct()
+                                                    }
+                                                }
                                                 .padding(horizontal = 9.dp, vertical = 5.dp),
                                         )
                                     }
-                                    Text(
-                                        "＋分组",
-                                        style = T.micro,
-                                        color = Accent,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(AccentC)
-                                            .clickable { addingTagGroup = true }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
+                                    if (tags.writable) {
+                                        if (tags.groups.size > 1) {
+                                            Text(
+                                                "排序",
+                                                style = T.micro,
+                                                color = OnMid,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(CardBg)
+                                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                                    .clickable { orderingTagGroups = true }
+                                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        Text(
+                                            "＋分组",
+                                            style = T.micro,
+                                            color = Accent,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(AccentC)
+                                                .clickable { addingTagGroup = true }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -485,27 +524,45 @@ fun TaxonomyScreen(
                             if (customTagSections != null) {
                                 customTagSections.forEach { (grp, group) ->
                                     val hdrKey = grp?.let { "tag_grp_${it.id}" } ?: "tag_grp_ungrouped"
+                                    val collapseKey = grp?.let { "grp:${it.id}" } ?: "grp:__ungrouped__"
+                                    val collapsed = collapseKey in collapsedTagGroupSet
                                     stickyHeader(key = hdrKey) {
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .background(Ink)
-                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                .padding(vertical = 2.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                grp?.name ?: "未分组",
-                                                style = T.label,
-                                                color = if (grp != null) Accent else Muted,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Spacer(Modifier.width(Space.xs))
-                                            Text(
-                                                "${group.size}",
-                                                style = T.num,
-                                                color = Muted,
-                                            )
-                                            Spacer(Modifier.weight(1f))
+                                            Row(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { toggleTagGroupCollapse(collapseKey) }
+                                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    if (collapsed) "▸" else "▾",
+                                                    style = T.micro,
+                                                    color = Muted,
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    grp?.name ?: "未分组",
+                                                    style = T.label,
+                                                    color = if (grp != null) Accent else Muted,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Spacer(Modifier.width(Space.xs))
+                                                Text(
+                                                    "${group.size}",
+                                                    style = T.num,
+                                                    color = Muted,
+                                                )
+                                            }
                                             if (grp != null && tags.writable) {
                                                 var gMenu by remember(grp.id) { mutableStateOf(false) }
                                                 Box {
@@ -549,43 +606,55 @@ fun TaxonomyScreen(
                                             }
                                         }
                                     }
-                                    if (group.isEmpty() && grp != null) {
-                                        item(key = "tag_grp_empty_${grp.id}") {
-                                            Text(
-                                                "暂无标签，点此批量添加标签",
-                                                style = T.micro,
-                                                color = Accent,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = tags.writable) { managingTagGroup = grp }
-                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    if (!collapsed) {
+                                        if (group.isEmpty() && grp != null) {
+                                            item(key = "tag_grp_empty_${grp.id}") {
+                                                Text(
+                                                    "暂无标签，点此批量添加标签",
+                                                    style = T.micro,
+                                                    color = Accent,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable(enabled = tags.writable) { managingTagGroup = grp }
+                                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                        items(group, key = { it.id }) { e ->
+                                            TagRow(
+                                                name = e.name,
+                                                works = tagWorks[e.id] ?: 0,
+                                                writable = tags.writable,
+                                                canMerge = tagRows.size > 1,
+                                                onClick = { onFilterTag(e.name) },
+                                                onRename = { renamingTag = e },
+                                                onMoveGroup = if (tags.groups.isNotEmpty()) ({ movingTag = e }) else null,
+                                                onMerge = { mergingTag = e },
+                                                onDelete = { deletingTag = e },
                                             )
                                         }
-                                    }
-                                    items(group, key = { it.id }) { e ->
-                                        TagRow(
-                                            name = e.name,
-                                            works = tagWorks[e.id] ?: 0,
-                                            writable = tags.writable,
-                                            canMerge = tagRows.size > 1,
-                                            onClick = { onFilterTag(e.name) },
-                                            onRename = { renamingTag = e },
-                                            onMoveGroup = if (tags.groups.isNotEmpty()) ({ movingTag = e }) else null,
-                                            onMerge = { mergingTag = e },
-                                            onDelete = { deletingTag = e },
-                                        )
                                     }
                                 }
                             } else {
                                 tagGroups.forEach { (letter, group) ->
+                                    val collapseKey = "ltr:$letter"
+                                    val collapsed = collapseKey in collapsedTagGroupSet
                                     stickyHeader(key = "tag_hdr_$letter") {
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .background(Ink)
-                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { toggleTagGroupCollapse(collapseKey) }
+                                                .padding(vertical = 5.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            Text(
+                                                if (collapsed) "▸" else "▾",
+                                                style = T.micro,
+                                                color = Muted,
+                                            )
+                                            Spacer(Modifier.width(5.dp))
                                             Text(
                                                 letter,
                                                 style = T.label,
@@ -600,18 +669,20 @@ fun TaxonomyScreen(
                                             )
                                         }
                                     }
-                                    items(group, key = { it.id }) { e ->
-                                        TagRow(
-                                            name = e.name,
-                                            works = tagWorks[e.id] ?: 0,
-                                            writable = tags.writable,
-                                            canMerge = tagRows.size > 1,
-                                            onClick = { onFilterTag(e.name) },
-                                            onRename = { renamingTag = e },
-                                            onMoveGroup = null,
-                                            onMerge = { mergingTag = e },
-                                            onDelete = { deletingTag = e },
-                                        )
+                                    if (!collapsed) {
+                                        items(group, key = { it.id }) { e ->
+                                            TagRow(
+                                                name = e.name,
+                                                works = tagWorks[e.id] ?: 0,
+                                                writable = tags.writable,
+                                                canMerge = tagRows.size > 1,
+                                                onClick = { onFilterTag(e.name) },
+                                                onRename = { renamingTag = e },
+                                                onMoveGroup = null,
+                                                onMerge = { mergingTag = e },
+                                                onDelete = { deletingTag = e },
+                                            )
+                                        }
                                     }
                                 }
                             }

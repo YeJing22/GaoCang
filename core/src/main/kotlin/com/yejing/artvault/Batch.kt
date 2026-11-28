@@ -8,15 +8,15 @@ import java.io.File
  * 2. 会减少条目数量的操作（合并）不真删文件，一律进 meta/artworks/.trash/。
  */
 
-/** 每个字段的意图。Skip 表示这一项不动 */
-enum class FieldMode { Skip, Add, Replace }
+/** 每个字段的意图。Skip = 不动；Remove = 移除所选项；Clear = 清空全部 */
+enum class FieldMode { Skip, Add, Remove, Replace, Clear }
 
 /**
  * 批量赋值：null / Skip 一律表示「不改」。
  * 这样多选里的稿件，没勾的字段不会被顺手清空。
  */
 data class AssignPatch(
-    /** null = 不改 */
+    /** 世界观：null = 不改；"" = 清空世界观 */
     val worldId: String? = null,
     /** 归档文件夹：null = 不改；"" = 清成未分类 */
     val folderId: String? = null,
@@ -37,9 +37,23 @@ data class AssignPatch(
     val receivedAt: String? = null,
     val priceTotal: Long? = null,
 ) {
+    val hasRoleChange: Boolean
+        get() = when (roleMode) {
+            FieldMode.Skip -> false
+            FieldMode.Add, FieldMode.Remove -> roleIds.isNotEmpty()
+            FieldMode.Replace, FieldMode.Clear -> true
+        }
+
+    val hasTagChange: Boolean
+        get() = when (tagMode) {
+            FieldMode.Skip -> false
+            FieldMode.Add, FieldMode.Remove -> tags.any { it.isNotBlank() }
+            FieldMode.Replace, FieldMode.Clear -> true
+        }
+
     val isEmpty: Boolean
-        get() = worldId == null && folderId == null && roleMode == FieldMode.Skip &&
-            tagMode == FieldMode.Skip && artist == null && selfMade == null &&
+        get() = worldId == null && folderId == null && !hasRoleChange &&
+            !hasTagChange && artist == null && selfMade == null &&
             platform == null && receivedAt == null && priceTotal == null
 }
 

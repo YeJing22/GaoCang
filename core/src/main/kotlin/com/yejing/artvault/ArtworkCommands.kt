@@ -240,21 +240,61 @@ object ArtworkCommands {
             o.put("folder_id", if (f.isNotBlank()) f else JSONObject.NULL)
         }
 
-        if (patch.roleMode != FieldMode.Skip) {
-            val old = o.strList("character_ids")
-            val next = if (patch.roleMode == FieldMode.Add) (old + patch.roleIds).distinct() else patch.roleIds
-            o.put("character_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
+        when (patch.roleMode) {
+            FieldMode.Skip -> Unit
+            FieldMode.Add -> {
+                if (patch.roleIds.isNotEmpty()) {
+                    val next = (o.strList("character_ids") + patch.roleIds).distinct()
+                    o.put("character_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
+                }
+            }
+            FieldMode.Remove -> {
+                if (patch.roleIds.isNotEmpty()) {
+                    val drop = patch.roleIds.toSet()
+                    val next = o.strList("character_ids").filterNot { it in drop }
+                    o.put("character_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
+                }
+            }
+            FieldMode.Replace -> {
+                o.put("character_ids", JSONArray().also { a -> patch.roleIds.distinct().forEach { a.put(it) } })
+            }
+            FieldMode.Clear -> {
+                o.put("character_ids", JSONArray())
+            }
         }
 
-        if (patch.tagMode != FieldMode.Skip) {
-            // patch.tags 是名字：先 ensure 成 id 再并/替换。名字拼错在这里就被合并掉了
-            val old = o.strList("tag_ids")
-            val fresh = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
-                .mapNotNull { tags.ensure(it) }
-            val next = if (patch.tagMode == FieldMode.Add) (old + fresh).distinct() else fresh
-            o.put("tag_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
-            // 老键顺手清掉，防止同一文件里两套标签并存
-            o.remove("tags")
+        when (patch.tagMode) {
+            FieldMode.Skip -> Unit
+            FieldMode.Add -> {
+                val fresh = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
+                    .mapNotNull { tags.ensure(it) }
+                if (fresh.isNotEmpty()) {
+                    val next = (o.strList("tag_ids") + fresh).distinct()
+                    o.put("tag_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
+                    o.remove("tags")
+                }
+            }
+            FieldMode.Remove -> {
+                // 移除时只按已有标签名/别名查 id，绝不调 ensure() 建幽灵标签实体
+                val dropIds = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
+                    .mapNotNull { tags.byName(it)?.id }
+                    .toSet()
+                if (dropIds.isNotEmpty()) {
+                    val next = o.strList("tag_ids").filterNot { it in dropIds }
+                    o.put("tag_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
+                    o.remove("tags")
+                }
+            }
+            FieldMode.Replace -> {
+                val fresh = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
+                    .mapNotNull { tags.ensure(it) }
+                o.put("tag_ids", JSONArray().also { a -> fresh.forEach { a.put(it) } })
+                o.remove("tags")
+            }
+            FieldMode.Clear -> {
+                o.put("tag_ids", JSONArray())
+                o.remove("tags")
+            }
         }
 
         if (isArtwork) {
@@ -297,8 +337,9 @@ object ArtworkCommands {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Int = withContext(Dispatchers.IO) {
         if (patch.isEmpty) return@withContext 0
-        // 先在循环外把实体 ensure 完：避免批量 200 件时每件都重复查/写实体表，也保证并发安全
-        if (patch.tagMode != FieldMode.Skip) {
+        // 先在循环外把实体 ensure 完：避免批量 200 件时每件都重复查/写实体表，也保证并发安全。
+        // 注意：只有 Add / Replace 才建新标签；Remove / Clear 只移除引用，绝不新建实体。
+        if (patch.tagMode == FieldMode.Add || patch.tagMode == FieldMode.Replace) {
             patch.tags.map { it.trim() }.filter { it.isNotEmpty() }.forEach { tags.ensure(it) }
         }
         patch.artist?.takeIf { it.isNotBlank() }?.let { artists.ensure(it) }

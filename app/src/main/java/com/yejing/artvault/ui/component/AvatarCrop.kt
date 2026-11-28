@@ -2,6 +2,7 @@ package com.yejing.artvault.ui.component
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,10 +26,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,18 +55,20 @@ import com.yejing.artvault.Accent
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.Ink
+import com.yejing.artvault.MediaFolderPickerDialog
 import com.yejing.artvault.MediaItem
 import com.yejing.artvault.Muted
 import com.yejing.artvault.Outline
 import com.yejing.artvault.Paper
 import com.yejing.artvault.T
+import com.yejing.artvault.groupMediaBucketsAlphabetically
 import com.yejing.artvault.queryMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** 头像只导入一张。与建档选图一样支持按系统相册文件夹过滤。 */
+/** 头像只导入一张。与建档选图共用按字母排序的相册选择器与原生图库时间序。 */
 @Composable
 fun AvatarSinglePicker(
     excludeDirs: List<File>,
@@ -102,14 +104,18 @@ fun AvatarSinglePicker(
         }
     }
 
-    val buckets = remember(list) {
-        list.orEmpty().groupingBy { it.bucket }.eachCount().entries.sortedByDescending { it.value }
-    }
+    val groupedBuckets = remember(list) { groupMediaBucketsAlphabetically(list.orEmpty()) }
     val shown = remember(list, bucket) {
         list.orEmpty().let { all ->
             if (bucket == null) all else all.filter { it.bucket == bucket }
         }
     }
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(bucket) {
+        gridState.scrollToItem(0)
+    }
+
+    BackHandler { onCancel() }
 
     Column(Modifier.fillMaxSize().background(Ink).navigationBarsPadding()) {
         Row(
@@ -126,8 +132,8 @@ fun AvatarSinglePicker(
                 Text(
                     when {
                         list == null -> "正在读取媒体库…"
-                        list!!.isEmpty() -> "读不到图片，检查「所有文件访问」权限"
-                        else -> "${shown.size} / ${list!!.size} 张 · 点一张进入裁剪"
+                        list!!.isEmpty() -> "读不到图片，请检查读图或所有文件访问权限"
+                        else -> "点一张进入裁剪"
                     },
                     style = T.micro,
                     color = Muted,
@@ -142,7 +148,7 @@ fun AvatarSinglePicker(
             ChipPill("系统图库") { sysPick.launch("image/*") }
         }
 
-        if (buckets.isNotEmpty()) {
+        if (groupedBuckets.isNotEmpty()) {
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
                 Row(
                     Modifier
@@ -150,52 +156,21 @@ fun AvatarSinglePicker(
                         .background(CardBg)
                         .border(1.dp, Outline, RoundedCornerShape(50))
                         .clickable { folderMenu = true }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        bucket ?: "全部文件夹",
+                        bucket ?: "全部图片",
                         style = T.label,
                         color = Paper,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 250.dp),
+                        modifier = Modifier.widthIn(max = 220.dp),
                     )
-                    Spacer(Modifier.width(Space.s))
+                    Spacer(Modifier.width(6.dp))
+                    Text("${shown.size}", style = T.num, color = Muted)
+                    Spacer(Modifier.width(Space.xs))
                     Text("▾", style = T.label, color = Muted)
-                }
-                DropdownMenu(
-                    expanded = folderMenu,
-                    onDismissRequest = { folderMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "全部文件夹 (${list?.size ?: 0})",
-                                style = T.bodySm,
-                                color = if (bucket == null) Accent else Paper,
-                            )
-                        },
-                        onClick = {
-                            bucket = null
-                            folderMenu = false
-                        },
-                    )
-                    buckets.forEach { entry ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${entry.key} (${entry.value})",
-                                    style = T.bodySm,
-                                    color = if (bucket == entry.key) Accent else Paper,
-                                )
-                            },
-                            onClick = {
-                                bucket = entry.key
-                                folderMenu = false
-                            },
-                        )
-                    }
                 }
             }
         }
@@ -216,6 +191,7 @@ fun AvatarSinglePicker(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
+                    state = gridState,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(Space.xxs),
                     verticalArrangement = Arrangement.spacedBy(Space.xxs),
@@ -236,6 +212,20 @@ fun AvatarSinglePicker(
                 }
             }
         }
+    }
+
+    if (folderMenu && !list.isNullOrEmpty()) {
+        MediaFolderPickerDialog(
+            allCount = list!!.size,
+            allCoverUri = list!!.first().uri,
+            groupedBuckets = groupedBuckets,
+            currentBucket = bucket,
+            onDismiss = { folderMenu = false },
+            onSelect = { next ->
+                bucket = next
+                folderMenu = false
+            },
+        )
     }
 }
 

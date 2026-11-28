@@ -513,12 +513,14 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
             }
 
             DSectionLabel("角色（模式：${roleMode.name}）")
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 DChip("不动", roleMode == FieldMode.Skip) { roleMode = FieldMode.Skip }
                 DChip("追加", roleMode == FieldMode.Add) { roleMode = FieldMode.Add }
+                DChip("移除", roleMode == FieldMode.Remove) { roleMode = FieldMode.Remove }
                 DChip("替换", roleMode == FieldMode.Replace) { roleMode = FieldMode.Replace }
+                DChip("清空", roleMode == FieldMode.Clear) { roleMode = FieldMode.Clear; roleIds = emptyList() }
             }
-            if (roleMode != FieldMode.Skip) {
+            if (roleMode != FieldMode.Skip && roleMode != FieldMode.Clear) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     state.tax.roles.forEach { r ->
                         val on = r.id in roleIds
@@ -528,12 +530,14 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
             }
 
             DSectionLabel("标签（模式：${tagMode.name}）")
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 DChip("不动", tagMode == FieldMode.Skip) { tagMode = FieldMode.Skip }
                 DChip("追加", tagMode == FieldMode.Add) { tagMode = FieldMode.Add }
+                DChip("移除", tagMode == FieldMode.Remove) { tagMode = FieldMode.Remove }
                 DChip("替换", tagMode == FieldMode.Replace) { tagMode = FieldMode.Replace }
+                DChip("清空", tagMode == FieldMode.Clear) { tagMode = FieldMode.Clear; tagStr = "" }
             }
-            if (tagMode != FieldMode.Skip) {
+            if (tagMode != FieldMode.Skip && tagMode != FieldMode.Clear) {
                 DTextField(tagStr, { tagStr = it }, "空格分隔多个标签")
             }
 
