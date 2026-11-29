@@ -66,7 +66,7 @@ fun DesktopLightbox(state: DesktopVaultState) {
     val vIdx = state.lightboxVersionIdx.coerceIn(0, versions.lastIndex)
     val ver = versions[vIdx]
     val imgFile = remember(ver.blob, ver.ext, state.lib) { state.lib?.image(ver) }
-    val bmp = rememberFullBitmap(imgFile)
+    val bmp = rememberFullBitmap(imgFile, autoPlay = state.autoPlayGif)
 
     var scale by remember(artId, vIdx) { mutableFloatStateOf(1f) }
     var offset by remember(artId, vIdx) { mutableStateOf(Offset.Zero) }

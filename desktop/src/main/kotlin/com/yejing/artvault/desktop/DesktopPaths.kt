@@ -100,9 +100,48 @@ class DesktopPrefs(private val file: File = DesktopPaths.prefsFile()) {
         }
 
     var gridColumns: Int
-        @Synchronized get() = data.optInt("grid_columns", 5).coerceIn(3, 8)
+        @Synchronized get() = data.optInt("grid_columns", 5).coerceIn(2, 10)
         @Synchronized set(v) {
-            data.put("grid_columns", v.coerceIn(3, 8))
+            data.put("grid_columns", v.coerceIn(2, 10))
+            save()
+        }
+
+    /** 网格展示比例模式："crop"（方格裁切）/ "fit"（完整比例留白）/ "masonry"（瀑布流） */
+    var gridViewMode: String
+        @Synchronized get() = data.strOrNull("grid_view_mode") ?: "crop"
+        @Synchronized set(v) {
+            data.put("grid_view_mode", v)
+            save()
+        }
+
+    var sidebarWidth: Int
+        @Synchronized get() = data.optInt("sidebar_width", 242).coerceIn(196, 360)
+        @Synchronized set(v) {
+            data.put("sidebar_width", v.coerceIn(196, 360))
+            save()
+        }
+
+    var inspectorWidth: Int
+        @Synchronized get() = data.optInt("inspector_width", 356).coerceIn(300, 480)
+        @Synchronized set(v) {
+            data.put("inspector_width", v.coerceIn(300, 480))
+            save()
+        }
+
+    var autoPlayGif: Boolean
+        @Synchronized get() = data.optBoolean("auto_play_gif", true)
+        @Synchronized set(v) {
+            data.put("auto_play_gif", v)
+            save()
+        }
+
+    var collapsedSidebarKeys: Set<String>
+        @Synchronized get() {
+            val arr = data.optJSONArray("collapsed_sidebar_keys") ?: return emptySet()
+            return (0 until arr.length()).mapNotNullTo(LinkedHashSet()) { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
+        @Synchronized set(v) {
+            data.put("collapsed_sidebar_keys", JSONArray().also { a -> v.forEach { a.put(it) } })
             save()
         }
 

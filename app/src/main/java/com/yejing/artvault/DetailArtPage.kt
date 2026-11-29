@@ -1,5 +1,6 @@
 package com.yejing.artvault
 
+import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -51,6 +52,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.key
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -67,6 +70,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -74,7 +78,6 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -153,12 +156,22 @@ internal fun ArtPage(
     var infoHeightPx by remember(art.id) { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
+    // 仅当本次手势确实滚动了页内表单（从表单中间甩到顶/底）时才拦掉惯性余量，避免一甩手误切；
+    // 若起手就在顶或底直接上下滑（consumed.y == 0），完整保留速度交给外层 VerticalPager 丝滑切页。
+    val stopFlingCarryOver = remember {
+        object : NestedScrollConnection {
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (abs(consumed.y) > 1f) available else Velocity.Zero
+        }
+    }
+
     // 页面整体是一条可滚动的长页：大图 → 版本条 → 信息区（或版本模式下的版本列表）。
     // 版本模式不另起布局：整页照样滚，VersionEditor 的 LazyColumn 自带固定高度（不是无限高），
     // 嵌进 verticalScroll 不会塌。
     Column(
         Modifier
             .fillMaxSize()
+            .nestedScroll(stopFlingCarryOver)
             .verticalScroll(scroll),
     ) {
         ImageBlock(
@@ -182,6 +195,7 @@ internal fun ArtPage(
         Box(
             Modifier
                 .fillMaxWidth()
+                .clipToBounds()
                 .then(
                     if (versionMode && infoHeightPx > 0) {
                         Modifier.heightIn(min = with(density) { infoHeightPx.toDp() })
@@ -190,62 +204,124 @@ internal fun ArtPage(
                     }
                 ),
         ) {
-            if (versionMode) {
-                // 当前版本按 **id** 交给列表：pager 用的是 art.versions 的原始顺序，
-                // VersionEditor 内部是「主图置顶」后的顺序，两边的下标不一定对得上。
-                // 传下标的话，一旦错位就是「高亮/删除/导出的是另一版」，而且不报错。
-                val curVerId = versions.getOrNull(vPager.currentPage)?.id
-                VersionEditor(
-                    art = art,
-                    lib = lib,
-                    root = root,
-                    tax = tax,
-                    folders = folders,
-                    onChanged = onChanged,
-                    currentId = curVerId,
-                    onSelect = { id ->
-                        val i = versions.indexOfFirst { it.id == id }
-                        if (i >= 0) scope.launch { vPager.scrollToPage(i) }
-                    },
-                    command = versionCmd,
-                    onCommandHandled = onVersionCmdHandled,
-                    // 制品导出时要在文件名里带**原稿**的角色，所以把原稿一起传下去
-                    allArts = listOfNotNull(sourceArt, art),
-                    onMoveVersionsToArt = onMoveVersionsToArt,
-                    externalSelecting = versionSelecting,
-                    onExitSelecting = onExitVersionSelecting,
-                    onSelectionChanged = onVersionSelectionChanged,
-                )
+            // 与 Motion.kt 的 AppDirectionalTabHost 同源：全程在 FixedMotionScale 下驱动，
+            // 即使系统开发者选项关闭了全部过渡动画，信息页 ↔ 版本管理依然具备丝滑左右推拉动效。
+            var settledMode by remember(art.id) { mutableStateOf(versionMode) }
+            var outgoingMode by remember(art.id) { mutableStateOf<Boolean?>(null) }
+            var slideDir by remember(art.id) { mutableIntStateOf(1) }
+            val slideAnim = remember(art.id) { FloatAnimatable(1f) }
+
+            val frameIn: Boolean
+            val frameOut: Boolean?
+            val frameDir: Int
+            val progressProvider: () -> Float
+
+            if (versionMode != settledMode) {
+                frameIn = versionMode
+                frameOut = outgoingMode ?: settledMode
+                frameDir = if (versionMode) 1 else -1
+                progressProvider = { 0f }
             } else {
-                val curIdx = vPager.currentPage.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
-                val curVerId = versions.getOrNull(curIdx)?.id?.ifBlank { curIdx.toString() } ?: curIdx.toString()
-                InfoTab(
-                    art = art,
-                    tax = tax,
-                    names = names,
-                    lib = lib,
-                    folders = folders,
-                    root = root,
-                    verId = curVerId,
-                    refreshTick = exportTick + localExportTick,
-                    sourceArt = sourceArt,
-                    derived = derived,
-                    outgoingLinks = outgoingLinks,
-                    backlinks = backlinks,
-                    allArts = allArts,
-                    onOpenArt = onOpenArt,
-                    onAddDerived = onAddDerived,
-                    onUnlink = onUnlink,
-                    onPickSource = onPickSource,
-                    onOpenLinksView = onOpenLinksView,
-                    onRemoveLink = onRemoveLink,
-                    onEditLinkLabel = onEditLinkLabel,
-                    onOpenRole = onOpenRole,
-                    onOpenArtist = onOpenArtist,
-                    onFilterTag = onFilterTag,
-                    onFilterWorld = onFilterWorld,
-                    roleCounts = roleCounts,
-                )
+                frameIn = settledMode
+                frameOut = outgoingMode
+                frameDir = slideDir
+                progressProvider = { if (outgoingMode != null) slideAnim.value.coerceIn(0f, 1f) else 1f }
+            }
+
+            LaunchedEffect(versionMode) {
+                if (versionMode != settledMode) {
+                    val prev = outgoingMode ?: settledMode
+                    withContext(FixedMotionScale) {
+                        slideAnim.snapTo(0f)
+                        slideDir = if (versionMode) 1 else -1
+                        outgoingMode = prev
+                        settledMode = versionMode
+                        slideAnim.animateTo(1f, tween(250, easing = FastOutSlowInEasing))
+                    }
+                    outgoingMode = null
+                }
+            }
+
+            val panes = if (frameOut != null && frameOut != frameIn) listOf(frameOut, frameIn) else listOf(frameIn)
+            panes.forEach { inVersionMode ->
+                val isOut = frameOut != null && inVersionMode == frameOut
+                key(inVersionMode) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val p = progressProvider()
+                                translationX = when {
+                                    isOut -> -frameDir * size.width * p
+                                    frameOut != null -> frameDir * size.width * (1f - p)
+                                    else -> 0f
+                                }
+                                alpha = when {
+                                    isOut -> (1f - p * 0.45f).coerceIn(0f, 1f)
+                                    frameOut != null -> (0.55f + p * 0.45f).coerceIn(0f, 1f)
+                                    else -> 1f
+                                }
+                            },
+                    ) {
+                        if (inVersionMode) {
+                            // 当前版本按 **id** 交给列表：pager 用的是 art.versions 的原始顺序，
+                            // VersionEditor 内部是「主图置顶」后的顺序，两边的下标不一定对得上。
+                            // 传下标的话，一旦错位就是「高亮/删除/导出的是另一版」，而且不报错。
+                            val curVerId = versions.getOrNull(vPager.currentPage)?.id
+                            VersionEditor(
+                                art = art,
+                                lib = lib,
+                                root = root,
+                                tax = tax,
+                                folders = folders,
+                                onChanged = onChanged,
+                                currentId = curVerId,
+                                onSelect = { id ->
+                                    val i = versions.indexOfFirst { it.id == id }
+                                    if (i >= 0) scope.launch { vPager.scrollToPage(i) }
+                                },
+                                command = versionCmd,
+                                onCommandHandled = onVersionCmdHandled,
+                                // 制品导出时要在文件名里带**原稿**的角色，所以把原稿一起传下去
+                                allArts = listOfNotNull(sourceArt, art),
+                                onMoveVersionsToArt = onMoveVersionsToArt,
+                                externalSelecting = versionSelecting,
+                                onExitSelecting = onExitVersionSelecting,
+                                onSelectionChanged = onVersionSelectionChanged,
+                            )
+                        } else {
+                            val curIdx = vPager.currentPage.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
+                            val curVerId = versions.getOrNull(curIdx)?.id?.ifBlank { curIdx.toString() } ?: curIdx.toString()
+                            InfoTab(
+                                art = art,
+                                tax = tax,
+                                names = names,
+                                lib = lib,
+                                folders = folders,
+                                root = root,
+                                verId = curVerId,
+                                refreshTick = exportTick + localExportTick,
+                                sourceArt = sourceArt,
+                                derived = derived,
+                                outgoingLinks = outgoingLinks,
+                                backlinks = backlinks,
+                                allArts = allArts,
+                                onOpenArt = onOpenArt,
+                                onAddDerived = onAddDerived,
+                                onUnlink = onUnlink,
+                                onPickSource = onPickSource,
+                                onOpenLinksView = onOpenLinksView,
+                                onRemoveLink = onRemoveLink,
+                                onEditLinkLabel = onEditLinkLabel,
+                                onOpenRole = onOpenRole,
+                                onOpenArtist = onOpenArtist,
+                                onFilterTag = onFilterTag,
+                                onFilterWorld = onFilterWorld,
+                                roleCounts = roleCounts,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -261,9 +337,8 @@ internal fun ArtPage(
 /**
  * 图片区：宽度铺满，高度**按主图**算（不跟当前版本，避免每切一次跳一下）。
  *
- * 横向切版本用 `HorizontalPager` + **手动推进位移**（`dispatchRawDelta`）：
- * 内层 Pager 自己滚时，外层「切稿件」的 Pager 会在 nested-scroll 的 pre 阶段先把横向吃掉。
- * 手动推进的同时 consume，外层就收不到 —— 这是这一版唯一稳定过的做法，别再改回「锁外层」。
+ * 多版本时横向滑动切换版本并消费横向事件；单版本时不消费横向事件，
+ * 让外层详情页的右划退出 / 左划进版本模式生效。
  */
 @Composable
 private fun ImageBlock(
@@ -347,15 +422,16 @@ private fun ImageBlock(
                                 dx += pdx
                                 dy += pdy
                                 if (!horizontal &&
+                                    versions.size > 1 &&
                                     kotlin.math.abs(dx) > viewConfiguration.touchSlop &&
                                     kotlin.math.abs(dx) > kotlin.math.abs(dy)
                                 ) {
                                     horizontal = true
                                 }
                                 if (horizontal) {
-                                    // consume：外层「切稿件」的 Pager 收不到，不会翻错
+                                    // 多版本时 consume：外层详情页横向手势收不到，专心切版本
                                     ch.consume()
-                                    if (versions.size > 1) vPager.dispatchRawDelta(-pdx)
+                                    vPager.dispatchRawDelta(-pdx)
                                 }
                             } while (ev.changes.any { it.pressed })
 

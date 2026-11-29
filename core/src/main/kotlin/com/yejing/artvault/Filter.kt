@@ -213,7 +213,12 @@ data class Filter(
 
     fun withSort(s: Sort): Filter = copy(sort = s)
 
-    fun apply(arts: List<Art>, names: VaultNames, tax: Taxonomy): List<Art> {
+    fun apply(
+        arts: List<Art>,
+        names: VaultNames,
+        tax: Taxonomy,
+        extraSearchText: ((Art) -> String)? = null,
+    ): List<Art> {
         var out = when (kind) {
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
             KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
@@ -259,11 +264,13 @@ data class Filter(
         }
 
         if (query.isNotBlank()) {
-            // 空格拆分为多关键词（AND 交叉命中，如「角色名 画师名」）
+            // 空格拆分为多关键词（AND 交叉命中，如「角色名 画师名」；若提供视觉索引则同时匹配 OCR 与语义标签）
             val tokens = query.trim().lowercase().split(QUERY_SPLIT).filter { it.isNotEmpty() }
             val t0 = System.nanoTime()
             out = out.filter { a ->
-                val hay = names.searchText(a, tax)
+                val base = names.searchText(a, tax)
+                val extra = extraSearchText?.invoke(a)
+                val hay = if (extra.isNullOrBlank()) base else "$base ${extra.lowercase()}"
                 tokens.all { hay.contains(it) }
             }
             VaultLog.d(

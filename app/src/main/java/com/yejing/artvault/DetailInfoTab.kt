@@ -300,7 +300,7 @@ internal fun InfoTab(
                         ) {
                             if (avatar != null) {
                                 AsyncImage(
-                                    model = avatar,
+                                    model = rememberFileImageModel(avatar),
                                     contentDescription = r.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -386,7 +386,7 @@ internal fun InfoTab(
                                 ) {
                                     if (avatar != null) {
                                         AsyncImage(
-                                            model = avatar,
+                                            model = rememberFileImageModel(avatar),
                                             contentDescription = r.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),

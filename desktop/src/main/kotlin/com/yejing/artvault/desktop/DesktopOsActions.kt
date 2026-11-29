@@ -23,7 +23,7 @@ import javax.swing.filechooser.FileNameExtensionFilter
  */
 object DesktopOsActions {
 
-    private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")
+    private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif")
 
     fun initLookAndFeel() {
         runCatching {

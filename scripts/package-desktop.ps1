@@ -64,7 +64,7 @@ Remove-Item $csFile -Force -ErrorAction SilentlyContinue
 New-Item -ItemType File -Force -Path (Join-Path $outDir ".portable") | Out-Null
 
 Write-Host "[5/5] 生成绿色便携 ZIP 压缩包..."
-$zipPath = Join-Path $root "dist\GaoCang-0.1.1-windows-portable.zip"
+$zipPath = Join-Path $root "dist\GaoCang-0.2.0-windows-portable.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path $outDir -DestinationPath $zipPath -Force
 

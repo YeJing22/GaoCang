@@ -20,8 +20,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,8 +79,9 @@ internal suspend fun exportVersionMessage(
     verId: String?,
     allArts: List<Art> = listOf(art),
 ): String {
+    val fields = Mirror.fieldsOf(Prefs(ctx).mirrorNameFields)
     val res = withContext(Dispatchers.IO) {
-        Mirror.export(ctx, root, lib, listOf(art), tax, folders, verId = verId, allArts = allArts)
+        Mirror.export(ctx, root, lib, listOf(art), tax, folders, fields = fields, verId = verId, allArts = allArts)
     }
     val base = when {
         res.error != null -> "导出失败：${res.error}"
@@ -111,25 +122,14 @@ internal fun CheckerBoard(cell: Dp = 12.dp) {
 }
 
 /**
- * 详情页：一条可纵向滚动的长页（大图 → 文件信息 → 详细信息 / 版本管理）。
- *
- * 手势分工（2026-11-18 重做）：
- * - **图片区左右滑 = 切这个槽的版本**；只有一个版本时滑动什么都不发生（横向事件被吞掉）。
- * - **图片区以外左右滑 = 切上/下一张稿**（外层 Pager）。内层版本 Pager 先命中，所以不冲突。
- * - **单击图片 = 进看图浮层**，那里才有缩放/平移。详情页本身不再缩放。
- */
-/**
- * 详情页：一条可纵向滚动的长页（大图 → 文件信息 → 详细信息 / 版本管理）。
- *
- * **横向的一切都是自绘的**（2026-11-18）。不再用 `HorizontalPager` 叠 `HorizontalPager`：
- * Compose 的 nested-scroll 在 pre 阶段是子→父派发、父级可以先消费，内层永远抢不过外层，
- * 官方没有开关能反过来。现在外层（切稿件）和内层（切版本）是同一套机制：
- * 手势直接推位移 → `graphicsLayer` 平移（只重绘不重排）→ 松手把速度交给 `animate`（惯性）。
+ * 详情页：一条可纵向滚动的长页（大图 → 版本条 → 详细信息 / 版本管理）。
  *
  * 手势分工：
- * - 图片区横向 → 切版本（内层），事件被 consume，外层收不到；
- * - 图片区以外横向 → 切上/下一张稿（外层）；
- * - 竖向 → 各自的纵向滚动；单击图片 → 进看图浮层。
+ * - **上下滑 = 切换上/下一张稿**（外层 `VerticalPager`；页内表单滚到底/顶时自动拦掉惯性余量，停稳后再推拉才切页）；
+ * - **图片区横向（多版本时）= 切换当前稿件的不同版本**；单版本时交给页面级横向手势；
+ * - **手指右划（→）= 对称退回**（版本管理模式退回信息页，信息页退出详情页）；
+ * - **手指左划（←）= 进入版本管理模式**；
+ * - **单击图片 = 进看图浮层**（浮层内支持双指缩放与平移）。
  */
 /** 底部操作条实际占的高度：46dp 按钮 + 10dp 上间距 + 12dp 下间距。
  *  它是浮层（不占布局），所以滚动内容的末尾必须自己留出这么多，否则最后一行会被压住。 */
@@ -268,17 +268,96 @@ fun DetailScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    val latestViewing by rememberUpdatedState(viewing)
+    val latestVersionMode by rememberUpdatedState(versionMode)
+    val latestVersionSelecting by rememberUpdatedState(versionSelecting)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dx = 0f
+                    var dy = 0f
+                    var lockedHorizontal = false
+                    var aborted = false
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                        if (ev.changes.size > 1) aborted = true
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        if (aborted || latestViewing != null || latestVersionSelecting) continue
+                        // 内层（多版本图片区、横向版本胶囊条等）已消费横向时自动让位
+                        if (ch.isConsumed && !lockedHorizontal) {
+                            aborted = true
+                            continue
+                        }
+                        val pdx = ch.position.x - ch.previousPosition.x
+                        val pdy = ch.position.y - ch.previousPosition.y
+                        dx += pdx
+                        dy += pdy
+                        if (!lockedHorizontal) {
+                            val ax = kotlin.math.abs(dx)
+                            val ay = kotlin.math.abs(dy)
+                            if (ax > viewConfiguration.touchSlop && ax > ay * 1.25f) {
+                                lockedHorizontal = true
+                            } else if (ay > viewConfiguration.touchSlop && ay >= ax) {
+                                aborted = true
+                            }
+                        }
+                        if (lockedHorizontal) {
+                            ch.consume()
+                        }
+                    }
+                    if (lockedHorizontal && !aborted && latestViewing == null && !latestVersionSelecting) {
+                        if (dx >= swipeThresholdPx) {
+                            // 手指右划（→）：版本模式退回信息页，信息页退出详情页
+                            if (latestVersionMode) {
+                                versionMode = false
+                                versionSelecting = false
+                                versionSelCount = 0
+                                versionAllSelected = false
+                                versionCmd = null
+                            } else {
+                                latestOnClose()
+                            }
+                        } else if (dx <= -swipeThresholdPx && !latestVersionMode) {
+                            // 手指左划（←）：进入版本管理模式
+                            versionMode = true
+                            versionSelecting = false
+                            versionSelCount = 0
+                            versionAllSelected = false
+                            versionCmd = null
+                        }
+                    }
+                }
+            },
+    ) {
         val allById = remember(allArts) { allArts.associateBy { it.id } }
         val roleCounts = remember(allArts) {
             val cnt = HashMap<String, Int>()
             allArts.forEach { a -> if (a.counted) a.roleIds.forEach { cnt[it] = (cnt[it] ?: 0) + 1 } }
             cnt
         }
-        HorizontalPager(
+        // 成熟竖屏翻页经验值：16% 屏高（约 130dp）即可触发切页，一次最多翻 1 张，避免默认半屏（50%）过难触发
+        val pagerFling = PagerDefaults.flingBehavior(
             state = pager,
-            // 浮层打开时不许翻页，否则浮层里滑动会把底下的稿换掉
-            userScrollEnabled = viewing == null,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+            snapPositionalThreshold = 0.16f,
+            snapAnimationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+        VerticalPager(
+            state = pager,
+            flingBehavior = pagerFling,
+            // 浮层或版本多选打开时不许翻页，避免误切换底下稿件
+            userScrollEnabled = viewing == null && !versionSelecting,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val curArt = arts[page]

@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,7 +40,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -167,6 +170,14 @@ private sealed interface OverlaySnap {
     data object Similar : OverlaySnap {
         override val routeKey = "similar"
         override val rank = 10
+    }
+    data object VisionIndex : OverlaySnap {
+        override val routeKey = "visionIndex"
+        override val rank = 25
+    }
+    data class VisionTag(val rawTag: String) : OverlaySnap {
+        override val routeKey = "visionTag:$rawTag"
+        override val rank = 15
     }
 }
 
@@ -434,8 +445,14 @@ private fun Root(
     var versionOf by remember { mutableStateOf<String?>(null) }
     /** 全屏搜索态。打开时关键词一并清掉，避免上次的搜索条件莫名其妙带进来 */
     var searchOpen by remember { mutableStateOf(false) }
+    var searchColorId by remember { mutableStateOf<String?>(null) }
+    var visionTick by remember { mutableIntStateOf(0) }
+    var colorIndexing by remember { mutableStateOf(false) }
+    var showVisionIndex by remember { mutableStateOf(false) }
+    var visionTagView by remember { mutableStateOf<String?>(null) }
     fun closeSearch() {
         searchOpen = false
+        searchColorId = null
         filter = filter.copy(query = "")
     }
     /** 回收站（「我的」里进）；非空即打开该页 */
@@ -703,9 +720,19 @@ private fun Root(
     val s0 = screen
     // 读侧 join：稿件上只有 id，展示名字（画师/标签）都要从这里过
     val names = remember(s0) { s0?.let { VaultNames(it.artists, it.tags) } }
-    val shown = remember(s0?.arts, filter) {
+    val shown = remember(s0?.arts, filter, visionTick) {
         val n = names ?: return@remember emptyList()
-        s0?.let { filter.apply(it.arts, n, it.tax) } ?: emptyList()
+        s0?.let { sc ->
+            filter.apply(sc.arts, n, sc.tax) { art ->
+                val ocr = VisionOcr.textOf(ctx, art)
+                val tags = VisionTagger.searchTextOf(ctx, sc.root, art)
+                when {
+                    ocr.isEmpty() -> tags
+                    tags.isEmpty() -> ocr
+                    else -> "$ocr $tags"
+                }
+            }
+        } ?: emptyList()
     }
 
     // 任何覆盖层打开时都由这里接管返回键。
@@ -720,7 +747,7 @@ private fun Root(
 
     val fullOpen = s0 != null &&
         (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker || showFolderScan ||
-            searchOpen || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
+            searchOpen || showVisionIndex || visionTagView != null || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
             folderView != null || artistView != null || showTrash || showHistory ||
             linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
 
@@ -730,6 +757,8 @@ private fun Root(
     // （用户 2026-11-22 报的「选已有稿转制品时按返回退出应用」）。
     BackHandler(enabled = overlayOpen || tab != 0 || pickArt != null) {
         when {
+            showVisionIndex -> showVisionIndex = false
+            visionTagView != null -> visionTagView = null
             searchOpen -> closeSearch()
             versionOf != null -> {
                 android.util.Log.d("GaoCangBack", "main versionOf")
@@ -1236,6 +1265,10 @@ private fun Root(
                                     resumeTagPage = resumeTagPage,
                                     onConsumeResumeTag = { resumeTagPage = false },
                                     tagListState = taxonomyTagListState,
+                                    visionTick = visionTick,
+                                    onOpenVisionTag = { raw -> visionTagView = raw },
+                                    onOpenVisionIndex = { showVisionIndex = true },
+                                    onVisionChanged = { visionTick++ },
                                 )
 
                                 2 -> StatsScreen(
@@ -1272,6 +1305,7 @@ private fun Root(
                                     onOpenHistory = { showHistory = true },
                                     onOpenDoctor = { showDoctor = true },
                                     onOpenSimilar = { showSimilar = true },
+                                    onOpenVisionIndex = { showVisionIndex = true },
                                     onOpenFolderScan = { requestFolderScan(s) },
                                     lib = s.lib,
                                     arts = s.arts,
@@ -1426,6 +1460,8 @@ private fun Root(
             worldView != null && s != null -> OverlaySnap.World(worldView!!.worldId)
             artistView != null && s != null -> OverlaySnap.Artist(artistView!!, artistOpenId)
             detailOpen && detailId != null && s != null -> OverlaySnap.Detail(detailId!!)
+            showVisionIndex && s != null -> OverlaySnap.VisionIndex
+            visionTagView != null && s != null -> OverlaySnap.VisionTag(visionTagView!!)
             searchOpen && s != null -> OverlaySnap.Search
             showSimilar && s != null -> OverlaySnap.Similar
             else -> null
@@ -2129,17 +2165,54 @@ private fun Root(
             }
             }
 
+            OverlaySnap.VisionIndex -> VisionIndexScreen(
+                root = s.root,
+                arts = s.arts,
+                lib = s.lib,
+                onIndexChanged = { visionTick++ },
+                onClose = { showVisionIndex = false },
+            )
+
+            is OverlaySnap.VisionTag -> VisionTagDetailScreen(
+                rawTag = snap.rawTag,
+                root = s.root,
+                arts = s.arts,
+                lib = s.lib,
+                tax = s.tax,
+                artists = s.artists,
+                tags = s.tags,
+                onOpenArt = { id -> detailId = id },
+                onChanged = { tick++ },
+                onVisionChanged = { visionTick++ },
+                onClose = { visionTagView = null },
+            )
+
             // 搜索页放在详情之后：从搜索结果进详情时，详情盖在上面；
             // 从详情返回，searchOpen 仍为 true，自然回到搜索结果。
             OverlaySnap.Search -> {
                 var searchHistory by remember { mutableStateOf(prefs.searchHistory) }
+                val activeSwatch = remember(searchColorId) { VisionColor.swatchById(searchColorId) }
+                // 首次点选色卡或有新稿件未建色卡索引时，自动在后台快速增量建完
+                LaunchedEffect(searchColorId, s.arts) {
+                    if (searchColorId != null && VisionColor.indexedCount(ctx, s.arts) < s.arts.size) {
+                        colorIndexing = true
+                        VisionColor.buildIndex(ctx, s.arts, s.lib)
+                        colorIndexing = false
+                        visionTick++
+                    }
+                }
+                val searchResults = remember(shown, activeSwatch, visionTick) {
+                    if (activeSwatch == null) shown else VisionColor.matchAndSort(ctx, shown, activeSwatch)
+                }
+                val ocrCount = remember(s.arts, visionTick) { VisionOcr.indexedCount(ctx, s.arts) }
+                val tagCount = remember(s.root, s.arts, visionTick) { VisionTagger.indexedCount(ctx, s.root, s.arts) }
                 SearchScreen(
                     query = filter.query,
                     onQuery = { filter = filter.copy(query = it) },
-                    results = shown,
+                    results = searchResults,
                     lib = s.lib,
                     onOpen = { i ->
-                        shown.getOrNull(i)?.let { a ->
+                        searchResults.getOrNull(i)?.let { a ->
                             if (pickArt != null) handlePickArt(a.id, s) else detailId = a.id
                         }
                     },
@@ -2151,6 +2224,12 @@ private fun Root(
                         prefs.clearSearchHistory()
                         searchHistory = emptyList()
                     },
+                    selectedColorId = searchColorId,
+                    onSelectColor = { searchColorId = it },
+                    colorIndexing = colorIndexing,
+                    ocrIndexedCount = ocrCount,
+                    tagIndexedCount = tagCount,
+                    onOpenVisionIndex = { showVisionIndex = true },
                 )
                 BackHandler { closeSearch() }
             }
@@ -2507,12 +2586,41 @@ private fun Root(
                 shape = RoundedCornerShape(24.dp),
                 title = { Text("欢迎使用稿仓", style = T.titleSm, color = Paper) },
                 text = {
-                    Text(
-                        "所有图片与账目都以开放的本地文件格式保存在你指定的目录，零联网、无账号，方便备份与多端同步。\n\n" +
-                            "你可以先逛逛内置演示库，或直接选择 / 新建自己的本地稿仓。",
-                        style = T.bodySm,
-                        color = OnMid,
-                    )
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "• 零联网 & 文件归你所有：本应用无任何联网权限，不上传图片或账目。所有原图与记录均以开放文件格式保存在你自选的本地目录，卸掉 App 文件仍在，天然兼容 Syncthing 同步。",
+                            style = T.bodySm,
+                            color = OnMid,
+                        )
+                        Text(
+                            "• 权限透明说明：「所有文件访问权限」仅用于读写本地稿仓与导出相册；「无障碍服务（可选）」仅在手动点击悬浮球时读取屏幕文本（Android 13+ 若遇开关置灰，可在系统应用信息右上角 ⋮ 允许受限设置）。",
+                            style = T.micro,
+                            color = Muted,
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AccentC)
+                                .border(0.8.dp, AccentC2, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                "本软件完全免费，并已在GitHub开源，如果你通过付费渠道取得，说明你被骗了，请立刻退款并联系开发者@Yejing5801进行举报。",
+                                style = T.micro,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Text(
+                            "你可以先逛逛内置演示库，或直接新建 / 选择自己的本地稿仓目录。",
+                            style = T.micro,
+                            color = Muted,
+                        )
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = {

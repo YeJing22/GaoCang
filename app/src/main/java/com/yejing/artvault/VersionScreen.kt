@@ -244,9 +244,10 @@ fun VersionEditor(
             var failed = 0
             var firstError: String? = null
             val scopeArts = allArts.ifEmpty { listOf(art) }
+            val fields = Mirror.fieldsOf(Prefs(ctx).mirrorNameFields)
             withContext(Dispatchers.IO) {
                 for (vid in verIds) {
-                    val res = Mirror.export(ctx, r, lib, listOf(art), tax, folders, verId = vid, allArts = scopeArts)
+                    val res = Mirror.export(ctx, r, lib, listOf(art), tax, folders, fields = fields, verId = vid, allArts = scopeArts)
                     if (res.error != null && firstError == null) firstError = res.error
                     written += res.written
                     skipped += res.skipped

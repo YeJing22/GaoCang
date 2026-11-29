@@ -2,9 +2,35 @@ package com.yejing.artvault
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import coil.ImageLoader
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.request.ImageRequest
+import java.io.File
+
+/**
+ * 为本地覆盖写的文件（如角色头像 `meta/avatars/<id>.webp`）构造带 `lastModified` 戳的 Coil 请求。
+ *
+ * `java.io.File.equals` 只比路径不比修改时间，直接传 `File` 给 `AsyncImage` 时，
+ * 同路径覆盖写盘后底层存活页面（如分类一级页）重组不会触发 Coil 重新加载。
+ */
+@Composable
+internal fun rememberFileImageModel(file: File?): Any? {
+    if (file == null) return null
+    val ctx = LocalContext.current
+    val stamp = file.lastModified()
+    return remember(ctx, file.absolutePath, stamp) {
+        val key = "${file.absolutePath}:$stamp"
+        ImageRequest.Builder(ctx)
+            .data(file)
+            .memoryCacheKey(key)
+            .diskCacheKey(key)
+            .build()
+    }
+}
 
 /**
  * 全局图片加载器。

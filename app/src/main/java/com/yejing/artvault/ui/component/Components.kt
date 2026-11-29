@@ -495,7 +495,7 @@ fun ArtCard(
             }
             if (backlinkCount > 0 && !selecting) {
                 Text(
-                    "⇄$backlinkCount",
+                    if (backlinkCount >= 2) "⇄$backlinkCount" else "⇄",
                     style = T.micro,
                     fontWeight = FontWeight.Medium,
                     color = Accent,

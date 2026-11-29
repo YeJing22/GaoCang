@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,6 +63,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 我的：库位置、授权、网格密度、关于。原来挤在标题栏右上角的东西都搬到这里。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     root: File?,
@@ -74,8 +77,8 @@ fun ProfileScreen(
     mirrorDone: Int = 0,
     mirrorTotal: Int = 0,
     onSyncMirror: () -> Unit = {},
-    nameFields: Set<String> = Mirror.ALL_FIELDS.map { it.name }.toSet(),
-    onNameFields: (Set<String>) -> Unit = {},
+    nameFields: List<String> = Mirror.DEFAULT_FIELDS.map { it.name },
+    onNameFields: (List<String>) -> Unit = {},
     /** 回收站里的整槽数与被删的单个版本数（R6 起分开显示，比一个总数更有信息量） */
     trashSlots: Int = 0,
     trashVersions: Int = 0,
@@ -83,6 +86,7 @@ fun ProfileScreen(
     onOpenHistory: () -> Unit = {},
     onOpenDoctor: () -> Unit = {},
     onOpenSimilar: () -> Unit = {},
+    onOpenVisionIndex: () -> Unit = {},
     onOpenFolderScan: (() -> Unit)? = null,
     lib: Library? = null,
     arts: List<Art> = emptyList(),
@@ -210,10 +214,22 @@ fun ProfileScreen(
                     )
                 }
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    verticalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
                     ChipPill("更换库目录", onClick = onPickRoot)
+                    if (onOpenFolderScan != null && root != null && !demo) {
+                        ChipPill("从本地文件夹批量入库", onClick = onOpenFolderScan)
+                    }
                     if (!hasPerm) ChipPill("去授权", selected = true, onClick = onGrant)
                 }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "小贴士：可定期备份库内 meta/ 目录（仅几 MB），换机或误删时能保住全部账单、角色与标签。",
+                    style = T.micro,
+                    color = Muted,
+                )
             }
 
             SectionLabel("设置与导出")
@@ -297,6 +313,15 @@ fun ProfileScreen(
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
+                    "图像识别与检测",
+                    trailing = { ValuePill("识别 · 查重 ›") },
+                    enabled = lib != null && arts.isNotEmpty(),
+                    onClick = if (lib != null && arts.isNotEmpty()) {
+                        { subPage = ProfileSub.VisionTools }
+                    } else null,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
                     "维护与清理",
                     trailing = { ValuePill(if (hasCrash) "有崩溃日志 ›" else "工具 ›", warn = hasCrash) },
                     onClick = { subPage = ProfileSub.Maintenance },
@@ -344,11 +369,10 @@ fun ProfileScreen(
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "文件名字段",
-                    value = Mirror.NameField.values()
-                        .filter { it.name in nameFields }
+                    value = Mirror.fieldsOf(nameFields)
                         .joinToString("·") { it.label }
                         .ifBlank { "仅日期" },
-                    sub = "改完要重新同步一次，文件名才会跟着变",
+                    sub = "可自定义字段与顺序；改完要重新同步一次，文件名才会跟着变",
                     onClick = { showNameFields = true },
                 )
                 if (root != null && lib != null && tax != null && folders != null) {
@@ -414,28 +438,18 @@ fun ProfileScreen(
             )
         }
 
-        ProfileSub.Maintenance -> ProfileSubPage(
-            title = "维护与清理",
-            subtitle = "批量文件夹扫描、一致性体检、重复图扫描与无效图片清理",
+        ProfileSub.VisionTools -> ProfileSubPage(
+            title = "图像识别与检测",
+            subtitle = "纯本地离线视觉索引与相似/重复图扫描",
             onBack = { subPage = null },
         ) {
             SubGroupCard {
-                if (onOpenFolderScan != null) {
-                    SettingRow(
-                        "从本地文件夹批量入库",
-                        trailing = { ValuePill("扫描 ›") },
-                        sub = "递归扫描指定文件夹（支持按子目录自动归档），重复图自动跳过",
-                        enabled = root != null && !demo,
-                        onClick = if (root != null && !demo) onOpenFolderScan else null,
-                    )
-                    HairLine(color = OutlineSoft)
-                }
                 SettingRow(
-                    "一致性检查",
-                    trailing = { ValuePill("体检 ›") },
-                    sub = "扫一遍：主图、版本 id、引用是否悬空、原图与缩略图是否在位",
-                    enabled = root != null,
-                    onClick = if (root != null) onOpenDoctor else null,
+                    "视觉识别与索引",
+                    trailing = { ValuePill("管理 ›") },
+                    sub = "色卡找图与离线 OCR 图上文字识别",
+                    enabled = lib != null && arts.isNotEmpty(),
+                    onClick = if (lib != null && arts.isNotEmpty()) onOpenVisionIndex else null,
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
@@ -444,6 +458,22 @@ fun ProfileScreen(
                     sub = "纯本地感知哈希，揪出转发压缩或微裁导致的疑似重图",
                     enabled = lib != null && arts.size >= 2,
                     onClick = if (lib != null && arts.size >= 2) onOpenSimilar else null,
+                )
+            }
+        }
+
+        ProfileSub.Maintenance -> ProfileSubPage(
+            title = "维护与清理",
+            subtitle = "一致性体检、无效图片清理与崩溃日志",
+            onBack = { subPage = null },
+        ) {
+            SubGroupCard {
+                SettingRow(
+                    "一致性检查",
+                    trailing = { ValuePill("体检 ›") },
+                    sub = "扫一遍：主图、版本 id、引用是否悬空、原图与缩略图是否在位",
+                    enabled = root != null,
+                    onClick = if (root != null) onOpenDoctor else null,
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
@@ -504,10 +534,17 @@ fun ProfileScreen(
                 SettingRow(
                     "第三方开源许可",
                     trailing = { ValuePill("查看 ›") },
-                    sub = "Coil / Image Cropper / Reorderable / Drag Select",
+                    sub = "Coil / ML Kit / Image Cropper / Reorderable / Drag Select",
                     onClick = { showLicenses = true },
                 )
             }
+            Spacer(Modifier.height(Space.m))
+            Text(
+                "本软件完全免费，并已在GitHub开源，如果你通过付费渠道取得，说明你被骗了，请立刻退款并联系开发者@Yejing5801进行举报。",
+                style = T.micro,
+                color = Muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
 
         null -> Unit
@@ -837,7 +874,8 @@ fun ProfileScreen(
                         "• Coil（Apache-2.0）\n" +
                         "• Android-Image-Cropper（Apache-2.0）\n" +
                         "• Reorderable（Apache-2.0）\n" +
-                        "• Drag-Select-Compose（MIT，Copyright (c) 2023 Jordon de Hoog）",
+                        "• Drag-Select-Compose（MIT，Copyright (c) 2023 Jordon de Hoog）\n" +
+                        "• ML Kit Text Recognition（Apache-2.0）",
                     style = T.bodySm,
                     color = OnMid,
                 )
@@ -853,8 +891,7 @@ fun ProfileScreen(
     if (showNameFields) {
         NameFieldsDialog(
             selected = nameFields,
-            onToggle = { key ->
-                val next = if (key in nameFields) nameFields - key else nameFields + key
+            onChange = { next ->
                 // 至少留一个：全关掉文件名就只剩扩展名了
                 if (next.isNotEmpty()) onNameFields(next)
             },
@@ -871,48 +908,143 @@ fun ProfileScreen(
     }
 }
 
-/** 文件名包含哪些字段：四枚胶囊 + 实时预览 */
+/** 文件名包含哪些字段及顺序：支持勾选开关、上下调序与实时预览 */
 @Composable
 private fun NameFieldsDialog(
-    selected: Set<String>,
-    onToggle: (String) -> Unit,
+    selected: List<String>,
+    onChange: (List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val preview = Mirror.NameField.values()
-        .filter { it.name in selected }
-        .joinToString("_") { it.sample }
+    val active = Mirror.fieldsOf(selected)
+    val activeNames = active.map { it.name }
+    val inactive = Mirror.DEFAULT_FIELDS.filter { it !in active }
+    val preview = active.joinToString("_") { it.sample }
         .let { if (it.isBlank()) "（空）" else "$it.png" }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("文件名包含哪些字段", style = T.titleSm, color = Paper) },
+        title = { Text("文件名字段与顺序", style = T.titleSm, color = Paper) },
         text = {
             Column {
                 Text(
-                    "顺序固定为「日期 / 角色 / 标题 / 版本」，世界观是文件夹名，不在文件名里。",
+                    "点击字段控制是否包含，点右侧 ↑ ↓ 调整先后顺序；归档分类作为文件夹名，不在文件名里。附属角色不计入「角色」字段。",
                     style = T.micro,
                     color = Muted,
                 )
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    Mirror.NameField.values().forEach { f ->
-                        ChipPill(
-                            f.label,
-                            selected = f.name in selected,
-                            onClick = { onToggle(f.name) },
-                        )
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    active.forEachIndexed { idx, f ->
+                        val canRemove = active.size > 1
+                        val canUp = idx > 0
+                        val canDown = idx < active.lastIndex
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AccentC)
+                                .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
+                                .clickable(enabled = canRemove) {
+                                    onChange(activeNames.filterNot { it == f.name })
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("${idx + 1}", style = T.micro, color = OnAccent, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.width(Space.s))
+                            Text(
+                                f.label,
+                                style = T.bodySm,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.width(Space.xs))
+                            Text(
+                                f.sample,
+                                style = T.micro,
+                                color = Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (canUp) CardBg else Color.Transparent)
+                                    .clickable(enabled = canUp) {
+                                        onChange(activeNames.moved(idx, idx - 1))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("↑", style = T.label, color = if (canUp) Paper else Muted.copy(alpha = 0.35f))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (canDown) CardBg else Color.Transparent)
+                                    .clickable(enabled = canDown) {
+                                        onChange(activeNames.moved(idx, idx + 1))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("↓", style = T.label, color = if (canDown) Paper else Muted.copy(alpha = 0.35f))
+                            }
+                        }
+                    }
+                    inactive.forEach { f ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CHigh)
+                                .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                                .clickable { onChange(activeNames + f.name) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(CardBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("+", style = T.micro, color = Muted)
+                            }
+                            Spacer(Modifier.width(Space.s))
+                            Text(f.label, style = T.bodySm, color = Muted)
+                            Spacer(Modifier.width(Space.xs))
+                            Text(
+                                f.sample,
+                                style = T.micro,
+                                color = Muted.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(Space.l))
+                Spacer(Modifier.height(Space.m))
                 Text("预览", style = T.micro, color = Muted)
                 Spacer(Modifier.height(5.dp))
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(11.dp))
-                        .background(CardBg)
+                        .background(CHigh)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Text(preview, style = T.bodySm, color = Paper)
@@ -982,7 +1114,7 @@ private fun SettingRow(
     }
 }
 
-private enum class ProfileSub { AlbumExport, Maintenance, About }
+private enum class ProfileSub { AlbumExport, VisionTools, Maintenance, About }
 
 /**
  * 「我的」可复用二级设置页外壳：

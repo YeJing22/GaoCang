@@ -339,7 +339,7 @@ fun RoleScreen(
                 val avatar = tax.avatarFile(role)
                 if (avatar != null) {
                     AsyncImage(
-                        model = avatar,
+                        model = rememberFileImageModel(avatar),
                         contentDescription = role.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -450,7 +450,7 @@ fun RoleScreen(
                                 ) {
                                     if (av != null) {
                                         AsyncImage(
-                                            model = av,
+                                            model = rememberFileImageModel(av),
                                             contentDescription = other.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),

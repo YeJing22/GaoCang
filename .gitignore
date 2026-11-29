@@ -33,3 +33,9 @@ Thumbs.db
 # 签名密钥库（本机私钥，绝不入库）
 *.jks
 *.keystore
+
+# 电脑端离线视觉打标虚拟环境
+scripts/.venv-vision/
+
+# 设计素材（图标方案迭代稿、宣传图，留本地不入库）
+design/

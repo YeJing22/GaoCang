@@ -3,11 +3,13 @@ package com.yejing.artvault.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,22 +17,51 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.awt.Cursor
 import java.io.File
+
+/**
+ * 全局文本输入焦点计数器：
+ * 当任意 `DTextField` 处于聚焦态时，`isAnyTextFieldFocused == true`，
+ * 顶层 `Window.onPreviewKeyEvent` 据此放行 `Space`、`S`、`1..9`、`Delete`、方向键，彻底杜绝打字误触灯箱或星标。
+ */
+object DesktopTextFocusTracker {
+    var activeCount by mutableIntStateOf(0)
+    val isEditingText: Boolean get() = activeCount > 0
+}
 
 @Composable
 fun DChip(
@@ -38,11 +69,24 @@ fun DChip(
     selected: Boolean = false,
     modifier: Modifier = Modifier,
     accentColor: Color = Accent,
+    excluded: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) AccentC else CardBg
-    val border = if (selected) accentColor else Outline
-    val fg = if (selected) accentColor else OnMid
+    val bg = when {
+        excluded -> WarnC
+        selected -> AccentC
+        else -> CardBg
+    }
+    val border = when {
+        excluded -> Warn
+        selected -> accentColor
+        else -> Outline
+    }
+    val fg = when {
+        excluded -> Warn
+        selected -> accentColor
+        else -> OnMid
+    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -56,7 +100,7 @@ fun DChip(
             text = text,
             color = fg,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (selected || excluded) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -139,6 +183,33 @@ fun DIconButton(
 }
 
 @Composable
+fun DCheckCircle(
+    checked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (checked) Accent else Ink60)
+            .border(1.5.dp, if (checked) Accent else Color.White.copy(alpha = 0.85f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            DIcon(DI.Check, OnAccent, size = size * 0.6f)
+        }
+    }
+}
+
+/**
+ * 桌面端输入组件：
+ * - 自动维护全局 `DesktopTextFocusTracker` 避免键盘单键冲突；
+ * - 支持 `onCommit`（失焦 Blur、单行按 Enter、多行按 Ctrl+Enter 时触发即时自动落盘）。
+ */
+@Composable
 fun DTextField(
     value: String,
     onValueChange: (String) -> Unit,
@@ -146,12 +217,24 @@ fun DTextField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     minHeight: Dp = 32.dp,
+    onCommit: (() -> Unit)? = null,
 ) {
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (focused) {
+                DesktopTextFocusTracker.activeCount = (DesktopTextFocusTracker.activeCount - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(CardBg)
-            .border(1.dp, Outline, RoundedCornerShape(8.dp))
+            .border(1.dp, if (focused) Accent else Outline, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
@@ -164,8 +247,68 @@ fun DTextField(
             singleLine = singleLine,
             textStyle = TextStyle(color = Paper, fontSize = 12.5.sp, lineHeight = 18.sp),
             cursorBrush = SolidColor(Accent),
-            modifier = Modifier.fillMaxWidth().then(if (!singleLine) Modifier.height(minHeight) else Modifier),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (!singleLine) Modifier.height(minHeight) else Modifier)
+                .onFocusChanged { st ->
+                    if (st.isFocused != focused) {
+                        focused = st.isFocused
+                        if (st.isFocused) {
+                            DesktopTextFocusTracker.activeCount++
+                        } else {
+                            DesktopTextFocusTracker.activeCount = (DesktopTextFocusTracker.activeCount - 1).coerceAtLeast(0)
+                            onCommit?.invoke()
+                        }
+                    }
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when {
+                        ev.key == Key.Escape -> {
+                            focusManager.clearFocus()
+                            true
+                        }
+                        singleLine && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) -> {
+                            onCommit?.invoke()
+                            focusManager.clearFocus()
+                            true
+                        }
+                        !singleLine && ev.isCtrlPressed && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) -> {
+                            onCommit?.invoke()
+                            focusManager.clearFocus()
+                            true
+                        }
+                        else -> false
+                    }
+                },
         )
+    }
+}
+
+/** 三栏可拖拽调节宽度的竖向分割条 */
+@Composable
+fun DVerticalSplitter(
+    onDeltaDp: (Float) -> Unit,
+    onDragFinished: () -> Unit = {},
+) {
+    val resizeCursor = remember { PointerIcon(Cursor(Cursor.E_RESIZE_CURSOR)) }
+    Box(
+        modifier = Modifier
+            .width(5.dp)
+            .fillMaxHeight()
+            .pointerHoverIcon(resizeCursor)
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = onDragFinished,
+                    onDragCancel = onDragFinished,
+                ) { change, dragAmount ->
+                    change.consume()
+                    onDeltaDp(dragAmount / density)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.width(1.dp).fillMaxHeight().background(OutlineSoft))
     }
 }
 

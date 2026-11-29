@@ -30,6 +30,9 @@ android {
         targetSdk = 35
         versionCode = 5
         versionName = "0.2.0"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     val releaseSign = signingConfigs.let { configs ->
@@ -117,6 +120,8 @@ dependencies {
     // Google Photos 式滑动多选：长按起手、手指划过即选、贴边自动滚。
     // 只用 core（Modifier.gridDragSelect），不用它的 grid 包装（那套会替换我们的网格与卡片结构）。
     implementation("com.dragselectcompose:core:3.3.0")
+    // 离线中英日 OCR（Bundled 版内置模型，不依赖 GMS 联网下载）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     debugImplementation(libs.androidx.compose.ui.tooling)

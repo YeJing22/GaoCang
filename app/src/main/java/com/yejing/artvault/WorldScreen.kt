@@ -363,14 +363,14 @@ private fun RoleTile(
                 .background(AccentC),
             contentAlignment = Alignment.Center,
         ) {
-            if (avatar != null) {
-                AsyncImage(
-                    model = avatar,
-                    contentDescription = role.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
+                if (avatar != null) {
+                    AsyncImage(
+                        model = rememberFileImageModel(avatar),
+                        contentDescription = role.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
                 Text(role.name.take(1), style = T.title, color = Accent)
             }
         }

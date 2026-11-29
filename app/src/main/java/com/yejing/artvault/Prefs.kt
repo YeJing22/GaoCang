@@ -91,16 +91,43 @@ class Prefs(ctx: Context) {
     }
 
     /**
-     * 相册镜像的文件名带哪些字段（存 enum 名，顺序由 Mirror.NameField 决定）。
+     * 相册镜像的文件名带哪些字段及其顺序（存 enum 名有序列表）。
      * 默认四项全要；全空会让文件名退化成「未命名」，所以在 setter 里兜住。
+     * 向后兼容旧版无序 StringSet（`mirror_name_fields`）。
      */
-    var mirrorNameFields: Set<String>
-        get() = sp.getStringSet("mirror_name_fields", null)?.toSet()
-            ?: Mirror.ALL_FIELDS.map { it.name }.toSet()
-        set(v) = sp.edit()
-            .putStringSet(
-                "mirror_name_fields",
-                v.ifEmpty { setOf(Mirror.NameField.DATE.name) },
-            )
-            .apply()
+    var mirrorNameFields: List<String>
+        get() {
+            val ordered = sp.getString("mirror_name_fields_order", null)
+            if (ordered != null) {
+                val parsed = ordered.split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                if (parsed.isNotEmpty()) return parsed
+            }
+            val legacy = sp.getStringSet("mirror_name_fields", null)
+            if (legacy != null) {
+                val migrated = Mirror.DEFAULT_FIELDS.map { it.name }.filter { it in legacy }
+                if (migrated.isNotEmpty()) return migrated
+            }
+            return Mirror.DEFAULT_FIELDS.map { it.name }
+        }
+        set(v) {
+            val clean = v.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                .ifEmpty { listOf(Mirror.NameField.DATE.name) }
+            sp.edit()
+                .putString("mirror_name_fields_order", clean.joinToString(","))
+                .putStringSet("mirror_name_fields", clean.toSet())
+                .apply()
+        }
+
+    /** 外置语义分类模型目录（包含 model.onnx 与 selected_tags.csv）；null 时自动探测 <库>/models/wd14 */
+    var visionTaggerModelDir: String?
+        get() = sp.getString("vision_tagger_model_dir", null)?.takeIf { it.isNotBlank() }
+        set(v) = sp.edit().putString("vision_tagger_model_dir", v?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    /** 外置语义分类置信度阈值（0.20..0.70），默认 0.35 */
+    var visionTaggerThreshold: Float
+        get() = sp.getFloat("vision_tagger_threshold", 0.35f).coerceIn(0.20f, 0.70f)
+        set(v) = sp.edit().putFloat("vision_tagger_threshold", v.coerceIn(0.20f, 0.70f)).apply()
 }

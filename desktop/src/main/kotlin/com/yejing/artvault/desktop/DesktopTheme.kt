@@ -293,6 +293,7 @@ fun CheckerBoard(modifier: Modifier = Modifier, tileDp: Dp = 12.dp) {
 enum class DI {
     Grid, Star, Tag, Stats, Folder, Person, Graph, Similar, Doctor, Trash, History,
     Search, Plus, Close, Check, Back, Forward, FolderOpen, External, Refresh, Undo, Redo, Merge, Link, Layers,
+    Calendar, MultiSelect, FitBox, Masonry, ChevronDown, ChevronRight, Edit, Filter, Command,
 }
 
 @Composable
@@ -448,6 +449,47 @@ fun DIcon(
                 }
                 drawPath(p1, tint, style = st)
                 line(3.5f, 14f, 12f, 19f); line(12f, 19f, 20.5f, 14f)
+            }
+            DI.Calendar -> {
+                rrect(3.5f, 5f, 17f, 15.5f, 2.5f)
+                line(3.5f, 9.5f, 20.5f, 9.5f)
+                line(8f, 3f, 8f, 6.5f); line(16f, 3f, 16f, 6.5f)
+            }
+            DI.MultiSelect -> {
+                rrect(3.5f, 3.5f, 12f, 12f, 2.2f, fill = filled)
+                line(6.5f, 9.8f, 9f, 12.2f); line(9f, 12.2f, 13f, 7.2f)
+                line(18.5f, 8f, 18.5f, 18.5f); line(8f, 18.5f, 18.5f, 18.5f)
+            }
+            DI.FitBox -> {
+                rrect(3f, 5f, 18f, 14f, 2.2f)
+                rrect(7f, 7.5f, 10f, 9f, 1.2f, fill = filled)
+            }
+            DI.Masonry -> {
+                rrect(3f, 3f, 8f, 10.5f, 1.8f, fill = filled)
+                rrect(13f, 3f, 8f, 6.5f, 1.8f, fill = filled)
+                rrect(3f, 16f, 8f, 5f, 1.8f, fill = filled)
+                rrect(13f, 12f, 8f, 9f, 1.8f, fill = filled)
+            }
+            DI.ChevronDown -> {
+                line(6f, 9.5f, 12f, 15.5f); line(12f, 15.5f, 18f, 9.5f)
+            }
+            DI.ChevronRight -> {
+                line(9.5f, 6f, 15.5f, 12f); line(15.5f, 12f, 9.5f, 18f)
+            }
+            DI.Edit -> {
+                val p = Path().apply {
+                    moveTo(15.5f * s, 4.5f * s); lineTo(19.5f * s, 8.5f * s)
+                    lineTo(9f * s, 19f * s); lineTo(4.5f * s, 19.5f * s); lineTo(5f * s, 15f * s); close()
+                }
+                drawPath(p, tint, style = st)
+            }
+            DI.Filter -> {
+                line(4f, 6f, 20f, 6f); line(7f, 12f, 17f, 12f); line(10f, 18f, 14f, 18f)
+            }
+            DI.Command -> {
+                circle(7.5f, 7.5f, 2.5f); circle(16.5f, 7.5f, 2.5f)
+                circle(7.5f, 16.5f, 2.5f); circle(16.5f, 16.5f, 2.5f)
+                rrect(7.5f, 7.5f, 9f, 9f, 0.5f)
             }
         }
     }

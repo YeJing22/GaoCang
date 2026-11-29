@@ -280,7 +280,9 @@ object DesktopImages {
         val (sha, blobFile) = srcFile.inputStream().use { ins ->
             storeStreamToBlob(root, ext, ins)
         }
-        val raw = Image.makeFromEncoded(blobFile.readBytes())
+        val raw = runCatching { Image.makeFromEncoded(blobFile.readBytes()) }.getOrElse {
+            error("桌面端暂不支持解码 .${ext} 格式（可先转为 PNG / WebP / JPG）")
+        }
         val ori = readExifOrientation(blobFile)
         val img = if (ori != 1) applyExifOrientation(raw, ori) else raw
         val w = img.width
@@ -338,9 +340,9 @@ fun rememberThumbBitmap(file: File?): ImageBitmap? {
     return bmp
 }
 
-/** 异步加载原图（支持 GIF 自动循环播放帧） */
+/** 异步加载原图（支持 GIF 自动循环播放帧，可通过 autoPlay 控制静帧/播放） */
 @Composable
-fun rememberFullBitmap(file: File?): ImageBitmap? {
+fun rememberFullBitmap(file: File?, autoPlay: Boolean = true): ImageBitmap? {
     var media by remember(file?.absolutePath, file?.lastModified()) { mutableStateOf<LoadedMedia?>(null) }
     var frameIdx by remember(file?.absolutePath) { mutableIntStateOf(0) }
 
@@ -350,19 +352,21 @@ fun rememberFullBitmap(file: File?): ImageBitmap? {
     }
 
     val anim = media as? LoadedMedia.Animated
-    LaunchedEffect(anim) {
-        if (anim != null && anim.frames.size > 1) {
+    LaunchedEffect(anim, autoPlay) {
+        if (autoPlay && anim != null && anim.frames.size > 1) {
             while (true) {
                 val d = anim.delaysMs.getOrElse(frameIdx % anim.delaysMs.size) { 80 }
                 delay(d.toLong())
                 frameIdx = (frameIdx + 1) % anim.frames.size
             }
+        } else {
+            frameIdx = 0
         }
     }
 
     return when (val m = media) {
         is LoadedMedia.Static -> m.bitmap
-        is LoadedMedia.Animated -> m.frames.getOrNull(frameIdx % m.frames.size)
+        is LoadedMedia.Animated -> m.frames.getOrNull((if (autoPlay) frameIdx else 0) % m.frames.size)
         null -> null
     }
 }

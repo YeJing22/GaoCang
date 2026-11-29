@@ -3,6 +3,7 @@ package com.yejing.artvault.browse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -34,22 +38,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yejing.artvault.Art
+import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Library
 import com.yejing.artvault.Muted
+import com.yejing.artvault.OnMid
 import com.yejing.artvault.Outline
+import com.yejing.artvault.OutlineSoft
 import com.yejing.artvault.Paper
 import com.yejing.artvault.Space
 import com.yejing.artvault.T
+import com.yejing.artvault.VisionColor
 import com.yejing.artvault.Warn
 import com.yejing.artvault.Accent
+import com.yejing.artvault.AccentC
 import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
@@ -77,14 +88,24 @@ fun SearchScreen(
     history: List<String> = emptyList(),
     onSubmitQuery: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
+    selectedColorId: String? = null,
+    onSelectColor: (String?) -> Unit = {},
+    colorIndexing: Boolean = false,
+    ocrIndexedCount: Int = 0,
+    tagIndexedCount: Int = 0,
+    onOpenVisionIndex: () -> Unit = {},
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
+    val activeSwatch = remember(selectedColorId) { VisionColor.swatchById(selectedColorId) }
+    val hasCondition = query.isNotBlank() || activeSwatch != null
 
     // 进来就聚焦：键盘弹起 + 光标闪烁。这一下决定了它「像不像搜索」。
     LaunchedEffect(Unit) {
-        focus.requestFocus()
-        keyboard?.show()
+        if (selectedColorId == null) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Ink).imePadding()) {
@@ -107,7 +128,7 @@ fun SearchScreen(
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text("搜索 标题 / 画师 / 角色 / 标签（空格分隔多词）", style = T.bodySm, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("搜 标题 / 画师 / 角色 / 图上文字 / 画面内容", style = T.bodySm, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = query,
@@ -158,22 +179,90 @@ fun SearchScreen(
             )
         }
 
+        // ── 色卡找图条 ──
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("色卡", style = T.micro, color = Muted)
+            VisionColor.PRESET_SWATCHES.forEach { sw ->
+                val selected = sw.id == selectedColorId
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) AccentC else CardBg)
+                        .border(
+                            if (selected) 1.2.dp else 0.8.dp,
+                            if (selected) Accent else OutlineSoft,
+                            RoundedCornerShape(50),
+                        )
+                        .clickable {
+                            keyboard?.hide()
+                            onSelectColor(if (selected) null else sw.id)
+                        }
+                        .padding(start = 5.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(Color(sw.rgb))
+                            .border(0.6.dp, Outline, CircleShape),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        sw.label,
+                        style = T.micro,
+                        color = if (selected) Accent else OnMid,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 when {
-                    query.isBlank() -> "输入关键词开始搜索"
+                    colorIndexing -> "正在建立色卡索引…"
+                    !hasCondition -> "输入关键词或点选色卡开始搜索"
                     results.isEmpty() -> "没有匹配的稿件"
+                    activeSwatch != null -> "按「${activeSwatch.label}」色卡匹配 ${results.size} 件"
                     else -> "${results.size} 件符合条件"
                 },
                 style = T.micro,
-                color = if (query.isNotBlank() && results.isEmpty()) Warn else Muted,
+                color = if (hasCondition && results.isEmpty() && !colorIndexing) Warn else Muted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                when {
+                    ocrIndexedCount > 0 && tagIndexedCount > 0 ->
+                        "视觉索引（字$ocrIndexedCount·标$tagIndexedCount）›"
+                    ocrIndexedCount > 0 -> "视觉索引（字$ocrIndexedCount）›"
+                    tagIndexedCount > 0 -> "视觉索引（标$tagIndexedCount）›"
+                    else -> "视觉索引 ›"
+                },
+                style = T.micro,
+                color = Accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(CHigh)
+                    .clickable {
+                        keyboard?.hide()
+                        onOpenVisionIndex()
+                    }
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
             )
         }
 
-        if (query.isBlank() && history.isNotEmpty()) {
+        if (!hasCondition && history.isNotEmpty()) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -212,9 +301,16 @@ fun SearchScreen(
 
         if (results.isEmpty()) {
             EmptyState(
-                title = if (query.isBlank()) "搜点什么" else "没找到",
-                sub = if (query.isBlank()) "标题、画师、角色、标签、平台、备注都能搜，空格分隔多词交叉命中"
-                else "换个词试试，或者去筛选里放宽条件",
+                title = when {
+                    colorIndexing -> "正在提取色卡…"
+                    !hasCondition -> "搜点什么"
+                    else -> "没找到"
+                },
+                sub = when {
+                    colorIndexing -> "首次使用色卡找图会自动为缩略图建立本地颜色索引，只需几秒"
+                    !hasCondition -> "支持标题、画师、角色、标签与图上文字（OCR），也可点上方色卡按颜色找图"
+                    else -> "换个词或色卡试试，或者去筛选里放宽条件"
+                },
                 action = null,
                 onAction = {},
             )

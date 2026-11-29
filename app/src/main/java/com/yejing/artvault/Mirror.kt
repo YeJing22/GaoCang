@@ -26,16 +26,16 @@ object Mirror {
     private const val MANIFEST = "meta/mirror.json"
 
     /**
-     * 文件名里可以带哪些字段。顺序固定（日期在前），用户的开关只决定「要不要」，
-     * 不决定「排在哪」——否则不同人的文件名排序习惯会把整个相册搞乱。
+     * 文件名里可以带哪些字段，用户可同时勾选开关与调整先后顺序。
      */
     enum class NameField(val label: String, val sample: String) {
         DATE("日期", "2026-11-15"),
-        ROLE("角色", "忍"),
+        ROLE("角色", "角色A"),
         TITLE("标题", "半身"),
         VERSION("版本", "透明底"),
     }
 
+    val DEFAULT_FIELDS: List<NameField> = NameField.values().toList()
     val ALL_FIELDS: Set<NameField> = NameField.values().toSet()
 
     /**
@@ -54,10 +54,10 @@ object Mirror {
     fun generatedDirs(root: File): List<File> =
         listOf(File(root, "blobs"), File(root, "thumbs"))
 
-    fun fieldsOf(keys: Set<String>): Set<NameField> =
+    fun fieldsOf(keys: Collection<String>): List<NameField> =
         keys.mapNotNull { k -> runCatching { NameField.valueOf(k) }.getOrNull() }
-            .toSet()
-            .ifEmpty { ALL_FIELDS }
+            .distinct()
+            .ifEmpty { DEFAULT_FIELDS }
 
     /**
      * 一条导出计划 = 一个**版本**。
@@ -108,12 +108,13 @@ object Mirror {
         arts: List<Art>,
         tax: Taxonomy,
         folders: FolderBook,
-        fields: Set<NameField> = ALL_FIELDS,
+        fields: List<NameField> = DEFAULT_FIELDS,
         /** 全库稿件（用于解析制品原稿的角色名；单件导出时 arts 只有一条） */
         allArts: List<Art> = arts,
     ): List<Item> {
         val used = HashSet<String>()
         val byId = allArts.associateBy { it.id }
+        val nonPetRoleNames = tax.roles.filter { !it.pet }.associate { it.id to it.name }
         return arts.flatMap { art ->
             // 导出目录用**归档分类**（非稿件则按其二级分类：制品 / 捏人 / 表格 / 自定义），
             // 与世界观解耦。未分归档时按 kind 兜底。
@@ -122,22 +123,29 @@ object Mirror {
                     ArtKind.NonArt -> "非稿件"
                     ArtKind.Artwork -> "未分类"
                 }
-            val roles = art.roleIds.mapNotNull { tax.roleName(it) }.joinToString("+")
+            // 附属角色不计入导出文件名中的角色名
+            val roles = art.roleIds.mapNotNull { nonPetRoleNames[it] }.joinToString("+")
             // 多版本时**强制**带上版本名：否则同槽几个文件只能靠 (2)(3) 区分，
             // 就等于把「在相册里对比不同版本」这件事毁了。
-            val use = if (art.versions.size > 1) fields + NameField.VERSION else fields
+            val use = if (art.versions.size > 1 && NameField.VERSION !in fields) {
+                fields + NameField.VERSION
+            } else {
+                fields
+            }
 
             art.versions.mapIndexedNotNull { vi, v ->
                 val blobFile = lib.blob(v)
                 val src = blobFile ?: lib.thumb(v)
                 if (!src.isFile) return@mapIndexedNotNull null
 
-                val parts = buildList {
-                    // 文件名只要日期：带时分秒既长又难看，时间进的是文件 mtime
-                    if (NameField.DATE in use) add(Dates.datePart(art.receivedAt))
-                    if (NameField.ROLE in use) add(roles.ifBlank { "未归属" })
-                    if (NameField.TITLE in use) add(art.title.ifBlank { "未命名" })
-                    if (NameField.VERSION in use) add(v.label.ifBlank { "版本${vi + 1}" })
+                val parts = use.map { field ->
+                    when (field) {
+                        // 文件名只要日期：带时分秒既长又难看，时间进的是文件 mtime
+                        NameField.DATE -> Dates.datePart(art.receivedAt)
+                        NameField.ROLE -> roles.ifBlank { "未归属" }
+                        NameField.TITLE -> art.title.ifBlank { "未命名" }
+                        NameField.VERSION -> v.label.ifBlank { "版本${vi + 1}" }
+                    }
                 }.map { sanitize(it) }.filter { it.isNotBlank() }
 
                 val base = (if (parts.isEmpty()) "未命名" else parts.joinToString("_")).take(110)
@@ -167,7 +175,7 @@ object Mirror {
         arts: List<Art>,
         tax: Taxonomy,
         folders: FolderBook,
-        fields: Set<NameField> = ALL_FIELDS,
+        fields: List<NameField> = DEFAULT_FIELDS,
         /** 全量同步默认不导非稿件；取消勾选时绝不删已导出文件，也不抹掉 manifest 记录 */
         includeNonArt: Boolean = false,
         /** 进度回调（IO 线程）：2230 个版本要复制几分钟，没有进度用户会以为卡死 */
@@ -330,7 +338,7 @@ object Mirror {
         arts: List<Art>,
         tax: Taxonomy,
         folders: FolderBook,
-        fields: Set<NameField> = ALL_FIELDS,
+        fields: List<NameField> = DEFAULT_FIELDS,
         /** 非空 = 只导这一个版本（ver.id），null = 整个槽 */
         verId: String? = null,
         /** 全库稿件（用于解析制品原稿的角色名） */
@@ -391,7 +399,7 @@ object Mirror {
         arts: List<Art>,
         tax: Taxonomy,
         folders: FolderBook,
-        fields: Set<NameField> = ALL_FIELDS,
+        fields: List<NameField> = DEFAULT_FIELDS,
         shouldStop: () -> Boolean = { false },
     ): VerifyReport = withContext(Dispatchers.IO) {
         // 只校验普通稿 + mirror.json 里确实有记录的制品/制图，不把"按策略未导出"的制品报成缺失
