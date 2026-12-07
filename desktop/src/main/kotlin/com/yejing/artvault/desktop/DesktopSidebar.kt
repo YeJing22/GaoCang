@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -40,11 +43,14 @@ import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Dialog
 import com.yejing.artvault.Filter
 import com.yejing.artvault.KindFilter
@@ -78,6 +84,7 @@ fun DesktopSidebar(
     val totalCount = remember(state.arts) { state.arts.count { it.counted } }
     val cleanCount = remember(state.arts) { state.arts.gapCount() }
     val starCount = remember(state.arts) { state.arts.count { it.starred } }
+    val presetList = remember(state.filterPresets, state.dataRevision) { state.filterPresets.all }
 
     val folderCounts = remember(state.arts) {
         val map = HashMap<String, Int>()
@@ -125,39 +132,120 @@ fun DesktopSidebar(
     }
 
     var prompt by remember { mutableStateOf<SidebarPrompt?>(null) }
+    var showToolbox by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    // ── 64dp 折叠图标轨模式 ──
+    if (state.sidebarCollapsed) {
+        Column(
+            modifier = modifier
+                .fillMaxHeight()
+                .glassSurface(level = 1, shape = RoundedCornerShape(20.dp), elevation = 10.dp)
+                .padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // 展开侧边栏按钮与展开态顶部收起按钮保持同一 Y 轴位置
+            DIconButton(
+                icon = DI.SidebarCollapse,
+                bg = AccentC,
+                tint = Accent,
+                size = 34.dp,
+                iconSize = 15.dp,
+                onClick = { state.toggleSidebarCollapsed() },
+            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Accent)
+                    .clickable { state.toggleSidebarCollapsed() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("稿", color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            DIconButton(
+                icon = DI.Command,
+                bg = CHigh,
+                size = 36.dp,
+                iconSize = 16.dp,
+                tint = OnMid,
+                onClick = { state.showCommandPalette = true },
+            )
+            Box(Modifier.width(28.dp).height(1.dp).background(GlassLine))
+
+            listOf(DesktopNav.Gallery, DesktopNav.ToClean, DesktopNav.Starred, DesktopNav.OrderMatcher).forEach { navItem ->
+                val sel = state.nav == navItem
+                DIconButton(
+                    icon = navItem.icon,
+                    bg = if (sel) AccentC else Color.Transparent,
+                    tint = if (sel) Accent else OnMid,
+                    size = 38.dp,
+                    iconSize = 17.dp,
+                    filled = sel,
+                    onClick = { state.nav = navItem },
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.width(28.dp).height(1.dp).background(GlassLine))
+
+            DIconButton(
+                icon = DI.Toolbox,
+                bg = if (showToolbox) AccentC else Color.Transparent,
+                tint = if (showToolbox) Accent else OnMid,
+                size = 38.dp,
+                iconSize = 17.dp,
+                onClick = { showToolbox = !showToolbox; showSettings = false },
+            )
+            DIconButton(
+                icon = DI.Settings,
+                bg = if (showSettings) AccentC else Color.Transparent,
+                tint = if (showSettings) Accent else OnMid,
+                size = 38.dp,
+                iconSize = 17.dp,
+                onClick = { showSettings = !showSettings; showToolbox = false },
+            )
+        }
+        if (showToolbox) {
+            SidebarToolboxDialog(state) { showToolbox = false }
+        }
+        if (showSettings) {
+            SidebarSettingsDialog(state) { showSettings = false }
+        }
+        return
+    }
 
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .background(CardBg)
+            .glassSurface(level = 1, shape = RoundedCornerShape(20.dp), elevation = 10.dp)
             .padding(horizontal = 10.dp, vertical = 12.dp),
     ) {
-        // ── 顶部：库切换器 + Ctrl+K 快速跳转按钮 ──
+        // ── 顶部：液态玻璃库切换卡 + ⌘K + 折叠图标轨按钮 ──
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             var vaultMenu by remember { mutableStateOf(false) }
             Box(Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(CHigh)
-                        .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                        .glassSurface(level = 2, shape = RoundedCornerShape(12.dp), elevation = 4.dp)
                         .clickable { vaultMenu = true }
                         .padding(horizontal = 9.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Accent),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("稿", color = OnAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("稿", color = OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
@@ -170,9 +258,9 @@ fun DesktopSidebar(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = state.root?.absolutePath.orEmpty(),
-                            color = Muted,
-                            fontSize = 9.5.sp,
+                            text = "$totalCount 件 · ${state.syncNotice ?: "已同步"}",
+                            color = if (state.syncNotice != null) Mint else Muted,
+                            fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -224,21 +312,31 @@ fun DesktopSidebar(
             DIconButton(
                 icon = DI.Command,
                 bg = CHigh,
-                size = 34.dp,
-                iconSize = 15.dp,
+                size = 32.dp,
+                iconSize = 14.5.dp,
                 tint = OnMid,
                 onClick = { state.showCommandPalette = true },
+            )
+            DIconButton(
+                icon = DI.SidebarCollapse,
+                size = 28.dp,
+                iconSize = 14.dp,
+                tint = Muted,
+                onClick = { state.toggleSidebarCollapsed() },
             )
         }
 
         Spacer(Modifier.height(10.dp))
 
         // ── Eagle / Allusion 风格可折叠资源树 ──
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        val sidebarListState = rememberLazyListState()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = sidebarListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
             // 1. 顶层快捷视图
             item(key = "nav_gallery") {
                 val isUnfilteredAll = state.nav == DesktopNav.Gallery &&
@@ -271,6 +369,103 @@ fun DesktopSidebar(
                     state.nav = DesktopNav.Starred
                 }
             }
+            item(key = "nav_order_matcher") {
+                val unpricedCount = remember(state.arts) { state.arts.count { it.counted && it.priceTotal == null } }
+                NavRow(
+                    DesktopNav.OrderMatcher,
+                    state.nav == DesktopNav.OrderMatcher,
+                    badge = if (unpricedCount > 0) "待记$unpricedCount" else null,
+                    badgeColor = Accent,
+                ) {
+                    state.nav = DesktopNav.OrderMatcher
+                }
+            }
+
+            // 1.5 随库同步的筛选预设
+            item(key = "hdr_presets") {
+                val collapsed = "sec:presets" in state.collapsedSidebarKeys
+                TreeSectionHeader(
+                    title = "筛选预设",
+                    collapsed = collapsed,
+                    onToggle = { state.toggleSidebarSection("sec:presets") },
+                    onAdd = {
+                        if (state.filter.isEmpty) {
+                            state.showToast("请先设置筛选条件再保存预设")
+                        } else {
+                            val suggested = com.yejing.artvault.FilterPresets.autoName(
+                                state.filter, state.tax, state.tags, state.folders,
+                            )
+                            prompt = SidebarPrompt.TextInput("保存当前筛选为预设", "输入预设名称", suggested) { name ->
+                                state.saveFilterPreset(name, state.filter)
+                            }
+                        }
+                    },
+                )
+            }
+            if ("sec:presets" !in state.collapsedSidebarKeys) {
+                if (presetList.isEmpty()) {
+                    item(key = "presets_empty") {
+                        Text(
+                            "暂无预设，可在筛选栏保存",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 18.dp, top = 2.dp, bottom = 4.dp),
+                        )
+                    }
+                } else {
+                    items(presetList, key = { "preset_${it.name}" }) { preset ->
+                        var menu by remember { mutableStateOf(false) }
+                        val ruleCnt = preset.filter.activeRuleGroups.sumOf { it.rules.size }
+                        Box {
+                            TreeLeafRow(
+                                label = preset.name,
+                                count = ruleCnt,
+                                selected = false,
+                                indent = 8.dp,
+                                state = state,
+                                leading = { DIcon(DI.Filter, if (ruleCnt > 0) Accent else Muted, size = 13.dp) },
+                                onClick = { _, _ -> state.applyFilterPreset(preset) },
+                                onRightClick = { menu = true },
+                                onMiddleClick = { state.applyFilterPreset(preset, openInNewTab = true) },
+                            )
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(CardBg)) {
+                                DropdownMenuItem(
+                                    text = { Text("在新标签页打开", color = Accent, fontSize = 12.sp) },
+                                    onClick = {
+                                        menu = false
+                                        state.applyFilterPreset(preset, openInNewTab = true)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("重命名预设…", color = Paper, fontSize = 12.sp) },
+                                    onClick = {
+                                        menu = false
+                                        prompt = SidebarPrompt.TextInput("重命名筛选预设", "新名称", preset.name) { next ->
+                                            state.renameFilterPreset(preset.name, next)
+                                        }
+                                    },
+                                )
+                                if (!state.filter.isEmpty) {
+                                    DropdownMenuItem(
+                                        text = { Text("用当前筛选覆盖更新", color = Accent, fontSize = 12.sp) },
+                                        onClick = {
+                                            menu = false
+                                            state.saveFilterPreset(preset.name, state.filter)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("删除预设", color = Warn, fontSize = 12.sp) },
+                                    onClick = {
+                                        menu = false
+                                        state.deleteFilterPreset(preset.name)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // 2. 归档文件夹树
             item(key = "hdr_folders") {
@@ -299,6 +494,8 @@ fun DesktopSidebar(
                             selected = selected,
                             excluded = excluded,
                             indent = 8.dp,
+                            dropTarget = SidebarDropTarget.ArchiveFolder(fld.id, fld.name),
+                            state = state,
                             leading = { DIcon(DI.Folder, if (selected) Accent else Muted, size = 13.5.dp) },
                             onClick = { _, alt ->
                                 state.focusGalleryWithFilter { cur ->
@@ -315,8 +512,22 @@ fun DesktopSidebar(
                                 }
                             },
                             onRightClick = { menu = true },
+                            onMiddleClick = {
+                                state.focusGalleryWithFilter(openInNewTab = true) {
+                                    Filter(folderId = fld.id, kind = KindFilter.Artwork, sort = it.sort)
+                                }
+                            },
                         )
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(CardBg)) {
+                            DropdownMenuItem(
+                                text = { Text("在新标签页打开", color = Accent, fontSize = 12.sp) },
+                                onClick = {
+                                    menu = false
+                                    state.focusGalleryWithFilter(openInNewTab = true) {
+                                        Filter(folderId = fld.id, kind = KindFilter.Artwork, sort = it.sort)
+                                    }
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("重命名归档…", color = Paper, fontSize = 12.sp) },
                                 onClick = {
@@ -368,6 +579,8 @@ fun DesktopSidebar(
                         excluded = excluded,
                         indent = 8.dp,
                         mutedLabel = true,
+                        dropTarget = SidebarDropTarget.ArchiveFolder(null, "未分类"),
+                        state = state,
                         leading = { DIcon(DI.Folder, Muted, size = 13.5.dp) },
                         onClick = { _, alt ->
                             state.focusGalleryWithFilter { cur ->
@@ -423,6 +636,8 @@ fun DesktopSidebar(
                                 count = folderCounts.first[fld.id] ?: 0,
                                 selected = selected,
                                 indent = 18.dp,
+                                dropTarget = SidebarDropTarget.NonArtFolder(fld.id, fld.name),
+                                state = state,
                                 onClick = { _, _ ->
                                     state.focusGalleryWithFilter { cur ->
                                         if (cur.folderId == fld.id && cur.kind == KindFilter.NonArt) {
@@ -481,15 +696,30 @@ fun DesktopSidebar(
                     val roles = state.tax.rolesOf(w.id)
                     item(key = "world_${w.id}") {
                         val selected = state.nav.isGridWorkspace && state.filter.worldId == w.id && state.filter.roleIds.isEmpty()
+                        val wDrop = remember(w.id, w.name) { SidebarDropTarget.World(w.id, w.name) }
+                        val dropHovered = state.hoveredDropTarget == wDrop
                         var menu by remember { mutableStateOf(false) }
+                        DisposableEffect(wDrop) {
+                            onDispose { state.sidebarDropBounds.remove(wDrop) }
+                        }
                         Box {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        state.sidebarDropBounds[wDrop] = Rect(coords.positionInWindow(), coords.size.toSize())
+                                    }
                                     .clip(RoundedCornerShape(7.dp))
-                                    .background(if (selected) AccentC else Color.Transparent)
+                                    .background(if (dropHovered) AccentC2 else if (selected) AccentC else Color.Transparent)
+                                    .then(if (dropHovered) Modifier.border(1.5.dp, Accent, RoundedCornerShape(7.dp)) else Modifier)
                                     .onPointerEvent(PointerEventType.Press) { ev ->
-                                        if (ev.button == PointerButton.Secondary) menu = true
+                                        when (ev.button) {
+                                            PointerButton.Secondary -> menu = true
+                                            PointerButton.Tertiary -> state.focusGalleryWithFilter(openInNewTab = true) {
+                                                Filter(worldId = w.id, sort = it.sort)
+                                            }
+                                            else -> Unit
+                                        }
                                     }
                                     .clickable {
                                         state.focusGalleryWithFilter { cur ->
@@ -678,6 +908,13 @@ fun DesktopSidebar(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("适用角色范围…", color = Paper, fontSize = 12.sp) },
+                                        onClick = {
+                                            menu = false
+                                            state.scopingTagGroupId = grpEntity.id
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("在标签页管理成员…", color = Accent, fontSize = 12.sp) },
                                         onClick = {
                                             menu = false
@@ -688,7 +925,14 @@ fun DesktopSidebar(
                                         text = { Text("删除分组（不删标签）", color = Warn, fontSize = 12.sp) },
                                         onClick = {
                                             menu = false
-                                            state.runEntityAction("删除标签分组") { state.tags.deleteGroup(grpEntity.id) }
+                                            state.requestConfirm(
+                                                title = "删除标签分组「${grpEntity.name}」",
+                                                message = "将解散该分组，组内标签会保留并移至「未分组」，不会删除任何标签或稿件引用。可按 Ctrl+Z 撤销。",
+                                                confirmLabel = "确认删除",
+                                                danger = true,
+                                            ) {
+                                                state.runEntityAction("删除标签分组") { state.tags.deleteGroup(grpEntity.id) }
+                                            }
                                         },
                                     )
                                 }
@@ -707,6 +951,8 @@ fun DesktopSidebar(
                                     selected = selected,
                                     excluded = excluded,
                                     indent = 18.dp,
+                                    dropTarget = SidebarDropTarget.TagNode(t.name),
+                                    state = state,
                                     onClick = { ctrl, alt ->
                                         state.focusGalleryWithFilter { cur ->
                                             when {
@@ -726,8 +972,22 @@ fun DesktopSidebar(
                                         }
                                     },
                                     onRightClick = { menu = true },
+                                    onMiddleClick = {
+                                        state.focusGalleryWithFilter(openInNewTab = true) {
+                                            Filter(tags = setOf(t.name), sort = it.sort)
+                                        }
+                                    },
                                 )
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(CardBg)) {
+                                    DropdownMenuItem(
+                                        text = { Text("在新标签页打开", color = Accent, fontSize = 12.sp) },
+                                        onClick = {
+                                            menu = false
+                                            state.focusGalleryWithFilter(openInNewTab = true) {
+                                                Filter(tags = setOf(t.name), sort = it.sort)
+                                            }
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("重命名标签…", color = Paper, fontSize = 12.sp) },
                                         onClick = {
@@ -769,123 +1029,210 @@ fun DesktopSidebar(
                 }
             }
 
-            // 5. 工作台与维护工具
-            item(key = "hdr_tools") {
-                val collapsed = "sec:tools" in state.collapsedSidebarKeys
-                TreeSectionHeader(
-                    title = "名录、统计与维护",
-                    collapsed = collapsed,
-                    onToggle = { state.toggleSidebarSection("sec:tools") },
-                )
             }
-            if ("sec:tools" !in state.collapsedSidebarKeys) {
-                item(key = "nav_artists") {
-                    NavRow(DesktopNav.Artists, state.nav == DesktopNav.Artists, badge = state.artists.all.size.toString()) {
-                        state.nav = DesktopNav.Artists
-                    }
-                }
-                item(key = "nav_graph") {
-                    NavRow(DesktopNav.RoleGraph, state.nav == DesktopNav.RoleGraph) {
-                        state.nav = DesktopNav.RoleGraph
-                    }
-                }
-                item(key = "nav_stats") {
-                    NavRow(DesktopNav.Stats, state.nav == DesktopNav.Stats) {
-                        state.nav = DesktopNav.Stats
-                    }
-                }
-                item(key = "nav_similar") {
-                    NavRow(DesktopNav.Similar, state.nav == DesktopNav.Similar) {
-                        state.nav = DesktopNav.Similar
-                    }
-                }
-                item(key = "nav_doctor") {
-                    NavRow(DesktopNav.Doctor, state.nav == DesktopNav.Doctor) {
-                        state.nav = DesktopNav.Doctor
-                    }
-                }
-                item(key = "nav_trash") {
-                    NavRow(
-                        DesktopNav.Trash,
-                        state.nav == DesktopNav.Trash,
-                        badge = if (state.trashCount > 0) state.trashCount.toString() else null,
-                        badgeColor = Warn,
-                    ) {
-                        state.nav = DesktopNav.Trash
-                    }
-                }
-                item(key = "nav_history") {
-                    NavRow(DesktopNav.History, state.nav == DesktopNav.History) {
-                        state.nav = DesktopNav.History
-                    }
-                }
-            }
+            DVerticalScrollbar(
+                state = sidebarListState,
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+            )
         }
 
         Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(OutlineSoft))
-        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(GlassLine))
+        Spacer(Modifier.height(6.dp))
 
-        // ── 底部：同步状态 + GIF 开关 + 4 套主题快切 ──
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(Mint))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = state.syncNotice ?: "同步监听中",
-                color = if (state.syncNotice != null) Mint else Muted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (state.autoPlayGif) "GIF动" else "GIF静",
-                color = if (state.autoPlayGif) Accent else Muted,
-                fontSize = 10.5.sp,
+        // ── 底部固定区：工具箱弹层 + 设置弹层（收纳全部低频工具与开关） ──
+        if (showToolbox) {
+            Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(CHigh)
-                    .clickable { state.toggleAutoPlayGif() }
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            DIconButton(
-                icon = DI.Refresh,
-                size = 24.dp,
-                iconSize = 13.dp,
-                onClick = { state.refreshExternalSync() },
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(DesktopThemeState.preset.label, color = Muted, fontSize = 10.5.sp, modifier = Modifier.weight(1f), maxLines = 1)
-            DesktopThemePreset.entries.forEach { preset ->
-                val active = DesktopThemeState.preset == preset
-                Box(
-                    modifier = Modifier
-                        .size(19.dp)
-                        .clip(CircleShape)
-                        .background(preset.palette.ink)
-                        .border(
-                            width = if (active) 2.dp else 1.dp,
-                            color = if (active) preset.palette.accent else Outline,
-                            shape = CircleShape,
-                        )
-                        .clickable { state.selectTheme(preset) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(Modifier.size(7.5.dp).clip(CircleShape).background(preset.palette.accent))
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .glassSurface(level = 2, shape = RoundedCornerShape(14.dp), elevation = 12.dp)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val tools = listOf(
+                    Triple(DesktopNav.Artists, "画师名录", "${state.artists.all.size}"),
+                    Triple(DesktopNav.RoleGraph, "关系图谱", null),
+                    Triple(DesktopNav.Stats, "账本统计", null),
+                    Triple(DesktopNav.Similar, "相似查重", null),
+                    Triple(DesktopNav.Doctor, "一致性体检", null),
+                    Triple(DesktopNav.Trash, "回收站", if (state.trashCount > 0) "${state.trashCount}" else null),
+                    Triple(DesktopNav.History, "操作历史", null),
+                )
+                tools.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        pair.forEach { (navItem, label, badge) ->
+                            val sel = state.nav == navItem
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) AccentC else Color.Transparent)
+                                    .clickable {
+                                        state.nav = navItem
+                                        showToolbox = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                DIcon(navItem.icon, if (sel) Accent else OnMid, size = 14.dp, filled = sel)
+                                Text(label, color = if (sel) Accent else Paper, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (!badge.isNullOrBlank()) {
+                                    Text(badge, color = if (navItem == DesktopNav.Trash) Warn else Muted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
+        }
+
+        if (showSettings) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .glassSurface(level = 2, shape = RoundedCornerShape(14.dp), elevation = 12.dp)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassSegmented(
+                    labels = listOf("日间玻璃", "夜间玻璃"),
+                    selectedIndex = if (state.isDarkTheme) 1 else 0,
+                    onSelect = { state.updateDarkTheme(it == 1) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("强调色", color = Muted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        DesktopAccent.entries.forEach { acc ->
+                            val active = state.accentChoice == acc
+                            val swatch = if (state.isDarkTheme) acc.dark else acc.light
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(if (active) 2.dp else 0.dp, if (active) Paper else Color.Transparent, CircleShape)
+                                    .clickable { state.selectAccent(acc) },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("界面缩放", color = Muted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(1.0f to "100%", 1.15f to "115%", 1.3f to "130%", 1.45f to "145%").forEach { (sc, lbl) ->
+                            val on = kotlin.math.abs(state.uiScale - sc) < 0.03f
+                            Text(
+                                lbl,
+                                color = if (on) Accent else OnMid,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (on) AccentC else CHigh)
+                                    .clickable { state.updateUiScale(sc) }
+                                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { state.toggleHidePrices() }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("隐藏全部金额 (¥****)", color = Paper, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    Text(if (state.hidePrices) "已开启" else "关闭", color = if (state.hidePrices) Amber else Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { state.updateAutoFoldRoleTagGroups(!state.autoFoldRoleTagGroups) }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("选标自动折叠非当前角色分组", color = Paper, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        if (state.autoFoldRoleTagGroups) "开启" else "关闭",
+                        color = if (state.autoFoldRoleTagGroups) Accent else Muted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { state.toggleAutoPlayGif() }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("自动播放 GIF 动图", color = Paper, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    Text(if (state.autoPlayGif) "开启" else "静态", color = if (state.autoPlayGif) Accent else Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Mint))
+                    Spacer(Modifier.width(6.dp))
+                    Text(state.syncNotice ?: "Syncthing 监听中", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    DIconButton(DI.Refresh, size = 24.dp, iconSize = 13.dp, onClick = { state.refreshExternalSync() })
+                }
+            }
+        }
+
+        val inToolPage = state.nav in setOf(
+            DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
+            DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Trash, DesktopNav.History,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (showToolbox || inToolPage) AccentC else Color.Transparent)
+                .clickable { showToolbox = !showToolbox; showSettings = false }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DIcon(DI.Toolbox, if (showToolbox || inToolPage) Accent else OnMid, size = 15.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("工具箱", color = if (showToolbox || inToolPage) Accent else Paper, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(if (showToolbox) "▾" else "▴", color = Muted, fontSize = 11.sp)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (showSettings) AccentC else Color.Transparent)
+                .clickable { showSettings = !showSettings; showToolbox = false }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DIcon(DI.Settings, if (showSettings) Accent else OnMid, size = 15.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("设置", color = if (showSettings) Accent else Paper, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(
+                if (state.hidePrices) "隐私已开" else "${if (state.isDarkTheme) "夜间" else "日间"} · ${state.accentChoice.label.take(2)}",
+                color = if (state.hidePrices) Amber else Muted,
+                fontSize = 10.5.sp,
+            )
         }
     }
 
@@ -897,9 +1244,7 @@ fun DesktopSidebar(
                 Column(
                     modifier = Modifier
                         .width(360.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                        .glassModalSurface(shape = RoundedCornerShape(16.dp))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -930,9 +1275,7 @@ fun DesktopSidebar(
                 Column(
                     modifier = Modifier
                         .width(360.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                        .glassModalSurface(shape = RoundedCornerShape(16.dp))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -957,9 +1300,7 @@ fun DesktopSidebar(
                 Column(
                     modifier = Modifier
                         .width(360.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                        .glassModalSurface(shape = RoundedCornerShape(16.dp))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -988,9 +1329,7 @@ fun DesktopSidebar(
                 Column(
                     modifier = Modifier
                         .width(380.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                        .glassModalSurface(shape = RoundedCornerShape(16.dp))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1045,6 +1384,8 @@ private fun SidebarRoleRow(
             selected = selected,
             excluded = excluded,
             indent = 18.dp,
+            dropTarget = SidebarDropTarget.RoleNode(role.id, role.name),
+            state = state,
             leading = {
                 Box(
                     modifier = Modifier
@@ -1209,16 +1550,27 @@ private fun TreeLeafRow(
     excluded: Boolean = false,
     indent: Dp = 8.dp,
     mutedLabel: Boolean = false,
+    dropTarget: SidebarDropTarget? = null,
+    state: DesktopVaultState? = null,
     leading: (@Composable () -> Unit)? = null,
     onClick: (ctrl: Boolean, alt: Boolean) -> Unit,
     onRightClick: (() -> Unit)? = null,
+    onMiddleClick: (() -> Unit)? = null,
 ) {
+    if (dropTarget != null && state != null) {
+        DisposableEffect(dropTarget) {
+            onDispose { state.sidebarDropBounds.remove(dropTarget) }
+        }
+    }
+    val dropHovered = dropTarget != null && state?.hoveredDropTarget == dropTarget
     val bg = when {
+        dropHovered -> AccentC2
         excluded -> WarnC
         selected -> AccentC
         else -> Color.Transparent
     }
     val fg = when {
+        dropHovered -> Accent
         excluded -> Warn
         selected -> Accent
         mutedLabel -> OnMid
@@ -1227,11 +1579,20 @@ private fun TreeLeafRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (dropTarget != null && state != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        state.sidebarDropBounds[dropTarget] = Rect(coords.positionInWindow(), coords.size.toSize())
+                    }
+                } else Modifier
+            )
             .clip(RoundedCornerShape(7.dp))
             .background(bg)
+            .then(if (dropHovered) Modifier.border(1.5.dp, Accent, RoundedCornerShape(7.dp)) else Modifier)
             .onPointerEvent(PointerEventType.Press) { ev ->
                 when (ev.button) {
                     PointerButton.Secondary -> onRightClick?.invoke()
+                    PointerButton.Tertiary -> onMiddleClick?.invoke()
                     PointerButton.Primary -> {
                         onClick(ev.keyboardModifiers.isCtrlPressed, ev.keyboardModifiers.isAltPressed)
                     }
@@ -1299,6 +1660,101 @@ private fun NavRow(
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Medium,
             )
+        }
+    }
+}
+
+@Composable
+private fun SidebarToolboxDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(340.dp)
+                .glassModalSurface(shape = RoundedCornerShape(18.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("工具箱", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            val tools = listOf(
+                DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
+                DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Trash, DesktopNav.History,
+            )
+            tools.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    pair.forEach { item ->
+                        val sel = state.nav == item
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) AccentC else CHigh)
+                                .clickable { state.nav = item; onDismiss() }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DIcon(item.icon, if (sel) Accent else OnMid, size = 15.dp, filled = sel)
+                            Text(item.label, color = if (sel) Accent else Paper, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarSettingsDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(320.dp)
+                .glassModalSurface(shape = RoundedCornerShape(18.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("外观与偏好设置", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            GlassSegmented(
+                labels = listOf("日间玻璃", "夜间玻璃"),
+                selectedIndex = if (state.isDarkTheme) 1 else 0,
+                onSelect = { state.updateDarkTheme(it == 1) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("强调色", color = OnMid, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DesktopAccent.entries.forEach { acc ->
+                        val active = state.accentChoice == acc
+                        val swatch = if (state.isDarkTheme) acc.dark else acc.light
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(swatch)
+                                .border(if (active) 2.dp else 0.dp, if (active) Paper else Color.Transparent, CircleShape)
+                                .clickable { state.selectAccent(acc) },
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("界面缩放", color = OnMid, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(1.0f to "100%", 1.15f to "115%", 1.3f to "130%", 1.45f to "145%").forEach { (sc, lbl) ->
+                        DChip(lbl, selected = kotlin.math.abs(state.uiScale - sc) < 0.03f) { state.updateUiScale(sc) }
+                    }
+                }
+            }
+            DChip(if (state.hidePrices) "✓ 已隐藏全部金额 (¥****)" else "隐藏全部金额 (晒库防窥)", selected = state.hidePrices, modifier = Modifier.fillMaxWidth()) {
+                state.toggleHidePrices()
+            }
+            DChip(if (state.autoPlayGif) "✓ 自动播放 GIF 动图" else "静态显示 GIF 首帧", selected = state.autoPlayGif, modifier = Modifier.fillMaxWidth()) {
+                state.toggleAutoPlayGif()
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DButton("完成", primary = true, onClick = onDismiss)
+            }
         }
     }
 }

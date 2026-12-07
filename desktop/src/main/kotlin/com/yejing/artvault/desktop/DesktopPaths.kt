@@ -54,9 +54,11 @@ object DesktopPaths {
     }
 
     fun prefsFile(): File = File(baseDir, "desktop_prefs.json")
+    fun ordersCacheFile(): File = File(baseDir, "orders_cache.json")
     fun cacheDirFor(root: File): File = File(baseDir, "cache/${vaultKey(root)}").apply { mkdirs() }
     fun journalDirFor(root: File): File = File(baseDir, "journal/${vaultKey(root)}").apply { mkdirs() }
     fun tempClipboardDir(): File = File(baseDir, "tmp_clipboard").apply { mkdirs() }
+    fun tempExportDir(): File = File(baseDir, "tmp_export").apply { mkdirs() }
 }
 
 /** 桌面端本地偏好设置（JSON 原子落盘，不污染稿仓 meta/） */
@@ -99,6 +101,50 @@ class DesktopPrefs(private val file: File = DesktopPaths.prefsFile()) {
             save()
         }
 
+    /** 液态玻璃底色模式：false=日间玻璃 / true=夜间玻璃（自动兼容旧 4 主题迁移） */
+    var isDarkTheme: Boolean
+        @Synchronized get() = if (data.has("is_dark_theme")) {
+            data.optBoolean("is_dark_theme", false)
+        } else {
+            DesktopThemePreset.fromId(themePreset).isDark
+        }
+        @Synchronized set(v) {
+            data.put("is_dark_theme", v)
+            save()
+        }
+
+    /** 强调色 id（焦糖琥珀 / 晴岚靛蓝 / 翠微薄荷 / 暮紫丁香 / 绯红玫瑰） */
+    var accentId: String
+        @Synchronized get() = data.strOrNull("accent_id") ?: DesktopThemePreset.fromId(themePreset).accent.id
+        @Synchronized set(v) {
+            data.put("accent_id", v)
+            save()
+        }
+
+    /** 左侧玻璃栏是否折叠为 64dp 图标轨 */
+    var sidebarCollapsed: Boolean
+        @Synchronized get() = data.optBoolean("sidebar_collapsed", false)
+        @Synchronized set(v) {
+            data.put("sidebar_collapsed", v)
+            save()
+        }
+
+    /** 右侧检查器上次停驻的分段页：0=信息 / 1=分类 / 2=关联 */
+    var inspectorTab: Int
+        @Synchronized get() = data.optInt("inspector_tab", 0).coerceIn(0, 2)
+        @Synchronized set(v) {
+            data.put("inspector_tab", v.coerceIn(0, 2))
+            save()
+        }
+
+    /** 桌面端应用内全局界面与字号缩放倍率（1.0f ~ 1.45f，适配高分屏护眼阅读） */
+    var uiScale: Float
+        @Synchronized get() = data.optDouble("ui_scale", 1.0).toFloat().coerceIn(0.9f, 1.5f)
+        @Synchronized set(v) {
+            data.put("ui_scale", v.coerceIn(0.9f, 1.5f).toDouble())
+            save()
+        }
+
     var gridColumns: Int
         @Synchronized get() = data.optInt("grid_columns", 5).coerceIn(2, 10)
         @Synchronized set(v) {
@@ -132,6 +178,33 @@ class DesktopPrefs(private val file: File = DesktopPaths.prefsFile()) {
         @Synchronized get() = data.optBoolean("auto_play_gif", true)
         @Synchronized set(v) {
             data.put("auto_play_gif", v)
+            save()
+        }
+
+    var hidePrices: Boolean
+        @Synchronized get() = data.optBoolean("hide_prices", false)
+        @Synchronized set(v) {
+            data.put("hide_prices", v)
+            save()
+        }
+
+    var matchedOrderIds: Set<String>
+        @Synchronized get() {
+            val arr = data.optJSONArray("matched_order_ids") ?: return emptySet()
+            return (0 until arr.length()).mapNotNullTo(LinkedHashSet()) { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
+        @Synchronized set(v) {
+            data.put("matched_order_ids", JSONArray().also { a -> v.forEach { a.put(it) } })
+            save()
+        }
+
+    var deferredOrderIds: Set<String>
+        @Synchronized get() {
+            val arr = data.optJSONArray("deferred_order_ids") ?: return emptySet()
+            return (0 until arr.length()).mapNotNullTo(LinkedHashSet()) { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
+        @Synchronized set(v) {
+            data.put("deferred_order_ids", JSONArray().also { a -> v.forEach { a.put(it) } })
             save()
         }
 
@@ -213,4 +286,95 @@ class DesktopPrefs(private val file: File = DesktopPaths.prefsFile()) {
         searchHistory = next
         return next
     }
+
+    var autoFoldRoleTagGroups: Boolean
+        @Synchronized get() = data.optBoolean("auto_fold_role_tag_groups", true)
+        @Synchronized set(v) {
+            data.put("auto_fold_role_tag_groups", v)
+            save()
+        }
+
+    var showFilmstrip: Boolean
+        @Synchronized get() = data.optBoolean("show_filmstrip", true)
+        @Synchronized set(v) {
+            data.put("show_filmstrip", v)
+            save()
+        }
+
+    var expandVersions: Boolean
+        @Synchronized get() = data.optBoolean("expand_versions", false)
+        @Synchronized set(v) {
+            data.put("expand_versions", v)
+            save()
+        }
+
+    var posterStyle: String
+        @Synchronized get() = data.strOrNull("poster_style") ?: "Editorial"
+        @Synchronized set(v) {
+            data.put("poster_style", v)
+            save()
+        }
+
+    var posterColumns: Int
+        @Synchronized get() = data.optInt("poster_columns", 2).coerceIn(2, 4)
+        @Synchronized set(v) {
+            data.put("poster_columns", v.coerceIn(2, 4))
+            save()
+        }
+
+    var posterTheme: String
+        @Synchronized get() = data.strOrNull("poster_theme") ?: "FollowApp"
+        @Synchronized set(v) {
+            data.put("poster_theme", v)
+            save()
+        }
+
+    var posterGroupByMonth: Boolean
+        @Synchronized get() = data.optBoolean("poster_group_by_month", false)
+        @Synchronized set(v) {
+            data.put("poster_group_by_month", v)
+            save()
+        }
+
+    var posterShowWatermark: Boolean
+        @Synchronized get() = data.optBoolean("poster_show_watermark", true)
+        @Synchronized set(v) {
+            data.put("poster_show_watermark", v)
+            save()
+        }
+
+    var posterShowAvatars: Boolean
+        @Synchronized get() = data.optBoolean("poster_show_avatars", true)
+        @Synchronized set(v) {
+            data.put("poster_show_avatars", v)
+            save()
+        }
+
+    var posterShowRoleNames: Boolean
+        @Synchronized get() = data.optBoolean("poster_show_role_names", false)
+        @Synchronized set(v) {
+            data.put("poster_show_role_names", v)
+            save()
+        }
+
+    var posterIncludePets: Boolean
+        @Synchronized get() = data.optBoolean("poster_include_pets", false)
+        @Synchronized set(v) {
+            data.put("poster_include_pets", v)
+            save()
+        }
+
+    var posterSwapDualRoles: Boolean
+        @Synchronized get() = data.optBoolean("poster_swap_dual_roles", false)
+        @Synchronized set(v) {
+            data.put("poster_swap_dual_roles", v)
+            save()
+        }
+
+    var posterExportWidth: Int
+        @Synchronized get() = if (data.optInt("poster_export_width", 1080) >= 2000) 2160 else 1080
+        @Synchronized set(v) {
+            data.put("poster_export_width", if (v >= 2000) 2160 else 1080)
+            save()
+        }
 }

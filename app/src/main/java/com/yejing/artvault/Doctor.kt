@@ -2,58 +2,65 @@ package com.yejing.artvault
 
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
-import org.json.JSONObject
-import org.json.JSONArray
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import com.yejing.artvault.ui.component.GI
+import com.yejing.artvault.ui.component.HairLine
+import com.yejing.artvault.ui.component.RoundIconButton
+import com.yejing.artvault.ui.component.SectionLabel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /* ────────────────────────────────────────────────────────────────
- * 一致性自检（「体检」）。
+ * 一致性自检（「库体检」全屏页）。
  *
- * 为什么要它：结构改成 id 引用之后，坏数据的样子变了——不再是「画师名怪怪的」，
- * 而是「某条引用指向一个不存在的 id」，那种东西在界面上只是**少显示一个标签**，人眼看不出。
- * 这里把 B5 验收里「自动检查」那部分做成随手可跑的入口：
- * 每槽恰一主图 / 版本 id 唯一 / 引用可解析 / 名字不撞 / blob 在位 / 价格日期没坏。
- *
- * **只报告，不修复。** 修是 C 阶段命令层的事（要能撤销、要能解释改了什么）。
+ * 6 项结构化检查清单 + 通过 / 警告 / 错误状态胶囊 + 问题明细分组 +
+ * 底部一键校正尺寸 / 清理悬空引用 / 重新体检。
  * ──────────────────────────────────────────────────────────────── */
 
 /** 只读文件头获取原图真实像素尺寸（仅对 JPEG 检查 EXIF 旋转，不解码像素） */
@@ -92,12 +99,66 @@ suspend fun fixVersionDimensions(
     arts: List<Art>,
 ): Int = fixVersionDimensionsCore(root, arts, ::readBlobSize)
 
+private data class CheckItemSpec(
+    val title: String,
+    val sub: String,
+    val isError: Boolean,
+    val kinds: Set<String>,
+)
+
+private val CHECK_ITEMS = listOf(
+    CheckItemSpec(
+        title = "主图与版本 id",
+        sub = "每槽恰一主图 · 版本 id 唯一",
+        isError = true,
+        kinds = setOf("没有主图", "多个主图", "版本缺少 id", "版本 id 重复"),
+    ),
+    CheckItemSpec(
+        title = "引用可解析",
+        sub = "画师 / 世界观 / 角色 / 标签 / 归档",
+        isError = true,
+        kinds = setOf(
+            "画师引用悬空", "世界观引用悬空", "角色引用悬空",
+            "标签引用悬空", "归档引用悬空", "标签分组角色引用悬空",
+            "关联引用悬空", "关联目标在回收站",
+        ),
+    ),
+    CheckItemSpec(
+        title = "名字不撞",
+        sub = "画师与标签的别名互不重复",
+        isError = false,
+        kinds = setOf("画师名字重复", "标签名字重复"),
+    ),
+    CheckItemSpec(
+        title = "原图与缩略图在位",
+        sub = "blobs/ 与 thumbs/ 都在",
+        isError = true,
+        kinds = setOf("版本缺少 blob", "原图缺失", "缩略图缺失"),
+    ),
+    CheckItemSpec(
+        title = "尺寸 · 价格 · 日期",
+        sub = "宽高与原图一致 · 价格非负 · 日期可解析",
+        isError = false,
+        kinds = setOf("版本尺寸不符", "价格为负", "非稿件带价格", "日期解析失败"),
+    ),
+    CheckItemSpec(
+        title = "类型 · 归档 · 关系",
+        sub = "一槽一文件 · 角色关系两端都在",
+        isError = false,
+        kinds = setOf(
+            "稿件文件数与解析数不一致", "文件名与 id 不一致",
+            "未知 kind", "系统归档标记未知", "归档与类型不符", "角色关系悬空",
+        ),
+    ),
+)
+
+private val ERROR_KINDS: Set<String> = CHECK_ITEMS.filter { it.isError }.flatMapTo(HashSet()) { it.kinds }
+
 /**
- * 体检结果弹窗。打开即扫（IO 线程），可以一键复制整份报告。
- * 只报告，不提供「自动修复」——修要能撤销、要能说清改了什么，那是 C 阶段的事。
+ * 库体检（一致性检查）全屏二级页。
  */
 @Composable
-fun DoctorDialog(
+fun DoctorScreen(
     root: File,
     arts: List<Art>,
     artists: ArtistBook,
@@ -105,26 +166,41 @@ fun DoctorDialog(
     folders: FolderBook,
     tax: Taxonomy,
     onClose: () -> Unit,
-    /** 清完悬空引用要让外面的库重新加载（界面上那些「档案缺失」才会消失） */
+    /** 清完悬空引用或校正尺寸后刷新外部库 */
     onChanged: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     var report by remember { mutableStateOf<HealthReport?>(null) }
     var running by remember { mutableStateOf(true) }
     var scanError by remember { mutableStateOf<String?>(null) }
-    var scanDone by remember { mutableStateOf(0) }
-    var scanTotal by remember { mutableStateOf(0) }
+    var scanDone by remember { mutableIntStateOf(0) }
+    var scanTotal by remember { mutableIntStateOf(0) }
+    var scanTrigger by remember { mutableIntStateOf(0) }
     var confirmPurge by remember { mutableStateOf(false) }
     var purging by remember { mutableStateOf(false) }
     var fixingDims by remember { mutableStateOf(false) }
-    val clip = LocalClipboardManager.current
 
-    LaunchedEffect(root) {
+    BackHandler { if (!purging && !fixingDims) onClose() }
+
+    LaunchedEffect(root, scanTrigger) {
         running = true
         scanError = null
+        scanDone = 0
+        scanTotal = 0
+        val currentArts = if (scanTrigger == 0) arts else {
+            Library(
+                artworksDir = File(root, "meta/artworks"),
+                thumbsDir = File(root, "thumbs"),
+                blobsDir = File(root, "blobs"),
+                demo = false,
+            ).load()
+        }
         val res = runCatching {
-            inspectVault(root, arts, artists, tags, folders, tax) { d, t ->
+            inspectVault(root, currentArts, artists, tags, folders, tax) { d, t ->
                 scanDone = d
                 scanTotal = t
             }
@@ -134,68 +210,236 @@ fun DoctorDialog(
         running = false
     }
 
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("一致性检查", style = T.titleSm, color = Paper) },
-        text = {
-            Column {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .pointerInput(Unit) { detectTapGestures {} },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // 顶部栏
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundIconButton(GI.Back, onClick = { if (!purging && !fixingDims) onClose() }, background = Color.Transparent)
+                Spacer(Modifier.width(Space.xxs))
+                Column(Modifier.weight(1f)) {
+                    Text("一致性检查", style = T.titleSm, color = Paper)
+                    Text(
+                        "扫主图 / 版本 id / 引用 / 原图与缩略图",
+                        style = T.micro,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val r = report
+                if (r != null && !running) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "复制报告",
+                        style = T.micro,
+                        color = OnMid,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CardBg)
+                            .border(1.dp, Outline, RoundedCornerShape(999.dp))
+                            .clickable {
+                                clip.setText(AnnotatedString(r.text()))
+                                toast(ctx, "体检报告已复制")
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            HairLine(color = OutlineSoft)
+
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 14.dp, bottom = 112.dp + navBottom),
+            ) {
                 val r = report
                 when {
-                    running -> Text(
-                        if (scanTotal > 0) "正在扫库… $scanDone / $scanTotal" else "正在扫库…",
-                        style = T.bodySm,
-                        color = Muted,
-                    )
+                    running -> {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(CardBg)
+                                .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(28.dp), color = Accent, strokeWidth = 2.5.dp)
+                            Text(
+                                if (scanTotal > 0) "正在扫库… $scanDone / $scanTotal" else "正在扫库…",
+                                style = T.body,
+                                color = Paper,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (scanTotal > 0) {
+                                val frac = (scanDone.toFloat() / scanTotal).coerceIn(0f, 1f)
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape)
+                                        .background(CHigh),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Accent),
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                    scanError != null || r == null -> Text(
-                        "检查出错：${scanError ?: "未知原因"}",
-                        style = T.bodySm,
-                        color = Warn,
-                    )
-
-                    r.ok -> {
-                        Text("全部通过", style = T.body, color = Mint, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(Space.xs))
-                        Text(
-                            "${r.artCount} 件稿件 · ${r.blobCount} 个 blob\n" +
-                                "主图、版本 id、引用、名字、原图与缩略图都没问题。",
-                            style = T.micro,
-                            color = Muted,
-                        )
+                    scanError != null || r == null -> {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(CardBg)
+                                .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("检查出错", style = T.titleSm, color = Warn)
+                            Text(scanError ?: "未知原因", style = T.bodySm, color = Muted)
+                        }
                     }
 
                     else -> {
-                        val grouped = r.issues.groupBy { it.kind }
+                        val grouped = remember(r) { r.issues.groupBy { it.kind } }
+                        val checkResults = remember(r) {
+                            CHECK_ITEMS.map { spec ->
+                                val cnt = r.issues.count { it.kind in spec.kinds }
+                                spec to cnt
+                            }
+                        }
+                        val passedCount = remember(checkResults) { checkResults.count { it.second == 0 } }
+
+                        // 顶部汇总
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (r.ok) "全部通过" else "${r.issues.size} 个问题 · ${grouped.size} 类",
+                                style = T.title,
+                                color = if (r.ok) Mint else Paper,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            DoctorStatusPill(
+                                text = if (r.ok) "健康" else "需处理",
+                                fg = if (r.ok) Mint else Warn,
+                                bg = if (r.ok) MintC else WarnC,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "${r.issues.size} 个问题 · ${grouped.size} 类（每类最多列 20 条）",
-                            style = T.label,
-                            color = Warn,
+                            "${r.artCount} 件稿件 · ${r.blobCount} 个 blob · 每类最多列 20 条",
+                            style = T.micro,
+                            color = Muted,
                         )
-                        Spacer(Modifier.height(Space.s))
-                        LazyColumn(
-                            Modifier.heightIn(max = 340.dp),
-                            verticalArrangement = Arrangement.spacedBy(Space.s),
+
+                        // 6 项检查清单
+                        SectionLabel("检查项 · ${CHECK_ITEMS.size} 项 · $passedCount 通过")
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(CardBg)
+                                .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                         ) {
-                            grouped.forEach { (kind, list) ->
-                                item {
+                            checkResults.forEachIndexed { idx, (spec, cnt) ->
+                                if (idx > 0) HairLine(color = OutlineSoft)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(spec.title, style = T.body, color = Paper)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(spec.sub, style = T.micro, color = Muted)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    when {
+                                        cnt == 0 -> DoctorStatusPill("通过", Mint, MintC)
+                                        spec.isError -> DoctorStatusPill("$cnt 处", Warn, WarnC)
+                                        else -> DoctorStatusPill("$cnt 处", Amber, AmberC)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (r.ok) {
+                            Spacer(Modifier.height(14.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MintC)
+                                    .border(1.dp, Mint.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                    .padding(14.dp),
+                            ) {
+                                Text(
+                                    "主图、版本 id、引用、名字、原图与缩略图均无异常。",
+                                    style = T.bodySm,
+                                    color = Mint,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        } else {
+                            SectionLabel("问题明细 · ${r.issues.size} 条")
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                grouped.forEach { (kind, list) ->
+                                    val err = kind in ERROR_KINDS
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(16.dp))
                                             .background(CardBg)
-                                            .padding(10.dp),
+                                            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
                                     ) {
-                                        Text("$kind · ${list.size}", style = T.label, color = Paper)
-                                        Spacer(Modifier.height(Space.xxs))
-                                        list.forEach { i ->
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                "· ${i.detail}",
+                                                "$kind · ${list.size}",
+                                                style = T.body,
+                                                color = Paper,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            DoctorStatusPill(
+                                                text = "${list.size} 处",
+                                                fg = if (err) Warn else Amber,
+                                                bg = if (err) WarnC else AmberC,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        list.forEach { issue ->
+                                            Text(
+                                                "· ${issue.detail}",
                                                 style = T.micro,
                                                 color = Muted,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = 4.dp),
                                             )
                                         }
                                     }
@@ -205,62 +449,62 @@ fun DoctorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            val r = report
-            if (r != null && !r.ok) {
-                Row {
-                    if (r.hasDimMismatch) {
-                        TextButton(
-                            onClick = {
-                                fixingDims = true
-                                scope.launch {
-                                    val n = fixVersionDimensions(root, arts)
-                                    fixingDims = false
-                                    toast(ctx, if (n > 0) "已校正 $n 件稿件的原图尺寸" else "没有需要校正的")
-                                    if (n > 0) onChanged()
-                                    val refreshed = Library(
-                                        artworksDir = File(root, "meta/artworks"),
-                                        thumbsDir = File(root, "thumbs"),
-                                        blobsDir = File(root, "blobs"),
-                                        demo = false,
-                                    ).load()
-                                    report = inspectVault(root, refreshed, artists, tags, folders, tax)
-                                }
-                            },
-                            enabled = !fixingDims && !purging,
-                        ) {
-                            Text(
-                                if (fixingDims) "校正中…" else "校正尺寸",
-                                style = T.label,
-                                color = Accent,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    if (r.hasDangling) {
-                        TextButton(
-                            onClick = { confirmPurge = true },
-                            enabled = !purging && !fixingDims,
-                        ) {
-                            Text(
-                                if (purging) "清理中…" else "清理悬空引用",
-                                style = T.label,
-                                color = Warn,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    TextButton(onClick = { clip.setText(AnnotatedString(r.text())) }) {
-                        Text("复制报告", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
-                    }
+        }
+
+        // 底部固定操作栏
+        val r = report
+        if (!running) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Ink.copy(alpha = 0.94f))
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp, bottom = 20.dp + navBottom),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (r != null && r.hasDimMismatch) {
+                    DoctorActionButton(
+                        text = if (fixingDims) "校正中…" else "校正尺寸",
+                        fg = Accent,
+                        bg = AccentC,
+                        enabled = !fixingDims && !purging,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            fixingDims = true
+                            scope.launch {
+                                val n = fixVersionDimensions(root, arts)
+                                fixingDims = false
+                                toast(ctx, if (n > 0) "已校正 $n 件稿件的原图尺寸" else "没有需要校正的")
+                                if (n > 0) onChanged()
+                                scanTrigger++
+                            }
+                        },
+                    )
+                }
+                if (r != null && r.hasDangling) {
+                    DoctorActionButton(
+                        text = if (purging) "清理中…" else "清理悬空引用",
+                        fg = Warn,
+                        bg = WarnC,
+                        enabled = !purging && !fixingDims,
+                        modifier = Modifier.weight(1f),
+                        onClick = { confirmPurge = true },
+                    )
+                }
+                if (r == null || (!r.hasDimMismatch && !r.hasDangling)) {
+                    DoctorActionButton(
+                        text = "重新体检",
+                        fg = OnAccent,
+                        bg = Accent,
+                        enabled = !fixingDims && !purging,
+                        modifier = Modifier.weight(1f),
+                        onClick = { scanTrigger++ },
+                    )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onClose) { Text("关闭", style = T.label, color = Muted) }
-        },
-    )
+        }
+    }
 
     if (confirmPurge) {
         AlertDialog(
@@ -286,7 +530,7 @@ fun DoctorDialog(
                         purging = false
                         toast(ctx, if (n > 0) "已清理 $n 件的悬空引用" else "没有可清理的")
                         if (n > 0) onChanged()
-                        report = inspectVault(root, arts, artists, tags, folders, tax)
+                        scanTrigger++
                     }
                 }) { Text("清理", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
             },
@@ -295,6 +539,47 @@ fun DoctorDialog(
                     Text("取消", style = T.label, color = Muted)
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun DoctorStatusPill(text: String, fg: Color, bg: Color) {
+    Text(
+        text = text,
+        style = T.micro,
+        color = fg,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+@Composable
+private fun DoctorActionButton(
+    text: String,
+    fg: Color,
+    bg: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) bg else CHigh)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = T.body,
+            color = if (enabled) fg else Muted,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }

@@ -66,18 +66,32 @@ fun StatsScreen(
     lib: Library,
     artists: ArtistBook,
     names: VaultNames,
+    hidePrices: Boolean = LocalHidePrices.current,
+    onToggleHidePrices: (() -> Unit)? = null,
     onOpenArtist: (String) -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val counted = remember(arts) { arts.countedOnly() }
     val stats = remember(counted, artists) { artistStats(counted, artists) }
     // 「自制」也是填过画师字段的，不算没填（口径同 Filter.matchesGap）
-    val noArtist = remember(counted) { counted.count { it.artistId == null && !it.selfMade } }
+    val noArtist = remember(counted) { counted.count { it.allArtistIds.isEmpty() && !it.selfMade } }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp)) {
-            Text("账本", style = T.display, color = Paper, modifier = Modifier.padding(horizontal = 20.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("账本", style = T.display, color = Paper, modifier = Modifier.weight(1f))
+                if (onToggleHidePrices != null) {
+                    com.yejing.artvault.ui.component.ChipPill(
+                        text = if (hidePrices) "金额已藏" else "隐藏金额",
+                        selected = hidePrices,
+                        onClick = onToggleHidePrices,
+                    )
+                }
+            }
             Spacer(Modifier.height(Space.xs))
             Text(
                 "共 ${counted.size} 件 · ${tax.roles.size} 个角色 · ${stats.size} 位画师",
@@ -281,19 +295,24 @@ private fun AssetHeroCard(
 
         Spacer(Modifier.height(Space.s))
 
+        val hidePrices = LocalHidePrices.current
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             AppRollingNumber(
-                text = if (pricedCount == 0) "—" else "¥%,d".format(Locale.US, total),
+                text = when {
+                    pricedCount == 0 -> "—"
+                    hidePrices -> "¥****"
+                    else -> "¥%,d".format(Locale.US, total)
+                },
                 style = T.display.copy(fontFeatureSettings = "tnum"),
                 color = Accent,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(Space.m))
-            SixMonthBars(sixMonths.months)
+            SixMonthBars(sixMonths.months, hidePrices = hidePrices)
         }
 
         Spacer(Modifier.height(Space.l))
@@ -313,14 +332,22 @@ private fun AssetHeroCard(
             Box(Modifier.fillMaxHeight().padding(vertical = 2.dp).width(1.dp).background(OutlineSoft))
             HeroMetric(
                 label = "平均单价",
-                value = if (pricedCount == 0) "—" else "¥%,d".format(Locale.US, avg),
+                value = when {
+                    pricedCount == 0 -> "—"
+                    hidePrices -> "¥****"
+                    else -> "¥%,d".format(Locale.US, avg)
+                },
                 valueColor = Paper,
                 modifier = Modifier.weight(1f).padding(start = Space.m),
             )
             Box(Modifier.fillMaxHeight().padding(vertical = 2.dp).width(1.dp).background(OutlineSoft))
             HeroMetric(
                 label = "单件最高",
-                value = max?.let { "¥%,d".format(Locale.US, it) } ?: "—",
+                value = when {
+                    max == null -> "—"
+                    hidePrices -> "¥****"
+                    else -> "¥%,d".format(Locale.US, max)
+                },
                 valueColor = Accent,
                 modifier = Modifier.weight(1f).padding(start = Space.m),
             )
@@ -359,7 +386,7 @@ private fun HeroMetric(
 }
 
 @Composable
-private fun SixMonthBars(months: List<Pair<String, Long>>) {
+private fun SixMonthBars(months: List<Pair<String, Long>>, hidePrices: Boolean = false) {
     val maxSpend = months.maxOfOrNull { it.second } ?: 0L
     Row(
         Modifier.height(36.dp),
@@ -367,10 +394,10 @@ private fun SixMonthBars(months: List<Pair<String, Long>>) {
         verticalAlignment = Alignment.Bottom,
     ) {
         months.forEachIndexed { i, (_, spend) ->
-            val h = if (maxSpend <= 0L || spend <= 0L) {
-                2.dp
-            } else {
-                (36f * spend.toFloat() / maxSpend.toFloat()).dp.coerceAtLeast(2.dp)
+            val h = when {
+                maxSpend <= 0L || spend <= 0L -> 2.dp
+                hidePrices -> 14.dp
+                else -> (36f * spend.toFloat() / maxSpend.toFloat()).dp.coerceAtLeast(2.dp)
             }
             val color = if (i == months.lastIndex) Accent else Accent.copy(alpha = 0.35f)
             Box(
@@ -437,9 +464,10 @@ private fun ColumnScope.ArtistTab(
 
 @Composable
 private fun ArtistRow(rank: Int, stat: ArtistStat, lib: Library, onClick: () -> Unit) {
+    val hidePrices = LocalHidePrices.current
     val sub = buildList {
         add("${stat.count} 件")
-        if (stat.pricedCount > 0) add("¥${stat.spend}")
+        if (stat.pricedCount > 0) add(if (hidePrices) "¥****" else "¥${stat.spend}")
         stat.latest?.let { add("最近 ${Dates.datePart(it)}") }
     }.joinToString("  ·  ")
 

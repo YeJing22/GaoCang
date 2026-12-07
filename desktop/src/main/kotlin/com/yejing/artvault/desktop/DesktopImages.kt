@@ -370,3 +370,107 @@ fun rememberFullBitmap(file: File?, autoPlay: Boolean = true): ImageBitmap? {
         null -> null
     }
 }
+
+/**
+ * 桌面端多版本底部胶片条单图合成缓存（Skia Surface）：
+ * 后台 IO 将最多 4 张次版本缩略图合成为单张 260×64 ImageBitmap 并缓存，
+ * 避免每张卡片独立解码 4 张图造成滚动掉帧。
+ */
+object DesktopFilmstripCache {
+    private const val MAX_ENTRIES = 260
+    private val cache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ImageBitmap>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+                size > MAX_ENTRIES
+        }
+    )
+
+    fun getCached(key: String): ImageBitmap? = cache[key]
+
+    fun clear() = cache.clear()
+
+    suspend fun loadOrBuild(key: String, files: List<File>): ImageBitmap? {
+        cache[key]?.let { return it }
+        if (files.isEmpty()) return null
+        val built = withContext(Dispatchers.IO) { buildStrip(files) } ?: return null
+        cache[key] = built
+        return built
+    }
+
+    private fun buildStrip(files: List<File>): ImageBitmap? = runCatching {
+        val count = files.size.coerceAtMost(4)
+        if (count <= 0) return null
+        val tile = 58
+        val gap = 6
+        val pad = 3
+        val w = pad * 2 + tile * 4 + gap * 3
+        val h = pad * 2 + tile
+        val surface = Surface.makeRasterN32Premul(w, h)
+        val canvas = surface.canvas
+        val imgPaint = Paint().apply { isAntiAlias = true }
+        val borderPaint = Paint().apply {
+            isAntiAlias = true
+            color = 0x59FFFFFF
+            mode = org.jetbrains.skia.PaintMode.STROKE
+            strokeWidth = 1.5f
+        }
+        val radius = 10f
+        var drewAny = false
+
+        for (i in 0 until count) {
+            val f = files[i]
+            if (!f.isFile) continue
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: continue
+            val img = runCatching { Image.makeFromEncoded(bytes) }.getOrNull() ?: continue
+            img.use { src ->
+                val sw = src.width.toFloat()
+                val sh = src.height.toFloat()
+                if (sw <= 0f || sh <= 0f) return@use
+                val left = (pad + i * (tile + gap)).toFloat()
+                val top = pad.toFloat()
+                val dst = Rect.makeXYWH(left, top, tile.toFloat(), tile.toFloat())
+                val rrect = org.jetbrains.skia.RRect.makeXYWH(left, top, tile.toFloat(), tile.toFloat(), radius)
+
+                // CenterCrop 源矩形
+                val srcRatio = sw / sh
+                val srcRect = if (srcRatio > 1f) {
+                    val cropW = sh
+                    Rect.makeXYWH((sw - cropW) * 0.5f, 0f, cropW, sh)
+                } else {
+                    val cropH = sw
+                    Rect.makeXYWH(0f, (sh - cropH) * 0.5f, sw, cropH)
+                }
+
+                canvas.save()
+                canvas.clipRRect(rrect, true)
+                canvas.drawImageRect(src, srcRect, dst, SamplingMode.LINEAR, imgPaint, true)
+                canvas.restore()
+                canvas.drawRRect(rrect, borderPaint)
+                drewAny = true
+            }
+        }
+        imgPaint.close()
+        borderPaint.close()
+        if (!drewAny) {
+            surface.close()
+            return null
+        }
+        val snap = surface.makeImageSnapshot()
+        surface.close()
+        snap.use { it.toComposeImageBitmap() }
+    }.getOrNull()
+}
+
+@Composable
+fun rememberFilmstripBitmap(key: String, files: List<File>): ImageBitmap? {
+    var bmp by remember(key) { mutableStateOf(DesktopFilmstripCache.getCached(key)) }
+    LaunchedEffect(key) {
+        val hit = DesktopFilmstripCache.getCached(key)
+        if (hit != null) {
+            bmp = hit
+        } else if (files.isNotEmpty()) {
+            bmp = DesktopFilmstripCache.loadOrBuild(key, files)
+        }
+    }
+    return bmp
+}

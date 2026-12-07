@@ -141,6 +141,6 @@ thumbs/<sha>.w640.webp        缩略图，平铺
 ### 打包与交付
 
 - **只打 `arm64-v8a`**：`app/build.gradle.kts` 的 `defaultConfig` 固定配置 `ndk { abiFilters += "arm64-v8a" }`，不打 `armeabi-v7a` / `x86` / `x86_64`，控制内置 ML Kit / ONNX Runtime 后的包体大小。
-- **双包同步交付**：出包时同步构建 Release 与 Debug 两个 APK，并复制到 Syncthing 同步目录 `D:\ArtVault\`：
+- **每次出包必同步到 Syncthing 目录 `D:\ArtVault\`**：无论单打（Debug / Release / Staging）还是正式发版双包构建，**每次出包完成后都必须将生成的 APK 复制到 `D:\ArtVault\`**（发版时默认同步构建 Release 与 Debug 双包）：
   - Release → `D:\ArtVault\GaoCang-v<versionName>.apk`
   - Debug → `D:\ArtVault\稿仓-debug.apk`

@@ -251,12 +251,13 @@ fun FolderScreen(
                         )
                     }
                 } else {
+                    val hidePrices = LocalHidePrices.current
                     Text(
                         buildList {
                             // 有筛选时先说「筛出几件」，否则容易以为文件夹里只剩这么点
                             if (shown.size != mine.size) add("筛出 ${shown.size} / ${mine.size} 件")
                             else add("${mine.size} 件")
-                            if (priced.isNotEmpty()) add("合计 ¥${priced.sum()}")
+                            if (priced.isNotEmpty()) add("合计 ${if (hidePrices) "¥****" else "¥${priced.sum()}"}")
                         }.joinToString("  ·  "),
                         style = T.label,
                         color = Muted,
@@ -371,12 +372,14 @@ fun FolderScreen(
 
     // 多选时的动作条：和稿库同一套（合并 / 赋值 / 导出 / 删除），浮层不占位
     if (selecting) {
+        val openPoster = LocalOpenPoster.current
         SelectionActions(
             count = selection.size,
             onAssign = { onAssign(selection) },
             onMerge = { onMerge(selection) },
             onDelete = { onDelete(selection) },
             onExport = { onExport(selection) },
+            onPoster = openPoster?.let { cb -> { cb(selection, Filter()) } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }

@@ -55,6 +55,15 @@
                 android:resource="@xml/screen_sense_config" />
         </service>
 
+        <!-- Shizuku 授权与 Binder 接收（可选，用于启动时自动拉起屏幕取字无障碍） -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
     </application>
 
 </manifest>

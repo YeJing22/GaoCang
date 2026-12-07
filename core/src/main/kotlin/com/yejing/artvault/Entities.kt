@@ -30,6 +30,8 @@ data class ArtistEntity(
 data class TagGroup(
     val id: String,
     val name: String,
+    /** 空列表 = 全局通用；非空 = 仅对指定角色出场的稿件生效 */
+    val roleIds: List<String> = emptyList(),
 )
 
 data class TagEntity(
@@ -88,6 +90,36 @@ class ArtistBook private constructor(
         )
         list = list.map { if (it.id == id) next else it }
         return persist(next)
+    }
+
+    /**
+     * 直观管理画师主名与别名：直接设置主名与完整别名列表，支持主动新增/删除别名、一键提升别名为主名。
+     * 返回 null 表示保存成功，非空字符串为具体错误原因（如名称与其他画师冲突）。
+     */
+    @Synchronized
+    fun updateNames(id: String, primaryName: String, aliases: List<String>): String? {
+        val primary = primaryName.trim()
+        if (primary.isEmpty()) return "主名不能为空"
+        val e = byId(id) ?: return "找不到该画师"
+        val cleanAliases = aliases
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && key(it) != key(primary) }
+            .distinctBy { key(it) }
+        val allNames = listOf(primary) + cleanAliases
+        for (n in allNames) {
+            val clash = byName(n)
+            if (clash != null && clash.id != id) {
+                return "「$n」已被画师「${clash.name}」占用"
+            }
+        }
+        val next = e.copy(name = primary, aliases = cleanAliases)
+        if (next == e) return null
+        val prev = list
+        list = list.map { if (it.id == id) next else it }
+        return if (persist(next)) null else {
+            list = prev
+            "写入失败，检查库目录是否可写"
+        }
     }
 
     @Synchronized
@@ -327,12 +359,49 @@ class TagBook private constructor(
         return true
     }
 
+    /** 设置分组适用的角色范围：空集合表示「全局通用」，非空表示仅对这些角色生效 */
+    @Synchronized
+    fun setGroupRoles(groupId: String, roleIds: Collection<String>): Boolean {
+        val cur = groupById(groupId) ?: return false
+        val clean = roleIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cur.roleIds == clean) return true
+        val prev = groupList
+        groupList = groupList.map { if (it.id == groupId) it.copy(roleIds = clean) else it }
+        if (!persist()) {
+            groupList = prev
+            return false
+        }
+        return true
+    }
+
+    /** 删除角色实体时同步清理标签分组上的角色引用，避免悬空 role_ids */
+    @Synchronized
+    fun stripRoleRefs(deadRoleIds: Set<String>): Boolean {
+        if (deadRoleIds.isEmpty()) return false
+        val next = groupList.map { g ->
+            if (g.roleIds.none { it in deadRoleIds }) g
+            else g.copy(roleIds = g.roleIds.filterNot { it in deadRoleIds })
+        }
+        if (next == groupList) return false
+        val prev = groupList
+        groupList = next
+        if (!persist()) {
+            groupList = prev
+            return false
+        }
+        return true
+    }
+
     private fun persist(): Boolean {
         val f = file ?: return false
         if (readOnly) return false
         val groupsArr = JSONArray()
         groupList.forEach { g ->
-            groupsArr.put(JSONObject().put("id", g.id).put("name", g.name))
+            val go = JSONObject().put("id", g.id).put("name", g.name)
+            if (g.roleIds.isNotEmpty()) {
+                go.put("role_ids", JSONArray().also { a -> g.roleIds.forEach { a.put(it) } })
+            }
+            groupsArr.put(go)
         }
         val arr = JSONArray()
         list.forEach { t ->
@@ -367,7 +436,11 @@ class TagBook private constructor(
                         val name = g.optString("name").trim()
                         val id = g.strOrNull("id") ?: return@mapNotNull null
                         if (name.isEmpty()) return@mapNotNull null
-                        TagGroup(id = id, name = name)
+                        TagGroup(
+                            id = id,
+                            name = name,
+                            roleIds = g.optJSONArray("role_ids").strList().distinct(),
+                        )
                     }
                 }
                 val validGroupIds = parsedGroups.mapTo(HashSet()) { it.id }
@@ -410,8 +483,18 @@ class VaultNames(
         return artists.byId(id)?.name ?: MISSING
     }
 
+    /** 多画师展示串（合作稿用 ` / ` 拼接，单画师与 [artist] 一致） */
+    fun artistsText(art: Art, sep: String = " / "): String {
+        val ids = art.allArtistIds
+        if (ids.isEmpty()) return ""
+        return ids.joinToString(sep) { artist(it) }
+    }
+
     /** 表单回填用：解析不出给 null（回退到空字符串），别把「档案缺失」写进输入框 */
     fun artistName(id: String?): String? = artists.byId(id)?.name
+
+    /** 多画师表单回填用：只保留实体存在的名字 */
+    fun artistNamesOf(ids: List<String>): List<String> = ids.mapNotNull { artistName(it) }
 
     /** 画师主页。详情页拿它决定「主页 ›」这枚附注显不显示 */
     fun artistHome(id: String?): String? =
@@ -432,17 +515,19 @@ class VaultNames(
      */
     private val searchTexts = java.util.IdentityHashMap<Art, String>()
 
-    /** 关键词搜索的匹配文本：标题 + 画师（主名和别名）+ 标签 + 平台 + 备注 */
+    /** 关键词搜索的匹配文本：标题 + 画师（全部合作画师主名和别名）+ 标签 + 平台 + 备注 */
     fun searchText(a: Art, tax: Taxonomy): String {
         searchTexts[a]?.let { return it }
         // 兜底：删/合并多轮后旧实例会留在表里，涨到一定量整体清一次
         if (searchTexts.size > 8192) searchTexts.clear()
         val sb = StringBuilder()
         sb.append(a.title).append(' ').append(a.platform).append(' ').append(a.note).append(' ')
-        val e = artists.byId(a.artistId)
-        if (e != null) {
-            sb.append(e.name).append(' ')
-            e.aliases.forEach { sb.append(it).append(' ') }
+        a.allArtistIds.forEach { aid ->
+            val e = artists.byId(aid)
+            if (e != null) {
+                sb.append(e.name).append(' ')
+                e.aliases.forEach { sb.append(it).append(' ') }
+            }
         }
         a.tagIds.forEach { tags.byId(it)?.let { t -> sb.append(t.name).append(' ') } }
         a.roleIds.forEach { tax.roleName(it)?.let { r -> sb.append(r).append(' ') } }

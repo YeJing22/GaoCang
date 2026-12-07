@@ -372,7 +372,7 @@ fun TrashScreen(
         val name = when (e) {
             is TrashEntry.Slot ->
                 e.t.art?.title?.takeIf { it.isNotBlank() }
-                    ?: e.t.art?.artistId?.let { names.artist(it) }
+                    ?: e.t.art?.let { names.artistsText(it) }
                         ?.takeIf { it.isNotBlank() && it != VaultNames.MISSING }
                     ?: "未命名"
             is TrashEntry.Version -> "「${e.v.artTitleNow ?: e.v.artTitle}」的版本「${e.v.ver.label}」"
@@ -474,7 +474,7 @@ private fun TrashGridCard(
     }
     val title = when (entry) {
         is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() }
-            ?: entry.t.art?.artistId?.let { names.artist(it) }
+            ?: entry.t.art?.let { names.artistsText(it) }
                 ?.takeIf { it.isNotBlank() && it != VaultNames.MISSING }
             ?: "未命名"
         is TrashEntry.Version -> entry.v.ver.label.ifBlank { "未命名版本" }
@@ -638,10 +638,11 @@ private fun TrashInspectDialog(
                     when (entry) {
                         is TrashEntry.Slot -> {
                             val a = entry.t.art
+                            val hidePrices = LocalHidePrices.current
                             if (a != null) {
-                                val artist = names.artist(a.artistId)
+                                val artist = names.artistsText(a)
                                 if (artist.isNotBlank()) add("画师：$artist")
-                                if (a.priceTotal != null) add("价格：¥${a.priceTotal}")
+                                if (a.priceTotal != null) add("价格：${if (hidePrices) "¥****" else "¥${a.priceTotal}"}")
                                 if (a.versions.size > 1) add("包含：${a.versions.size} 个版本")
                             }
                             if (entry.t.viaMerge) {

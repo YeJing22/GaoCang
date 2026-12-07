@@ -90,6 +90,7 @@ fun CaptureScreen(
     kind: ArtKind = ArtKind.Artwork,
     sourceArt: Art? = null,
     allowKindSwitch: Boolean = true,
+    onOpenExistingArt: (artId: String) -> Unit = {},
     onBack: () -> Unit,
     onSaved: (ImportResult) -> Unit,
 ) {
@@ -125,7 +126,13 @@ fun CaptureScreen(
     var roleIds by remember { mutableStateOf(sourceArt?.roleIds ?: emptyList()) }
     var title by remember { mutableStateOf(draft?.title.orEmpty()) }
     // 制品只取 draft 的标题与时间，忽略画师 / 价格 / 平台
-    var artist by remember { mutableStateOf(if (kind == ArtKind.Artwork) draft?.artist.orEmpty() else "") }
+    var artistList by remember {
+        mutableStateOf(
+            if (kind == ArtKind.Artwork && !draft?.artist.isNullOrBlank()) listOf(draft!!.artist!!.trim())
+            else emptyList()
+        )
+    }
+    var shareTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selfMade by remember { mutableStateOf(false) }
     var showArtistPicker by remember { mutableStateOf(false) }
     var showLinkPicker by remember { mutableStateOf(false) }
@@ -215,12 +222,17 @@ fun CaptureScreen(
         val linkLabel = if (isNonArt) folders.byId(chosenFolder)?.name.orEmpty() else ""
         busy = true
         err = null
+        val curShareMap = if (isArtwork && !selfMade && artistList.size >= 2) {
+            artistList.mapNotNull { nm -> shareTexts[nm]?.trim()?.toLongOrNull()?.let { nm to it } }.toMap()
+        } else emptyMap()
         val form = ImportForm(
             worldId = worldId,
             folderId = chosenFolder,
             roleIds = roleIds,
             title = title,
-            artist = if (isArtwork) artist else "",
+            artist = if (isArtwork && !selfMade) artistList.firstOrNull().orEmpty() else "",
+            artists = if (isArtwork && !selfMade) artistList else emptyList(),
+            artistPrices = curShareMap,
             selfMade = if (isArtwork) selfMade else false,
             platform = if (isArtwork) platform else "",
             note = note,
@@ -455,8 +467,13 @@ fun CaptureScreen(
                 if (isArtwork) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Label("画师")
-                            ArtistField(if (selfMade) "自制" else artist, "选填") { showArtistPicker = true }
+                            Label(if (artistList.size >= 2 && !selfMade) "画师（合作 ${artistList.size} 人）" else "画师")
+                            val artistSummary = when {
+                                selfMade -> "自制"
+                                artistList.isEmpty() -> ""
+                                else -> artistList.joinToString(" / ")
+                            }
+                            ArtistField(artistSummary, "选填（可多选合作）") { showArtistPicker = true }
                         }
                         Column(Modifier.weight(1f)) {
                             Label("平台")
@@ -492,6 +509,26 @@ fun CaptureScreen(
                             GuessDateHint("来自文件时间") { dateTouched = true }
                         }
                     }
+                }
+                if (isArtwork && !selfMade && artistList.size >= 2) {
+                    ArtistSharesCard(
+                        artists = artistList,
+                        shareTexts = shareTexts,
+                        totalPriceText = price,
+                        onShareChange = { name, digits ->
+                            val next = if (digits.isEmpty()) shareTexts - name else shareTexts + (name to digits)
+                            shareTexts = next
+                            val filled = artistList.mapNotNull { nm -> next[nm]?.toLongOrNull() }
+                            if (filled.size == artistList.size && price.isBlank()) {
+                                price = filled.sum().toString()
+                            }
+                        },
+                        onSplitEvenly = {
+                            val t = price.trim().toLongOrNull() ?: return@ArtistSharesCard
+                            shareTexts = splitMoneyEvenly(t, artistList).mapValues { it.value.toString() }
+                        },
+                        onSyncTotalFromSum = { sum -> price = sum.toString() },
+                    )
                 }
                 if (isArtwork && n > 1 && priceVal != null) {
                     val per = priceVal / n
@@ -621,18 +658,20 @@ fun CaptureScreen(
     }
 
     if (showArtistPicker) {
-        ArtistPickerDialog(
+        MultiArtistPickerDialog(
             pool = artistPool0,
             artists = artists,
-            current = artist,
+            current = if (selfMade) emptyList() else artistList,
             onDismiss = { showArtistPicker = false },
-            onPick = {
-                artist = it
+            onConfirm = { picked ->
+                artistList = picked
+                shareTexts = shareTexts.filterKeys { it in picked }
                 selfMade = false
                 showArtistPicker = false
             },
             onSelfMade = {
-                artist = ""
+                artistList = emptyList()
+                shareTexts = emptyMap()
                 selfMade = true
                 showArtistPicker = false
             },
@@ -644,6 +683,9 @@ fun CaptureScreen(
             pool = tagPool0,
             tags = tags,
             current = tagList(tagStr),
+            tax = tax,
+            activeRoleIds = roleIds.toSet(),
+            autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
             onDismiss = { showTagPicker = false },
             onConfirm = {
                 tagStr = it.joinToString(" ")
@@ -669,6 +711,10 @@ fun CaptureScreen(
             hits = hits,
             lib = lib,
             folders = folders,
+            onOpenArt = { artId ->
+                dupConflicts = null
+                onOpenExistingArt(artId)
+            },
             onForceImport = {
                 dupConflicts = null
                 runImport(form, oneSlot, ignoreKnown = true)

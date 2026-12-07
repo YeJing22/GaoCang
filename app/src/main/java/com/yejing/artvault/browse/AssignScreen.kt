@@ -99,7 +99,7 @@ fun AssignScreen(
     var tagMode by remember { mutableStateOf(FieldMode.Skip) }
     var chosenTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var showTagPicker by remember { mutableStateOf(false) }
-    var artist by remember { mutableStateOf("") }
+    var artistList by remember { mutableStateOf<List<String>>(emptyList()) }
     /** 勾了「自制」：artist_id 置空 + self_made=true，两者必须成对写（见 AssignPatch.selfMade） */
     var selfMade by remember { mutableStateOf(false) }
     var showArtistPicker by remember { mutableStateOf(false) }
@@ -108,6 +108,8 @@ fun AssignScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var price by remember { mutableStateOf("") }
     var askConvertNonArt by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val autoFoldRoleGroups = remember(ctx) { com.yejing.artvault.Prefs(ctx).autoFoldRoleTagGroups }
 
     val pool = remember(arts, tags) { tagPool(arts, tags) }
     val targetTagPool = remember(targets, tags) {
@@ -143,12 +145,17 @@ fun AssignScreen(
         roleIds = roleIds.toList(),
         tagMode = tagMode,
         tags = chosenTags,
-        artist = if (selfMade) "" else artist.trim().ifBlank { null },
+        artist = if (selfMade) "" else null,
+        artists = when {
+            selfMade -> emptyList()
+            artistList.isNotEmpty() -> artistList
+            else -> null
+        },
         // 「自制」= 明确写 true；选了具体画师 = 明确写 false（清掉可能残留的 self_made）；
         // 两者都没动 = null（不改这个键）
         selfMade = when {
             selfMade -> true
-            artist.isNotBlank() -> false
+            artistList.isNotEmpty() -> false
             else -> null
         },
         platform = platform.trim().ifBlank { null },
@@ -303,8 +310,13 @@ fun AssignScreen(
                 if (allArtwork) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Label("画师")
-                            ArtistField(if (selfMade) "自制" else artist, "不改") { showArtistPicker = true }
+                            Label(if (artistList.size >= 2 && !selfMade) "画师（合作 ${artistList.size} 人）" else "画师")
+                            val artistSummary = when {
+                                selfMade -> "自制"
+                                artistList.isEmpty() -> ""
+                                else -> artistList.joinToString(" / ")
+                            }
+                            ArtistField(artistSummary, "不改") { showArtistPicker = true }
                         }
                         Column(Modifier.weight(1f)) {
                             Label("平台")
@@ -391,19 +403,19 @@ fun AssignScreen(
     }
 
     if (showArtistPicker) {
-        ArtistPickerDialog(
+        com.yejing.artvault.MultiArtistPickerDialog(
             pool = artistPool0,
             artists = artists,
-            current = if (selfMade) "自制" else artist,
+            current = if (selfMade) emptyList() else artistList,
             clearLabel = "不改",
             onDismiss = { showArtistPicker = false },
-            onPick = {
-                artist = it
+            onConfirm = { picked ->
+                artistList = picked
                 selfMade = false
                 showArtistPicker = false
             },
             onSelfMade = {
-                artist = ""
+                artistList = emptyList()
                 selfMade = true
                 showArtistPicker = false
             },
@@ -412,6 +424,13 @@ fun AssignScreen(
 
     if (showTagPicker) {
         val isRemoveTag = tagMode == FieldMode.Remove
+        val effRoleIds = when (roleMode) {
+            FieldMode.Replace -> roleIds
+            FieldMode.Clear -> emptySet()
+            FieldMode.Add -> targetRoleIds + roleIds
+            FieldMode.Remove -> targetRoleIds - roleIds
+            FieldMode.Skip -> targetRoleIds
+        }
         TagPickerDialog(
             pool = if (isRemoveTag) targetTagPool else pool,
             tags = tags,
@@ -419,6 +438,9 @@ fun AssignScreen(
             title = if (isRemoveTag) "选择要移除的标签" else "标签",
             onlyFromPool = isRemoveTag,
             allowCreate = !isRemoveTag,
+            tax = tax,
+            activeRoleIds = effRoleIds,
+            autoFoldIrrelevantRoles = !isRemoveTag && autoFoldRoleGroups,
             onDismiss = { showTagPicker = false },
             onConfirm = {
                 chosenTags = it

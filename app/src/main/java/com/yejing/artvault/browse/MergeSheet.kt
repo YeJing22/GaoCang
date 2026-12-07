@@ -134,8 +134,9 @@ fun SheetDragHandleScope.MergeSheet(
                     "· 图片不搬动，全部并成目标槽的版本；同名版本自动加序号（透明底 / 透明底 2）",
                 )
                 Spacer(Modifier.height(7.dp))
+                val hidePrices = com.yejing.artvault.LocalHidePrices.current
                 Note(
-                    if (prices.isNotEmpty()) "· 价格取合计 ¥$priceSum，合并后可在详情里改"
+                    if (prices.isNotEmpty()) "· 价格取合计 ${if (hidePrices) "¥****" else "¥$priceSum"}，合并后可在详情里改"
                     else "· 这些槽都没记价格，合并后仍是空",
                     accent = true,
                 )
@@ -143,7 +144,7 @@ fun SheetDragHandleScope.MergeSheet(
                     Spacer(Modifier.height(Space.xxs))
                     Text(
                         "原本：" + targets.mapNotNull { a ->
-                            a.priceTotal?.let { "¥$it" }
+                            a.priceTotal?.let { if (hidePrices) "¥****" else "¥$it" }
                         }.joinToString(" + "),
                         style = T.micro,
                         color = Amber,

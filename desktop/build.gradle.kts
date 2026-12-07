@@ -37,7 +37,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "GaoCang"
-            packageVersion = "0.2.0"
+            packageVersion = "0.3.0"
             description = "稿仓 GaoCang · 离线约稿收藏与整理工具"
             vendor = "GaoCang"
             modules("java.desktop", "java.logging", "jdk.unsupported")

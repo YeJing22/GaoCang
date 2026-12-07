@@ -23,9 +23,10 @@ object EntityCommands {
         return ArtworkCommands.stripRef(root, "world_id", id)
     }
 
-    /** 删角色：头像文件一并删掉，稿件上的 character_ids 摘掉这一项 */
-    suspend fun deleteRole(root: File, tax: Taxonomy, id: String): Int {
+    /** 删角色：头像文件一并删掉，稿件上的 character_ids 与标签分组适用角色一并摘掉 */
+    suspend fun deleteRole(root: File, tax: Taxonomy, id: String, tags: TagBook? = null): Int {
         if (!tax.deleteRoleEntity(id)) return 0
+        stripRoleFromTagGroups(root, setOf(id), tags)
         return ArtworkCommands.stripRef(root, "character_ids", id)
     }
 
@@ -35,11 +36,21 @@ object EntityCommands {
      * 不要用循环调 [deleteRole] —— 那样 N 个角色会全库扫 N 遍，而且中间每次都会写一次
      * taxonomy.json，中途失败会留下「删了一半」的状态。
      */
-    suspend fun deleteRoles(root: File, tax: Taxonomy, ids: Collection<String>): Int {
+    suspend fun deleteRoles(root: File, tax: Taxonomy, ids: Collection<String>, tags: TagBook? = null): Int {
         val set = ids.toSet()
         if (set.isEmpty()) return 0
         if (!tax.deleteRoleEntities(set)) return 0
+        stripRoleFromTagGroups(root, set, tags)
         return ArtworkCommands.stripRefs(root, "character_ids", set)
+    }
+
+    private fun stripRoleFromTagGroups(root: File, deadRoleIds: Set<String>, tags: TagBook?) {
+        if (deadRoleIds.isEmpty()) return
+        if (tags != null) {
+            tags.stripRoleRefs(deadRoleIds)
+        } else if (File(root, "meta/tags.json").isFile) {
+            TagBook.load(root).stripRoleRefs(deadRoleIds)
+        }
     }
 
     /** 删归档文件夹：那批稿件退回「未分类」。系统归档拒绝删除，删实体失败时绝不清引用。 */
@@ -48,10 +59,10 @@ object EntityCommands {
         return ArtworkCommands.stripRef(root, "folder_id", id)
     }
 
-    /** 删画师：稿件上的 artist_id 置空（反查里这批稿会变成「没填画师」） */
+    /** 删画师：稿件上的 artist_id / artist_ids / artist_prices 同步摘掉该画师（合作稿自动递补剩余画师） */
     suspend fun deleteArtist(root: File, artists: ArtistBook, id: String): Int {
         if (!artists.delete(id)) return 0
-        return ArtworkCommands.stripRef(root, "artist_id", id)
+        return ArtworkCommands.stripArtistRef(root, id)
     }
 
     /** 删标签：稿件上的 tag_ids 摘掉这一项 */
@@ -61,11 +72,11 @@ object EntityCommands {
     }
 
     /**
-     * 合并画师：[fromId] 名下的稿件改挂到 [toId]，再删掉 [fromId]。
+     * 合并画师：[fromId] 名下的稿件改挂到 [toId]（含合作稿去重与分账合并），再删掉 [fromId]。
      * 主页链接保留 [toId] 的——它才是「主身份」，[fromId] 的档案随实体一起消失。
      */
     suspend fun mergeArtist(root: File, artists: ArtistBook, fromId: String, toId: String): Int {
-        val n = ArtworkCommands.remapRef(root, "artist_id", fromId, toId)
+        val n = ArtworkCommands.remapArtistRef(root, fromId, toId)
         artists.delete(fromId)
         return n
     }

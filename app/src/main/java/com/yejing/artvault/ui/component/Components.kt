@@ -44,6 +44,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.yejing.artvault.FilmstripCache
 import com.yejing.artvault.Space
 import com.yejing.artvault.Amber
 import com.yejing.artvault.Accent
@@ -88,6 +93,7 @@ fun ChipPill(
     badge: String? = null,
     leading: (@Composable RowScope.() -> Unit)? = null,
     outlined: Boolean = false,
+    singleLine: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -126,12 +132,13 @@ fun ChipPill(
             onLongClick = onLongClick,
         )
     }
+    val pillShape = if (singleLine) RoundedCornerShape(50) else RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .pressBounce(interaction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(50))
+            .clip(pillShape)
             .background(bgColor)
-            .border(1.dp, bdColor, RoundedCornerShape(50))
+            .border(1.dp, bdColor, pillShape)
             .then(clickMod)
             .padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -143,8 +150,8 @@ fun ChipPill(
             style = T.label,
             color = txtColor,
             fontWeight = if (selected || excluded) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip,
         )
         if (badge != null) {
             Text(
@@ -357,6 +364,11 @@ fun EmptyState(
     }
 }
 
+private val ArtCardShape = RoundedCornerShape(12.dp)
+private val FilmStripShape = RoundedCornerShape(8.dp)
+private val FilmStripBg = Color(0xB8181512)
+private val FilmStripBorder = Color(0x38FFFFFF)
+
 /**
  * 网格卡片。3:4 固定格 + 图片 contain，卡面用暗渐变兜住缺边，
  * 竖图横图都不会出现突兀的白块或拉伸。
@@ -371,11 +383,19 @@ fun ArtCard(
     selecting: Boolean = false,
     selected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
-    /** 被其他条目关联指向的次数（>0 时在右下角展示低调徽标，方便翻库时一眼认出服设母图） */
+    /** 被其他条目关联指向的次数（>0 时在左上角展示低调徽标，方便翻库时一眼认出服设母图） */
     backlinkCount: Int = 0,
+    /** 多版本时点击底部胶片条的回调：原地弹出全屏灰底多版本展开浮层 */
+    onExpandVersions: (() -> Unit)? = null,
 ) {
     val v = art.primary
-    val shape = RoundedCornerShape(12.dp)
+    val showFilmstrip = com.yejing.artvault.LocalShowFilmstrip.current
+    val showCardTitle = com.yejing.artvault.LocalShowCardTitle.current
+    val filmVersions = remember(art.versions, v?.id, showFilmstrip) {
+        if (showFilmstrip && art.versions.size > 1) art.versions.filter { it.id != v?.id }.take(4) else emptyList()
+    }
+    val hasFilmstrip = filmVersions.isNotEmpty()
+    val shape = ArtCardShape
     val cardScale by com.yejing.artvault.rememberAppFloatAsState(
         targetValue = if (selecting && selected) 0.955f else 1f,
     )
@@ -453,15 +473,21 @@ fun ArtCard(
             val isDark = ThemeState.palette.isDark
             val badgeBg = if (isDark) Ink60 else CardBg.copy(alpha = 0.88f)
             val badgeBorder = if (isDark) Color.White.copy(alpha = 0.12f) else Outline
-            if (v?.hasAlpha == true && !selecting) {
-                Box(
-                    Modifier
+            if (backlinkCount > 0 && !selecting) {
+                Text(
+                    if (backlinkCount >= 2) "⇄$backlinkCount" else "⇄",
+                    style = T.micro,
+                    fontWeight = FontWeight.Medium,
+                    color = Accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(7.dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(Mint)
-                        .border(2.dp, if (isDark) Ink60 else CardBg.copy(alpha = 0.9f), CircleShape),
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .border(if (isDark) 0.5.dp else 0.8.dp, badgeBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
             }
             if (art.versions.size > 1) {
@@ -470,6 +496,8 @@ fun ArtCard(
                     style = T.micro,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isDark) Color.White else Paper,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
@@ -483,7 +511,7 @@ fun ArtCard(
                 Box(
                     Modifier
                         .align(Alignment.BottomStart)
-                        .padding(7.dp)
+                        .padding(start = 7.dp, bottom = if (hasFilmstrip) 36.dp else 7.dp)
                         .size(14.dp)
                         .clip(CircleShape)
                         .background(badgeBg)
@@ -493,20 +521,44 @@ fun ArtCard(
                     GIcon(GI.Star, Amber, size = 9.dp, filled = true)
                 }
             }
-            if (backlinkCount > 0 && !selecting) {
-                Text(
-                    if (backlinkCount >= 2) "⇄$backlinkCount" else "⇄",
-                    style = T.micro,
-                    fontWeight = FontWeight.Medium,
-                    color = Accent,
+            if (hasFilmstrip) {
+                val expandCb = onExpandVersions ?: com.yejing.artvault.LocalExpandVersions.current?.let { cb -> { cb(art) } }
+                val stripKey = remember(filmVersions) { filmVersions.joinToString("|") { it.blob } }
+                var stripBmp by remember(stripKey) { mutableStateOf(FilmstripCache.getCached(stripKey)) }
+                LaunchedEffect(stripKey) {
+                    val hit = FilmstripCache.getCached(stripKey)
+                    if (hit != null) {
+                        stripBmp = hit
+                    } else {
+                        stripBmp = FilmstripCache.loadOrBuild(stripKey, filmVersions.mapNotNull { lib.thumb(it) })
+                    }
+                }
+                val stripClick = if (!selecting && expandCb != null) {
+                    Modifier.clickable(onClick = expandCb)
+                } else {
+                    Modifier
+                }
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(badgeBg)
-                        .border(if (isDark) 0.5.dp else 0.8.dp, badgeBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                )
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 5.dp, end = 5.dp, bottom = 5.dp)
+                        .aspectRatio(260f / 64f)
+                        .clip(FilmStripShape)
+                        .background(FilmStripBg)
+                        .border(0.5.dp, FilmStripBorder, FilmStripShape)
+                        .then(stripClick),
+                ) {
+                    val bmp = stripBmp
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
             }
             if (selecting) {
                 Box(
@@ -529,52 +581,62 @@ fun ArtCard(
                 }
             }
         }
-        Spacer(Modifier.height(Space.s))
-        // 一行搞定：标题占满剩余宽度，价格靠右。
-        // 日期不印了 —— 网格按收稿月份分组，月份在标头上；逐张印日期既扫不出来也不能用来定位。
-        // 标题就是标题。以前这里回退到世界观名（`worldName ?: "未命名"`），
-        // 后果是「给未命名稿填了世界观，卡片看起来像被改名了」，而详情页仍显示「未命名」。
-        // 世界观是归属关系，不是名称 —— 拿它填标题等于编了一个不存在的数据。
         val title = art.title.ifBlank { "未命名" }
         val price = art.priceTotal // 0 是有效价格（免费稿），null 才是「没填」
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                title,
-                style = T.label,
-                fontWeight = FontWeight.Medium,
-                color = OnMid,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (price != null) {
-                Spacer(Modifier.width(Space.xs))
-                // 0 元是有效价格（免费稿），但「¥0」用琥珀印出来会被读成「标价 0」这种异常值。
-                // 换成薄荷微标「无偿」：形状与价格不同，一眼能分出「这张没花钱」和「这张忘了填价」。
-                // 判断仍是 `!= null` —— 0 依然是有效价格，只是换个渲染方式。
-                if (price == 0L) {
+        val hidePrices = com.yejing.artvault.LocalHidePrices.current
+        val showPriceChip = price != null && !hidePrices
+        if (showCardTitle || showPriceChip || (price != null && hidePrices && showCardTitle)) {
+            Spacer(Modifier.height(Space.s))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showCardTitle) {
                     Text(
-                        "无偿",
-                        style = T.micro,
-                        color = Mint,
+                        title,
+                        style = T.label,
+                        fontWeight = FontWeight.Medium,
+                        color = OnMid,
                         maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MintC)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 } else {
-                    Text(
-                        "¥$price",
-                        style = T.num,
-                        color = Amber,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    Spacer(Modifier.weight(1f))
+                }
+                if (price != null) {
+                    if (showCardTitle) Spacer(Modifier.width(Space.xs))
+                    if (hidePrices) {
+                        if (showCardTitle) {
+                            Text(
+                                "¥****",
+                                style = T.num,
+                                color = Muted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else if (price == 0L) {
+                        Text(
+                            "无偿",
+                            style = T.micro,
+                            color = Mint,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MintC)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    } else {
+                        Text(
+                            "¥$price",
+                            style = T.num,
+                            color = Amber,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }

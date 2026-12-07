@@ -49,6 +49,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -77,6 +80,12 @@ fun ProfileScreen(
     mirrorDone: Int = 0,
     mirrorTotal: Int = 0,
     onSyncMirror: () -> Unit = {},
+    mirrorPolicies: Map<String, MirrorFolderPolicy> = emptyMap(),
+    mirrorAutoCleanExtra: Boolean = false,
+    onMirrorAutoCleanExtra: (Boolean) -> Unit = {},
+    onOpenMirrorRules: () -> Unit = {},
+    onOpenMirrorPreview: () -> Unit = {},
+    onRefreshMirrorCount: () -> Unit = {},
     nameFields: List<String> = Mirror.DEFAULT_FIELDS.map { it.name },
     onNameFields: (List<String>) -> Unit = {},
     /** 回收站里的整槽数与被删的单个版本数（R6 起分开显示，比一个总数更有信息量） */
@@ -91,14 +100,26 @@ fun ProfileScreen(
     lib: Library? = null,
     arts: List<Art> = emptyList(),
     tax: Taxonomy? = null,
+    artists: ArtistBook? = null,
+    tags: TagBook? = null,
     folders: FolderBook? = null,
     names: VaultNames? = null,
     petLabel: String = "附属",
     onPetLabel: (String) -> Unit = {},
+    autoFoldRoleTagGroups: Boolean = true,
+    onAutoFoldRoleTagGroups: (Boolean) -> Unit = {},
+    onTagsChanged: () -> Unit = {},
     themePreset: ThemePreset = ThemePreset.WarmPaper,
     onThemePreset: (ThemePreset) -> Unit = {},
     autoPlayGif: Boolean = true,
     onAutoPlayGif: (Boolean) -> Unit = {},
+    hidePrices: Boolean = false,
+    onHidePrices: (Boolean) -> Unit = {},
+    expandVersions: Boolean = false,
+    onExpandVersions: (Boolean) -> Unit = {},
+    showCardTitle: Boolean = true,
+    showFilmstrip: Boolean = true,
+    onOpenCardDisplay: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -108,8 +129,8 @@ fun ProfileScreen(
     var showPurge by remember { mutableStateOf(false) }
     var showPurgeDelete by remember { mutableStateOf(false) }
     var showPetLabel by remember { mutableStateOf(false) }
-    var showThemePicker by remember { mutableStateOf(false) }
-    var showScreenSense by remember { mutableStateOf(false) }
+    var editingScopeGroup by remember { mutableStateOf<TagGroup?>(null) }
+    var scopeRefreshTick by remember { mutableIntStateOf(0) }
     var senseDebugDump by remember { mutableStateOf(Prefs(ctx).senseDebugDump) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
@@ -119,6 +140,8 @@ fun ProfileScreen(
     val hasCrash = remember(crashTick) { CrashLog.read(ctx) != null }
     var exportingCsv by remember { mutableStateOf(false) }
     var verifying by remember { mutableStateOf(false) }
+    var verifyReport by remember { mutableStateOf<Mirror.VerifyReport?>(null) }
+    var purgeTick by remember { mutableIntStateOf(0) }
     val versionName = remember(ctx) {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "—"
     }
@@ -154,8 +177,28 @@ fun ProfileScreen(
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp, bottom = 14.dp)) {
-            Text("我的", style = T.display, color = Paper, modifier = Modifier.padding(horizontal = 20.dp))
+        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp, bottom = 12.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text("我的", style = T.display, color = Paper)
+                Spacer(Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 3.dp)) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (demo) Accent else Mint),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "${if (demo) "演示数据" else "本地库"} · $count 件 · ${sizeText(libSize)}",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                }
+            }
         }
         HairLine(color = OutlineSoft)
 
@@ -175,7 +218,7 @@ fun ProfileScreen(
                     .clip(RoundedCornerShape(18.dp))
                     .background(CardBg)
                     .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
-                    .padding(18.dp),
+                    .padding(16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -189,7 +232,7 @@ fun ProfileScreen(
                         if (demo) "演示数据" else "本地库",
                         style = T.body,
                         color = if (demo) Accent else Mint,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.weight(1f))
                     Text("$count 件 · ${sizeText(libSize)}", style = T.num, color = Muted)
@@ -213,7 +256,7 @@ fun ProfileScreen(
                         softWrap = false,
                     )
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Space.s),
                     verticalArrangement = Arrangement.spacedBy(Space.s),
@@ -232,35 +275,81 @@ fun ProfileScreen(
                 )
             }
 
-            SectionLabel("设置与导出")
+            // ── 库统计 Bento 卡（4×2 网格，稿件/版本口径严格不含非稿件，若有非稿件单独注明）──
+            val artVersionTotal = remember(arts) { arts.filter { it.counted }.sumOf { it.versions.size } }
+            val nonArtCount = remember(arts) { arts.count { !it.counted } }
+            val nonArtVerTotal = remember(arts) { arts.filter { !it.counted }.sumOf { it.versions.size } }
+            val worldCount = tax?.worlds?.size ?: 0
+            val roleCount = tax?.roles?.size ?: 0
+            val artistCount = artists?.all?.size ?: 0
+            val tagCount = tags?.all?.size ?: 0
+            val folderCount = folders?.all?.size ?: 0
+            val trashTotal = trashSlots + trashVersions
+            Spacer(Modifier.height(10.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(CardBg)
                     .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Row(Modifier.fillMaxWidth()) {
+                    ProfileStatCell("$count", "稿件", Modifier.weight(1f))
+                    ProfileStatCell("$artVersionTotal", "稿件版本", Modifier.weight(1f))
+                    ProfileStatCell("$worldCount", "世界观", Modifier.weight(1f))
+                    ProfileStatCell("$roleCount", "角色", Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    ProfileStatCell("$artistCount", "画师", Modifier.weight(1f))
+                    ProfileStatCell("$tagCount", "标签", Modifier.weight(1f))
+                    ProfileStatCell("$folderCount", "文件夹", Modifier.weight(1f))
+                    ProfileStatCell("$trashTotal", "回收站", Modifier.weight(1f))
+                }
+                if (nonArtCount > 0) {
+                    HairLine(color = OutlineSoft)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("非稿件（制品 / 制图等）", style = T.micro, color = Muted, modifier = Modifier.weight(1f))
+                        Text("$nonArtCount 件 · $nonArtVerTotal 版", style = T.num, color = OnMid)
+                    }
+                }
+            }
+
+            SectionLabel("设置与导出")
+            SubGroupCard {
                 SettingRow(
                     "主题配色",
                     trailing = { ValuePill("${themePreset.label} ›") },
-                    onClick = { showThemePicker = true },
+                    onClick = { subPage = ProfileSub.Theme },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "附属角色标签",
+                    sub = "附属角色在角色页显示的自定义文字",
                     trailing = { ValuePill("$petLabel ›") },
                     onClick = { showPetLabel = true },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
+                    "标签分组与选标联动",
+                    sub = "选标时按角色分组折叠",
+                    trailing = {
+                        ValuePill(if (autoFoldRoleTagGroups) "联动折叠 ›" else "全部展开 ›")
+                    },
+                    onClick = { subPage = ProfileSub.TagGapRules },
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
                     "屏幕取字",
+                    sub = "无障碍服务 · 手动点悬浮球读一次",
                     trailing = { ValuePill(if (senseOn) "已开启 ›" else "未开启 ›") },
-                    onClick = { showScreenSense = true },
+                    onClick = { subPage = ProfileSub.ScreenSense },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "相册与导出",
+                    sub = "按文件夹分目录摊开，一个版本一张",
                     trailing = {
                         ValuePill(
                             when {
@@ -279,18 +368,26 @@ fun ProfileScreen(
                     trailing = { CompactSwitch(checked = autoPlayGif) },
                     onClick = { onAutoPlayGif(!autoPlayGif) },
                 )
+                HairLine(color = OutlineSoft)
+                val displaySummary = buildList {
+                    if (!showCardTitle) add("隐藏标题")
+                    if (hidePrices) add("隐藏金额")
+                    if (!showFilmstrip) add("关胶片条")
+                    if (expandVersions) add("摊开版本")
+                }.joinToString(" · ").ifEmpty { "默认" }
+                SettingRow(
+                    "卡片与列表显示",
+                    sub = "标题 / 金额 / 胶片条 / 摊开版本",
+                    trailing = { ValuePill("$displaySummary ›") },
+                    onClick = onOpenCardDisplay,
+                )
             }
 
             SectionLabel("数据与维护")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
+            SubGroupCard {
                 SettingRow(
                     "操作历史",
+                    sub = "只记内容改动 · 最近 5 步",
                     trailing = { ValuePill(if (undoSteps > 0) "可撤 $undoSteps 步 ›" else "暂无 ›") },
                     enabled = root != null,
                     onClick = if (root != null) onOpenHistory else null,
@@ -298,6 +395,7 @@ fun ProfileScreen(
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "回收站",
+                    sub = "删除的槽位与版本，图片文件保留",
                     trailing = {
                         ValuePill(
                             when {
@@ -313,31 +411,34 @@ fun ProfileScreen(
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
-                    "图像识别与检测",
-                    trailing = { ValuePill("识别 · 查重 ›") },
+                    "视觉识别与索引",
+                    sub = "色卡找图与离线 OCR 图上文字识别",
+                    trailing = { ValuePill("管理 ›") },
                     enabled = lib != null && arts.isNotEmpty(),
-                    onClick = if (lib != null && arts.isNotEmpty()) {
-                        { subPage = ProfileSub.VisionTools }
-                    } else null,
+                    onClick = if (lib != null && arts.isNotEmpty()) onOpenVisionIndex else null,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "相似 / 重复图检测",
+                    sub = "纯本地感知哈希，揪出转发压缩或微裁导致的疑似重图",
+                    trailing = { ValuePill("扫描 ›") },
+                    enabled = lib != null && arts.size >= 2,
+                    onClick = if (lib != null && arts.size >= 2) onOpenSimilar else null,
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "维护与清理",
+                    sub = "一致性体检、无效图片清理与崩溃日志",
                     trailing = { ValuePill(if (hasCrash) "有崩溃日志 ›" else "工具 ›", warn = hasCrash) },
                     onClick = { subPage = ProfileSub.Maintenance },
                 )
             }
 
             SectionLabel("关于")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
+            SubGroupCard {
                 SettingRow(
                     "关于稿仓",
+                    sub = "版本信息、开源协议与隐私说明",
                     trailing = { ValuePill("v$versionName ›") },
                     onClick = { subPage = ProfileSub.About },
                 )
@@ -348,159 +449,1061 @@ fun ProfileScreen(
     // ── 可复用二级页面层：说明性文字全部收敛进对应二级页，保持「我的」主页干净清爽 ──
     AppSlidePageHost(activeKey = subPage?.name, modifier = Modifier.fillMaxSize()) { subKey ->
     when (runCatching { ProfileSub.valueOf(subKey) }.getOrNull()) {
-        ProfileSub.AlbumExport -> ProfileSubPage(
-            title = "相册与导出",
-            subtitle = "系统相册镜像同步、文件命名与账单导出",
+        ProfileSub.Theme -> ProfileSubPage(
+            title = "主题配色",
+            subtitle = "2 套浅色 + 2 套深色，切换后立即生效",
             onBack = { subPage = null },
         ) {
+            val presets = ThemePreset.entries
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                presets.chunked(2).forEach { pair ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { preset ->
+                            val active = preset == themePreset
+                            val p = preset.palette
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardBg)
+                                    .border(
+                                        width = if (active) 1.5.dp else 1.dp,
+                                        color = if (active) Accent else OutlineSoft,
+                                        shape = RoundedCornerShape(16.dp),
+                                    )
+                                    .clickable { onThemePreset(preset) }
+                                    .padding(10.dp),
+                            ) {
+                                // 迷你界面色块预览
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(78.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.ink)
+                                        .border(1.dp, p.outline, RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                ) {
+                                    Column {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth(0.56f)
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(p.paper),
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth(0.80f)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(p.muted),
+                                        )
+                                    }
+                                    Row(
+                                        Modifier.align(Alignment.BottomStart),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(Modifier.size(14.dp).clip(CircleShape).background(p.accent))
+                                        Box(Modifier.size(14.dp).clip(CircleShape).background(p.amber))
+                                        Box(Modifier.size(14.dp).clip(CircleShape).background(p.mint))
+                                    }
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .width(42.dp)
+                                            .height(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(p.cardBg)
+                                            .border(1.dp, p.outline, RoundedCornerShape(6.dp)),
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        preset.label,
+                                        style = T.body,
+                                        color = Paper,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    if (active) {
+                                        Text(
+                                            "当前",
+                                            style = T.micro,
+                                            color = Accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(AccentC)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(preset.sub, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("切换时整页配色平滑过渡，不闪白。", style = T.micro, color = Muted, modifier = Modifier.padding(horizontal = 2.dp))
+
+            SectionLabel("预览 · 当前：${themePreset.label}")
+            val sampleArt = remember(arts) { arts.firstOrNull { it.primary != null } }
+            val sampleThumb = remember(sampleArt, lib) { sampleArt?.primary?.let { lib?.thumb(it) } }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .width(64.dp)
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (sampleThumb != null) {
+                            AsyncImage(
+                                model = sampleThumb,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text("稿", style = T.titleSm, color = Muted)
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            sampleArt?.title?.ifBlank { "示例稿件" } ?: "示例稿件",
+                            style = T.body,
+                            color = Paper,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            ProfileMiniBadge("#插图", Accent, AccentC)
+                            ProfileMiniBadge("稿件", Mint, MintC)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val pVal = sampleArt?.priceTotal
+                            Text(
+                                when {
+                                    hidePrices -> "¥****"
+                                    pVal != null -> "¥$pVal"
+                                    else -> "¥2,880"
+                                },
+                                style = T.titleSm,
+                                color = Amber,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            ProfileMiniBadge("配色预览", OnMid, CHigh)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                HairLine(color = OutlineSoft)
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProfileMiniBadge("主按钮", OnAccent, Accent)
+                    ProfileMiniBadge("次要", Accent, AccentC)
+                    ProfileMiniBadge("常规", OnMid, CHigh)
+                    ProfileMiniBadge("删除", Warn, WarnC)
+                    ProfileMiniBadge("¥ 价格", Amber, AmberC)
+                    ProfileMiniBadge("推断", Mint, MintC)
+                }
+            }
+        }
+
+        ProfileSub.ScreenSense -> {
+            var shizukuTick by remember { mutableIntStateOf(0) }
+            var shizukuBusy by remember { mutableStateOf(false) }
+            var shizukuAuto by remember { mutableStateOf(Prefs(ctx).shizukuAutoSense) }
+            DisposableEffect(Unit) {
+                val permListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { reqCode, _ ->
+                    if (reqCode == ShizukuSense.REQ_CODE) shizukuTick++
+                }
+                val binderListener = rikka.shizuku.Shizuku.OnBinderReceivedListener { shizukuTick++ }
+                val deadListener = rikka.shizuku.Shizuku.OnBinderDeadListener { shizukuTick++ }
+                runCatching {
+                    rikka.shizuku.Shizuku.addRequestPermissionResultListener(permListener)
+                    rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(binderListener)
+                    rikka.shizuku.Shizuku.addBinderDeadListener(deadListener)
+                }
+                onDispose {
+                    runCatching {
+                        rikka.shizuku.Shizuku.removeRequestPermissionResultListener(permListener)
+                        rikka.shizuku.Shizuku.removeBinderReceivedListener(binderListener)
+                        rikka.shizuku.Shizuku.removeBinderDeadListener(deadListener)
+                    }
+                }
+            }
+            val shizukuStatus = remember(shizukuTick, senseTick) { ShizukuSense.status() }
+
+            ProfileSubPage(
+                title = "屏幕取字",
+                subtitle = "无障碍服务 · 手动点一次读一次",
+                onBack = { subPage = null },
+            ) {
+                // 状态主卡
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (senseOn) Mint else Muted),
+                        )
+                        Spacer(Modifier.width(Space.s))
+                        Text(
+                            if (senseOn) "无障碍服务已开启" else "无障碍服务未开启",
+                            style = T.body,
+                            color = Paper,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        ProfileMiniBadge(
+                            text = if (senseOn) "已开启" else "未开启",
+                            fg = if (senseOn) Mint else Muted,
+                            bg = if (senseOn) MintC else CHigh,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "通过无障碍服务自动填入稿件信息：仅在你手动点击悬浮球时读取一次当前屏幕文本，不会监听输入或联网。",
+                        style = T.bodySm,
+                        color = OnMid,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "目前仅适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息；长按悬浮球可暂时收起。",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                // Shizuku 一键拉起 / 自动保活卡
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Shizuku 免手动保活", style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        when (shizukuStatus) {
+                            ShizukuSense.Status.Ready -> ProfileMiniBadge("已授权", Mint, MintC)
+                            ShizukuSense.Status.NeedPermission -> ProfileMiniBadge("待授权", Amber, AmberC)
+                            ShizukuSense.Status.Unavailable -> ProfileMiniBadge("未运行", Muted, CHigh)
+                        }
+                    }
+                    Text(
+                        "部分系统在关闭 App 后会自动关掉无障碍。授权 Shizuku 后，可一键开启/关闭无障碍，并在每次打开稿仓时自动恢复悬浮球，无需再反复去系统设置里找。",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        when (shizukuStatus) {
+                            ShizukuSense.Status.Unavailable -> {
+                                ChipPill("重新检测 Shizuku") {
+                                    shizukuTick++
+                                    if (ShizukuSense.status() == ShizukuSense.Status.Unavailable) {
+                                        toast(ctx, "未检测到 Shizuku 服务，请先在 Shizuku App 中启动服务")
+                                    }
+                                }
+                            }
+                            ShizukuSense.Status.NeedPermission -> {
+                                ChipPill("申请 Shizuku 授权", selected = true) {
+                                    ShizukuSense.requestPermission()
+                                }
+                            }
+                            ShizukuSense.Status.Ready -> {
+                                if (!senseOn) {
+                                    ChipPill(if (shizukuBusy) "开启中…" else "用 Shizuku 一键开启", selected = true) {
+                                        if (shizukuBusy) return@ChipPill
+                                        shizukuBusy = true
+                                        scope.launch {
+                                            val ok = ShizukuSense.enableScreenSense(ctx)
+                                            if (ok) {
+                                                shizukuAuto = true
+                                                Prefs(ctx).shizukuAutoSense = true
+                                                kotlinx.coroutines.delay(250)
+                                                senseTick++
+                                                toast(ctx, "已通过 Shizuku 开启屏幕取字")
+                                            } else {
+                                                toast(ctx, "Shizuku 开启失败，请检查 Shizuku 服务状态")
+                                            }
+                                            shizukuBusy = false
+                                        }
+                                    }
+                                } else {
+                                    ChipPill(if (shizukuBusy) "关闭中…" else "用 Shizuku 一键关闭") {
+                                        if (shizukuBusy) return@ChipPill
+                                        shizukuBusy = true
+                                        scope.launch {
+                                            val ok = ShizukuSense.disableScreenSense(ctx)
+                                            if (ok) {
+                                                kotlinx.coroutines.delay(250)
+                                                senseTick++
+                                                toast(ctx, "已关闭屏幕取字")
+                                            } else {
+                                                toast(ctx, "关闭失败")
+                                            }
+                                            shizukuBusy = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (shizukuStatus == ShizukuSense.Status.Ready) {
+                        HairLine(color = OutlineSoft)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val next = !shizukuAuto
+                                    shizukuAuto = next
+                                    Prefs(ctx).shizukuAutoSense = next
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("启动稿仓时自动拉起屏幕取字", style = T.bodySm, color = Paper)
+                                Text("检测到无障碍被系统关闭时自动恢复", style = T.micro, color = Muted)
+                            }
+                            Spacer(Modifier.width(Space.s))
+                            CompactSwitch(checked = shizukuAuto)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                // 悬浮球说明卡
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取", color = OnAccent, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("悬浮球", style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(2.dp))
+                            Text("点一下读屏 · 长按收起 · 可拖动 · 详情页里球上变「记」", style = T.micro, color = Muted)
+                        }
+                        if (senseOn) {
+                            ChipPill("重新显示", selected = true) {
+                                ScreenSenseService.requestShowBall(ctx)
+                                toast(ctx, "已重新显示悬浮球")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ProfileMiniBadge("✓ 读到了", Mint, MintC)
+                        ProfileMiniBadge("? 没认出", OnMid, CHigh)
+                        ProfileMiniBadge("✕ 读不到界面", Warn, WarnC)
+                        ProfileMiniBadge("0 空界面", OnMid, CHigh)
+                    }
+                }
+
+                if (!senseOn && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AmberC)
+                            .border(1.dp, Amber.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Android 13+ 手动开启提示：若系统无障碍开关置灰并提示「受限设置」，可直接使用上方 Shizuku 一键开启，或进入应用信息页点右上角 ⋮ 选择「允许受限设置」后再手动开启。",
+                            style = T.micro,
+                            color = Paper,
+                        )
+                        ChipPill("前往应用信息", selected = true) {
+                            runCatching {
+                                ctx.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.fromParts("package", ctx.packageName, null),
+                                    ),
+                                )
+                            }.onFailure {
+                                toast(ctx, "无法打开应用信息页，请在系统设置→应用管理中手动打开")
+                            }
+                        }
+                    }
+                }
+
+                SectionLabel("调试与设置")
+                SubGroupCard {
+                    SettingRow(
+                        "保存未识别调试快照 (.debug)",
+                        sub = "仅排查识别规则时开启，只留最近 5 份",
+                        trailing = { CompactSwitch(checked = senseDebugDump) },
+                        onClick = {
+                            val next = !senseDebugDump
+                            senseDebugDump = next
+                            Prefs(ctx).senseDebugDump = next
+                        },
+                    )
+                    HairLine(color = OutlineSoft)
+                    SettingRow(
+                        "无障碍设置",
+                        sub = if (senseOn) "已开启 · 可随时关闭" else "前往系统无障碍中开启「稿仓屏幕取字」",
+                        trailing = { ValuePill(if (senseOn) "前往 ›" else "去开启 ›") },
+                        onClick = { ScreenSenseService.openSettings(ctx) },
+                    )
+                }
+            }
+        }
+
+        ProfileSub.TagGapRules -> ProfileSubPage(
+            title = "标签分组与选标联动",
+            subtitle = "配置分组适用角色与选标签时的自动折叠行为",
+            onBack = { subPage = null },
+        ) {
+            val groupList = remember(tags?.groups, scopeRefreshTick) { tags?.groups.orEmpty() }
+
+            SectionLabel("角色专属分组联动模式")
             SubGroupCard {
                 SettingRow(
-                    "同步到相册",
-                    value = when {
-                        mirrorBusy && mirrorTotal > 0 -> "$mirrorDone / $mirrorTotal"
-                        mirrorBusy -> "准备中…"
-                        mirrorCount > 0 -> "$mirrorCount 个文件"
-                        else -> "未同步"
+                    "联动折叠（推荐）",
+                    sub = "在编辑、建档与批量赋值选标签时，自动折叠非当前出场角色的专属标签分组（仍可手动点开）。",
+                    trailing = {
+                        if (autoFoldRoleTagGroups) ValuePill("当前使用")
                     },
-                    sub = "按文件夹分目录摊开，一个版本一张；系统图库就能当相册翻",
-                    enabled = !mirrorBusy && root != null,
-                    onClick = if (!mirrorBusy && root != null) onSyncMirror else null,
+                    onClick = { onAutoFoldRoleTagGroups(true) },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
-                    "文件名字段",
-                    value = Mirror.fieldsOf(nameFields)
-                        .joinToString("·") { it.label }
-                        .ifBlank { "仅日期" },
-                    sub = "可自定义字段与顺序；改完要重新同步一次，文件名才会跟着变",
-                    onClick = { showNameFields = true },
+                    "始终同权展开",
+                    sub = "选标签与筛选面板始终展开全部标签分组，不按出场角色自动折叠。",
+                    trailing = {
+                        if (!autoFoldRoleTagGroups) ValuePill("当前使用")
+                    },
+                    onClick = { onAutoFoldRoleTagGroups(false) },
                 )
-                if (root != null && lib != null && tax != null && folders != null) {
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("标签分组适用角色范围")
+            if (groupList.isEmpty()) {
+                SubGroupCard {
+                    SettingRow(
+                        "还没有创建标签分组",
+                        sub = "可在「分类 → 标签」中新建分组，再为角色专属标签设置适用角色；复杂组合查漏请使用筛选面板的「高级条件」与同步预设。",
+                    )
+                }
+            } else {
+                SubGroupCard {
+                    groupList.forEachIndexed { idx, g ->
+                        if (idx > 0) HairLine(color = OutlineSoft)
+                        val scopeLabel = if (g.roleIds.isEmpty()) {
+                            "全局通用 ›"
+                        } else {
+                            val rNames = tax?.let { tx -> g.roleIds.mapNotNull { tx.roleName(it) } }.orEmpty()
+                            val joined = rNames.joinToString("·").ifBlank { "${g.roleIds.size}个角色" }
+                            "仅:$joined ›"
+                        }
+                        SettingRow(
+                            title = g.name,
+                            trailing = { ValuePill(scopeLabel) },
+                            onClick = if (tags?.writable == true && tax != null) {
+                                { editingScopeGroup = g }
+                            } else null,
+                        )
+                    }
+                }
+            }
+        }
+        ProfileSub.AlbumExport -> {
+            var diskTick by remember { mutableIntStateOf(0) }
+            var confirmCleanExtra by remember { mutableStateOf<List<String>?>(null) }
+            var cleaningExtra by remember { mutableStateOf(false) }
+
+            // 每次进入「相册与导出」自动轻量对账：剔除已被手动删除的文件记录，确保进度与统计真实反映磁盘现状
+            androidx.compose.runtime.LaunchedEffect(root, diskTick) {
+                if (root != null) {
+                    val dropped = withContext(Dispatchers.IO) { Mirror.reconcileManifest(root) }
+                    if (dropped > 0) onRefreshMirrorCount()
+                }
+            }
+
+            val plannedTotal = remember(arts, mirrorPolicies) {
+                arts.sumOf { a ->
+                    when (Mirror.effectivePolicy(Mirror.folderKeyOf(a), a.kind == ArtKind.NonArt, mirrorPolicies)) {
+                        MirrorFolderPolicy.ALL_VERSIONS -> a.versions.size
+                        MirrorFolderPolicy.PRIMARY_ONLY -> if (a.primary != null) 1 else 0
+                        MirrorFolderPolicy.EXCLUDE -> 0
+                    }
+                }
+            }
+            val exportedByKind by produceState(0 to 0, root, arts, mirrorCount, mirrorBusy, diskTick) {
+                value = if (root == null) 0 to 0 else withContext(Dispatchers.IO) {
+                    Mirror.exportedCountsByKind(root, arts)
+                }
+            }
+            val artExported = exportedByKind.first
+            val nonArtExported = exportedByKind.second
+            val totalExported = artExported + nonArtExported
+            val unexported = (plannedTotal - totalExported).coerceAtLeast(0)
+            val progressFrac = if (plannedTotal > 0) (totalExported.toFloat() / plannedTotal).coerceIn(0f, 1f) else 0f
+            val folderBreakdown by produceState(emptyList<Pair<String, Int>>(), root, mirrorCount, mirrorBusy, diskTick) {
+                value = if (root == null) emptyList() else withContext(Dispatchers.IO) { Mirror.folderCounts(root) }
+            }
+            val activeFields = remember(nameFields) { Mirror.fieldsOf(nameFields) }
+            val previewName = remember(activeFields) {
+                activeFields.joinToString("_") { it.sample }.let { if (it.isBlank()) "（空）" else "$it.png" }
+            }
+            val ruleSummary = remember(folders?.all, mirrorPolicies) {
+                val fBook = folders
+                if (fBook == null) "管理规则"
+                else {
+                    val keys = fBook.artworkFolders.map { it.id to false } +
+                        (Mirror.KEY_UNSORTED_ART to false) +
+                        fBook.nonArtFolders.map { it.id to true }
+                    var allN = 0
+                    var priN = 0
+                    var excN = 0
+                    keys.forEach { (k, nonArt) ->
+                        when (Mirror.effectivePolicy(k, nonArt, mirrorPolicies)) {
+                            MirrorFolderPolicy.ALL_VERSIONS -> allN++
+                            MirrorFolderPolicy.PRIMARY_ONLY -> priN++
+                            MirrorFolderPolicy.EXCLUDE -> excN++
+                        }
+                    }
+                    buildList {
+                        if (allN > 0) add("全版 $allN")
+                        if (priN > 0) add("仅主图 $priN")
+                        if (excN > 0) add("不导 $excN")
+                    }.joinToString(" · ").ifEmpty { "默认" }
+                }
+            }
+
+            ProfileSubPage(
+                title = "相册与导出",
+                subtitle = "按文件夹三态管理导出范围，先预览变更再同步",
+                onBack = { subPage = null },
+            ) {
+                // 同步概览卡
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("同步到相册", style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        if (root != null) {
+                            Text(
+                                "刷新磁盘状态",
+                                style = T.micro,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AccentC)
+                                    .clickable {
+                                        scope.launch {
+                                            val dropped = withContext(Dispatchers.IO) { Mirror.reconcileManifest(root) }
+                                            diskTick++
+                                            onRefreshMirrorCount()
+                                            toast(
+                                                ctx,
+                                                if (dropped > 0) "已同步磁盘状态，剔除 $dropped 条已手动删除记录"
+                                                else "磁盘状态已是最新",
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("计划内已导出 / 计划总数", style = T.micro, color = Muted)
+                        Spacer(Modifier.weight(1f))
+                        Text("$totalExported / $plannedTotal", style = T.num, color = Paper)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(CHigh),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(progressFrac)
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(Mint),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfileMetricCell("已导稿件", "$artExported", Mint, Modifier.weight(1f))
+                        ProfileMetricCell("待补导", "$unexported", if (unexported > 0) Amber else Paper, Modifier.weight(1f))
+                        ProfileMetricCell("已导非稿件", "$nonArtExported", OnMid, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val btnLabel = when {
+                        mirrorBusy && mirrorTotal > 0 -> "正在同步 ($mirrorDone / $mirrorTotal)…"
+                        mirrorBusy -> "正在准备同步…"
+                        else -> "预览变更并同步到相册"
+                    }
+                    com.yejing.artvault.ui.component.PrimaryButton(
+                        text = btnLabel,
+                        loading = mirrorBusy,
+                        enabled = !mirrorBusy && root != null,
+                        onClick = onOpenMirrorPreview,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "先进入全屏变更预览确认新增、覆盖与清理清单，再开始写入；原图与缩略图不动，只写「相册/」目录。",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                }
+
+                SectionLabel("导出策略与清理")
+                SubGroupCard {
+                    SettingRow(
+                        "导出范围与文件夹规则",
+                        sub = "按文件夹独立设置「全部版本 / 仅主图 / 不导出」",
+                        trailing = { ValuePill("$ruleSummary ›") },
+                        enabled = folders != null,
+                        onClick = if (folders != null) onOpenMirrorRules else null,
+                    )
                     HairLine(color = OutlineSoft)
                     SettingRow(
-                        "校验相册",
-                        value = if (verifying) "校验中…" else null,
-                        sub = "按内容哈希核对已导出文件，只读不改动文件",
-                        enabled = !verifying && !mirrorBusy,
-                        onClick = if (!verifying && !mirrorBusy) {
+                        "同步时自动清理多余文件",
+                        sub = "删除「相册/」下不在本次计划内的文件（直接释放空间，不进系统最近删除）",
+                        trailing = { CompactSwitch(checked = mirrorAutoCleanExtra) },
+                        onClick = { onMirrorAutoCleanExtra(!mirrorAutoCleanExtra) },
+                    )
+                }
+
+                SectionLabel("镜像清单 · meta/mirror.json")
+                SubGroupCard {
+                    ProfileKvRow("记录条数", "$mirrorCount 条（artId:verId → 相对路径）")
+                    HairLine(color = OutlineSoft)
+                    ProfileKvRow("相册根目录", "相册/")
+                    HairLine(color = OutlineSoft)
+                    ProfileKvRow("覆盖文件夹", "${folderBreakdown.size} 个")
+                }
+                if (folderBreakdown.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        folderBreakdown.forEach { (dirName, cnt) ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(dirName, style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
+                                Text("$cnt 个文件", style = T.num, color = OnMid)
+                            }
+                        }
+                    }
+                }
+
+                SectionLabel("文件名字段 · 至少留 1 个")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        activeFields.forEach { f ->
+                            ChipPill(f.label, selected = true, onClick = { showNameFields = true })
+                        }
+                        ChipPill("调整字段 / 顺序", onClick = { showNameFields = true })
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("预览", style = T.micro, color = Muted)
+                    Spacer(Modifier.height(4.dp))
+                    Text(previewName, style = T.num, color = Paper)
+                    Spacer(Modifier.height(6.dp))
+                    Text("可自定义字段与顺序；改完要重新同步一次。", style = T.micro, color = Muted)
+                }
+
+                SectionLabel("核对与导出")
+                SubGroupCard {
+                    if (root != null && lib != null && tax != null && folders != null) {
+                        val vr = verifyReport
+                        SettingRow(
+                            "校验相册",
+                            sub = "按内容哈希核对已导出文件并扫描多余旧文件，只读不改动",
+                            trailing = {
+                                ValuePill(
+                                    text = when {
+                                        verifying -> "校验中…"
+                                        vr != null && vr.clean -> "全部一致 (${vr.ok}) ›"
+                                        vr != null -> "异常 ${vr.mismatch.size + vr.missing.size + vr.extra.size} 处 ›"
+                                        else -> "开始校验 ›"
+                                    },
+                                    warn = vr != null && !vr.clean,
+                                )
+                            },
+                            enabled = !verifying && !mirrorBusy,
+                            onClick = if (!verifying && !mirrorBusy) {
+                                {
+                                    verifying = true
+                                    scope.launch {
+                                        val r = withContext(Dispatchers.IO) {
+                                            val freshArts = lib.load()
+                                            val freshTax = Taxonomy(File(root, "meta/taxonomy.json")).load()
+                                            val freshFolders = FolderBook.load(root)
+                                            Mirror.verify(
+                                                root = root,
+                                                lib = lib,
+                                                arts = freshArts,
+                                                tax = freshTax,
+                                                folders = freshFolders,
+                                                fields = Mirror.fieldsOf(nameFields),
+                                                policies = mirrorPolicies,
+                                            )
+                                        }
+                                        verifying = false
+                                        verifyReport = r
+                                        diskTick++
+                                        onRefreshMirrorCount()
+                                        toast(
+                                            ctx,
+                                            if (r.clean) "校验通过：${r.ok} 个文件全部一致"
+                                            else "一致 ${r.ok} · 不一致 ${r.mismatch.size} · 缺失 ${r.missing.size} · 多余 ${r.extra.size}",
+                                        )
+                                    }
+                                }
+                            } else null,
+                        )
+                        HairLine(color = OutlineSoft)
+                    }
+                    SettingRow(
+                        "导出账单 CSV",
+                        sub = "到库根目录 · UTF-8 BOM，Excel 可直接打开",
+                        trailing = { ValuePill(if (exportingCsv) "导出中…" else "导出 ›") },
+                        enabled = root != null && tax != null && folders != null && names != null && !exportingCsv,
+                        onClick = if (root != null && tax != null && folders != null && names != null && !exportingCsv) {
                             {
-                                verifying = true
+                                exportingCsv = true
                                 scope.launch {
-                                    val r = Mirror.verify(
-                                        root = root,
-                                        lib = lib,
-                                        arts = arts,
-                                        tax = tax,
-                                        folders = folders,
-                                        fields = Mirror.fieldsOf(nameFields),
-                                    )
-                                    verifying = false
-                                    toast(
-                                        ctx,
-                                        "一致 ${r.ok} · 不一致 ${r.mismatch.size} · 缺失 ${r.missing.size}" +
-                                            if (r.unchecked > 0) " · 未校验 ${r.unchecked}" else "",
-                                    )
+                                    val res = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            CsvExport.exportLedger(root, arts, tax, names, folders)
+                                        }
+                                    }
+                                    exportingCsv = false
+                                    res.onSuccess { f -> toast(ctx, "已导出：${f.name}") }
+                                        .onFailure { e -> toast(ctx, "导出失败：${e.message ?: "未知错误"}") }
                                 }
                             }
                         } else null,
                     )
                 }
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "导出账单 CSV",
-                    trailing = { ValuePill(if (exportingCsv) "导出中…" else "导出 ›") },
-                    sub = "导出全部稿件与价格明细到库根目录（UTF-8 BOM，Excel 可直接打开）",
-                    enabled = root != null && tax != null && folders != null && names != null && !exportingCsv,
-                    onClick = if (root != null && tax != null && folders != null && names != null && !exportingCsv) {
-                        {
-                            exportingCsv = true
-                            scope.launch {
-                                val res = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        CsvExport.exportLedger(root, arts, tax, names, folders)
-                                    }
-                                }
-                                exportingCsv = false
-                                res.onSuccess { f -> toast(ctx, "已导出：${f.name}") }
-                                    .onFailure { e -> toast(ctx, "导出失败：${e.message ?: "未知错误"}") }
+
+                // 详细校验报告卡（点击「校验相册」后原地展开完整明细）
+                verifyReport?.let { vr ->
+                    SectionLabel("相册校验报告 · 共核对 ${vr.total} 个文件")
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (vr.clean) "全部一致" else "发现 ${vr.mismatch.size + vr.missing.size + vr.extra.size} 处差异",
+                                style = T.body,
+                                color = if (vr.clean) Mint else Paper,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            ProfileMiniBadge(
+                                text = if (vr.clean) "通过" else "需关注",
+                                fg = if (vr.clean) Mint else Warn,
+                                bg = if (vr.clean) MintC else WarnC,
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ProfileMiniBadge("一致 ${vr.ok}", Mint, MintC)
+                            if (vr.mismatch.isNotEmpty()) ProfileMiniBadge("内容不一致 ${vr.mismatch.size}", Warn, WarnC)
+                            if (vr.missing.isNotEmpty()) ProfileMiniBadge("缺失 ${vr.missing.size}", Amber, AmberC)
+                            if (vr.extra.isNotEmpty()) ProfileMiniBadge("多余文件 ${vr.extra.size}", OnMid, CHigh)
+                            if (vr.unchecked > 0) ProfileMiniBadge("仅比大小 ${vr.unchecked}", OnMid, CHigh)
+                        }
+                        if (vr.clean) {
+                            Text(
+                                "所有计划导出的文件均存在且 SHA-256 哈希与库内原图完全一致，相册目录内无多余残留文件。",
+                                style = T.micro,
+                                color = Muted,
+                            )
+                        } else {
+                            if (vr.mismatch.isNotEmpty()) {
+                                VerifyIssueListBlock("内容不一致（长度或哈希不符）", vr.mismatch, Warn)
+                            }
+                            if (vr.missing.isNotEmpty()) {
+                                VerifyIssueListBlock("缺失文件（尚未导出或已被外部删除）", vr.missing, Amber)
+                            }
+                            if (vr.extra.isNotEmpty()) {
+                                VerifyIssueListBlock("相册多余文件（不在当前导出计划内）", vr.extra, OnMid)
                             }
                         }
-                    } else null,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChipPill("复制完整报告") {
+                                clip.setText(androidx.compose.ui.text.AnnotatedString(vr.text()))
+                                toast(ctx, "已复制相册校验报告")
+                            }
+                            if (!vr.clean && !mirrorBusy && root != null && (vr.mismatch.isNotEmpty() || vr.missing.isNotEmpty())) {
+                                ChipPill("预览并同步修复", selected = true, onClick = onOpenMirrorPreview)
+                            }
+                            if (vr.extra.isNotEmpty() && !mirrorBusy && root != null) {
+                                ChipPill("清理这 ${vr.extra.size} 个多余文件") {
+                                    confirmCleanExtra = vr.extra
+                                }
+                            }
+                        }
+                    }
+                }
+
+                confirmCleanExtra?.let { extraPaths ->
+                    AlertDialog(
+                        onDismissRequest = { if (!cleaningExtra) confirmCleanExtra = null },
+                        containerColor = CardBg,
+                        shape = RoundedCornerShape(24.dp),
+                        title = { Text("清理 ${extraPaths.size} 个多余文件？", style = T.titleSm, color = Paper) },
+                        text = {
+                            Text(
+                                "会直接删除「相册/」内不在当前导出计划里的 ${extraPaths.size} 个文件（彻底删除释放空间，不进入系统「最近删除」，绝不动库内原图 blobs/）。",
+                                style = T.bodySm,
+                                color = OnMid,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !cleaningExtra,
+                                onClick = {
+                                    val r = root ?: return@TextButton
+                                    cleaningExtra = true
+                                    scope.launch {
+                                        val n = Mirror.deleteExtraFiles(ctx, r, extraPaths)
+                                        cleaningExtra = false
+                                        confirmCleanExtra = null
+                                        verifyReport = verifyReport?.copy(extra = emptyList())
+                                        diskTick++
+                                        onRefreshMirrorCount()
+                                        toast(ctx, "已清理 $n 个多余文件")
+                                    }
+                                },
+                            ) {
+                                Text(if (cleaningExtra) "清理中…" else "彻底清理", style = T.label, color = Warn, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !cleaningExtra, onClick = { confirmCleanExtra = null }) {
+                                Text("取消", style = T.label, color = Muted)
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(Space.m))
+                Text(
+                    "「同步到相册」会把库内所有图片写到「相册/<文件夹>/」，图按收稿日期设时间；未分文件夹的会进「未分类」。" +
+                        "blobs / thumbs 已用 .nomedia 藏起来，不会混进图库。",
+                    style = T.micro,
+                    color = Muted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            Spacer(Modifier.height(Space.m))
-            Text(
-                "「同步到相册」会把库内所有图片写到「相册/<文件夹>/」，图按收稿日期设时间；未分文件夹的会进「未分类」。" +
-                    "blobs / thumbs 已用 .nomedia 藏起来，不会混进图库。",
-                style = T.micro,
-                color = Muted,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
         }
 
-        ProfileSub.VisionTools -> ProfileSubPage(
-            title = "图像识别与检测",
-            subtitle = "纯本地离线视觉索引与相似/重复图扫描",
-            onBack = { subPage = null },
-        ) {
-            SubGroupCard {
-                SettingRow(
-                    "视觉识别与索引",
-                    trailing = { ValuePill("管理 ›") },
-                    sub = "色卡找图与离线 OCR 图上文字识别",
-                    enabled = lib != null && arts.isNotEmpty(),
-                    onClick = if (lib != null && arts.isNotEmpty()) onOpenVisionIndex else null,
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "相似 / 重复图检测",
-                    trailing = { ValuePill("扫描 ›") },
-                    sub = "纯本地感知哈希，揪出转发压缩或微裁导致的疑似重图",
-                    enabled = lib != null && arts.size >= 2,
-                    onClick = if (lib != null && arts.size >= 2) onOpenSimilar else null,
-                )
+        ProfileSub.Maintenance -> {
+            val quarantineStats by produceState(0 to 0L, root, purgeTick) {
+                value = withContext(Dispatchers.IO) {
+                    val dir = root?.let { File(it, "blobs/.trash") }
+                    if (dir == null || !dir.isDirectory) 0 to 0L
+                    else {
+                        val files = dir.walkTopDown().filter { it.isFile }.toList()
+                        files.size to files.sumOf { it.length() }
+                    }
+                }
             }
-        }
+            val refBlobCount = remember(arts) { arts.flatMap { it.versions }.map { it.blob }.toSet().size }
 
-        ProfileSub.Maintenance -> ProfileSubPage(
-            title = "维护与清理",
-            subtitle = "一致性体检、无效图片清理与崩溃日志",
-            onBack = { subPage = null },
-        ) {
-            SubGroupCard {
-                SettingRow(
-                    "一致性检查",
-                    trailing = { ValuePill("体检 ›") },
-                    sub = "扫一遍：主图、版本 id、引用是否悬空、原图与缩略图是否在位",
-                    enabled = root != null,
-                    onClick = if (root != null) onOpenDoctor else null,
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "清理无效图片",
-                    trailing = { ValuePill("清理 ›") },
-                    sub = "没有任何稿件引用的原图与缩略图。先移进隔离区，可以反悔",
-                    enabled = root != null && lib != null && !demo,
-                    onClick = if (root != null && lib != null && !demo) { { showPurge = true } } else null,
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "清空隔离区",
-                    trailing = { ValuePill("彻底删除 ›") },
-                    sub = "上一项移过去的文件，删了就找不回来",
-                    enabled = root != null && lib != null && !demo,
-                    onClick = if (root != null && lib != null && !demo) { { showPurgeDelete = true } } else null,
-                )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "崩溃日志",
-                    trailing = { ValuePill(if (hasCrash) "查看 ›" else "无记录", warn = hasCrash) },
-                    sub = "仅在本地保存最近一次异常堆栈，便于离线排查或反馈问题",
-                    enabled = hasCrash,
-                    onClick = if (hasCrash) {
-                        { crashText = CrashLog.read(ctx) }
-                    } else null,
-                )
+            ProfileSubPage(
+                title = "维护与清理",
+                subtitle = "一致性体检、无效图片清理与崩溃日志",
+                onBack = { subPage = null },
+            ) {
+                SectionLabel("工具")
+                SubGroupCard {
+                    SettingRow(
+                        "一致性检查",
+                        sub = "主图 / 版本 id / 悬空引用 / 原图在位",
+                        trailing = { ValuePill("体检 ›") },
+                        enabled = root != null,
+                        onClick = if (root != null) onOpenDoctor else null,
+                    )
+                    HairLine(color = OutlineSoft)
+                    SettingRow(
+                        "清理无效图片",
+                        sub = "无任何稿件引用的原图与缩略图，先隔离",
+                        trailing = { ValuePill("清理 ›") },
+                        enabled = root != null && lib != null && !demo,
+                        onClick = if (root != null && lib != null && !demo) { { showPurge = true } } else null,
+                    )
+                    HairLine(color = OutlineSoft)
+                    SettingRow(
+                        "清空隔离区",
+                        sub = "上一项移过去的文件，删了就找不回来",
+                        trailing = { ValuePill("彻底删除 ›", warn = quarantineStats.first > 0) },
+                        enabled = root != null && lib != null && !demo,
+                        onClick = if (root != null && lib != null && !demo) { { showPurgeDelete = true } } else null,
+                    )
+                    HairLine(color = OutlineSoft)
+                    SettingRow(
+                        "崩溃日志",
+                        sub = "仅在本地保存最近一次异常堆栈",
+                        trailing = { ValuePill(if (hasCrash) "查看 ›" else "无记录", warn = hasCrash) },
+                        enabled = hasCrash,
+                        onClick = if (hasCrash) {
+                            { crashText = CrashLog.read(ctx) }
+                        } else null,
+                    )
+                }
+
+                SectionLabel("无效图片 · 先隔离，可反悔")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("库里被引用", style = T.bodySm, color = Muted, modifier = Modifier.weight(1f))
+                        Text("$refBlobCount 张", style = T.num, color = OnMid)
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("隔离区里已有", style = T.bodySm, color = Muted, modifier = Modifier.weight(1f))
+                        Text(
+                            if (quarantineStats.first > 0) "${quarantineStats.first} 个文件 · ${sizeText(quarantineStats.second)}" else "空",
+                            style = T.num,
+                            color = if (quarantineStats.first > 0) Amber else OnMid,
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text("移到隔离区后文件放在 blobs/.trash/，随时可以搬回来。", style = T.micro, color = Muted)
+                    if (root != null && lib != null && !demo) {
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChipPill("扫描并隔离无效图", selected = true) { showPurge = true }
+                            if (quarantineStats.first > 0) {
+                                ChipPill("彻底删除隔离区") { showPurgeDelete = true }
+                            }
+                        }
+                    }
+                }
+
+                SectionLabel("清理悬空引用 · 只动引用")
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CHigh)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        "会把指向不存在实体的 id 清空：世界观 / 画师 / 归档置为「未填」，角色 / 标签从列表里摘掉。图片、标题、价格、备注都不动。",
+                        style = T.bodySm,
+                        color = OnMid,
+                    )
+                }
             }
         }
 
@@ -550,72 +1553,6 @@ fun ProfileScreen(
         null -> Unit
     }
     }
-    }
-
-    if (showThemePicker) {
-        AlertDialog(
-            onDismissRequest = { showThemePicker = false },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("主题配色", style = T.titleSm, color = Paper) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                    Text(
-                        "2 套浅色 + 2 套深色，切换后立即生效。",
-                        style = T.micro,
-                        color = Muted,
-                    )
-                    ThemePreset.entries.forEach { preset ->
-                        val active = preset == themePreset
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) AccentC else CHigh)
-                                .clickable {
-                                    onThemePreset(preset)
-                                    showThemePicker = false
-                                }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(preset.palette.ink),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(preset.palette.accent),
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    preset.label,
-                                    style = T.bodySm,
-                                    color = if (active) Accent else Paper,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                )
-                                Text(preset.sub, style = T.micro, color = Muted)
-                            }
-                            if (active) {
-                                Text("当前", style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showThemePicker = false }) {
-                    Text("关闭", style = T.body, color = Muted)
-                }
-            },
-        )
     }
 
     if (showPetLabel) {
@@ -671,131 +1608,28 @@ fun ProfileScreen(
         )
     }
 
-    if (showScreenSense) {
-        AlertDialog(
-            onDismissRequest = { showScreenSense = false },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("屏幕取字", style = T.titleSm, color = Paper) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (senseOn) Mint else Muted),
+    editingScopeGroup?.let { grp ->
+        if (tags != null && tax != null) {
+            TagGroupRoleScopeDialog(
+                group = grp,
+                tax = tax,
+                onDismiss = { editingScopeGroup = null },
+                onConfirm = { roleIds ->
+                    editingScopeGroup = null
+                    if (tags.setGroupRoles(grp.id, roleIds)) {
+                        scopeRefreshTick++
+                        onTagsChanged()
+                        toast(
+                            ctx,
+                            if (roleIds.isEmpty()) "「${grp.name}」已设为全局通用"
+                            else "「${grp.name}」已设为仅对 ${roleIds.size} 位角色生效",
                         )
-                        Spacer(Modifier.width(Space.s))
-                        Text(
-                            if (senseOn) "无障碍服务已开启" else "无障碍服务未开启",
-                            style = T.bodySm,
-                            color = if (senseOn) Mint else OnMid,
-                            fontWeight = FontWeight.Medium,
-                        )
+                    } else {
+                        toast(ctx, "保存失败，检查库目录是否可写")
                     }
-                    Text(
-                        "通过无障碍服务自动填入稿件信息：仅在你手动点击悬浮球时读取一次当前屏幕文本，不会监听输入或联网。",
-                        style = T.micro,
-                        color = Muted,
-                    )
-                    Text(
-                        "目前仅适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息；长按悬浮球可暂时收起。",
-                        style = T.micro,
-                        color = Muted,
-                    )
-                    if (!senseOn && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CHigh)
-                                .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                "Android 13+ 安装包提示：若系统无障碍开关置灰并提示「受限设置」，请先进入本应用信息页，点右上角 ⋮ 选择「允许受限设置」后再返回开启。（小米/OV 系统建议同时开启「后台弹出界面」。）",
-                                style = T.micro,
-                                color = OnMid,
-                            )
-                            Text(
-                                "前往应用信息解锁受限设置 ›",
-                                style = T.label,
-                                color = Accent,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        runCatching {
-                                            ctx.startActivity(
-                                                android.content.Intent(
-                                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    android.net.Uri.fromParts("package", ctx.packageName, null),
-                                                ),
-                                            )
-                                        }.onFailure {
-                                            toast(ctx, "无法打开应用信息页，请在系统设置→应用管理中手动打开")
-                                        }
-                                    }
-                                    .padding(vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (senseOn) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AccentC)
-                                .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                .clickable {
-                                    ScreenSenseService.requestShowBall(ctx)
-                                    showScreenSense = false
-                                    toast(ctx, "已重新显示悬浮球")
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("重新显示悬浮球", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CHigh)
-                            .clickable {
-                                val next = !senseDebugDump
-                                senseDebugDump = next
-                                Prefs(ctx).senseDebugDump = next
-                            }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("保存未识别调试快照 (.debug)", style = T.label, color = Paper)
-                            Text("仅在排查识别规则时开启，日常建议保持关闭", style = T.micro, color = Muted)
-                        }
-                        Spacer(Modifier.width(Space.s))
-                        CompactSwitch(checked = senseDebugDump)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showScreenSense = false
-                    ScreenSenseService.openSettings(ctx)
-                }) {
-                    Text(if (senseOn) "无障碍设置" else "前往开启", style = T.body, color = Accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showScreenSense = false }) {
-                    Text("关闭", style = T.body, color = Muted)
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     crashText?.let { log ->
@@ -900,11 +1734,11 @@ fun ProfileScreen(
     }
 
     if (showPurge && root != null && lib != null) {
-        PurgeIsolateDialog(root = root, lib = lib, onDismiss = { showPurge = false })
+        PurgeIsolateDialog(root = root, lib = lib, onDismiss = { showPurge = false; purgeTick++ })
     }
 
     if (showPurgeDelete && root != null && lib != null) {
-        PurgeDeleteDialog(root = root, lib = lib, onDismiss = { showPurgeDelete = false })
+        PurgeDeleteDialog(root = root, lib = lib, onDismiss = { showPurgeDelete = false; purgeTick++ })
     }
 }
 
@@ -1082,7 +1916,7 @@ private fun ValuePill(text: String, warn: Boolean = false) {
 
 /** 设置行：左标题右内容，[onClick] 为空时不可点 */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     value: String? = null,
     sub: String? = null,
@@ -1114,57 +1948,155 @@ private fun SettingRow(
     }
 }
 
-private enum class ProfileSub { AlbumExport, VisionTools, Maintenance, About }
+private enum class ProfileSub { Theme, ScreenSense, TagGapRules, AlbumExport, Maintenance, About }
 
 /**
  * 「我的」可复用二级设置页外壳：
  * - 独立接管返回键，盖住底层并拦截触摸事件防止穿透到底部导航；
- * - 顶部显示清晰标题与一句简述，内容区滚动展示详细说明与功能项。
+ * - 顶部显示清晰标题与一句简述，内容区滚动展示详细说明与功能项，支持底部固定主操作栏。
  */
 @Composable
 private fun ProfileSubPage(
     title: String,
     subtitle: String,
     onBack: () -> Unit,
+    bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     BackHandler { onBack() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Column(
+    Box(
         Modifier
             .fillMaxSize()
             .background(Ink)
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RoundIconButton(GI.Back, onClick = onBack, background = Color.Transparent)
-            Spacer(Modifier.width(Space.xxs))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = T.titleSm, color = Paper)
-                Text(subtitle, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundIconButton(GI.Back, onClick = onBack, background = Color.Transparent)
+                Spacer(Modifier.width(Space.xxs))
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = T.titleSm, color = Paper)
+                    Text(subtitle, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            HairLine(color = OutlineSoft)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 14.dp, bottom = (if (bottomBar != null) 144.dp else 118.dp) + navBottom),
+            ) {
+                content()
             }
         }
-        HairLine(color = OutlineSoft)
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(top = 14.dp, bottom = 118.dp + navBottom),
-        ) {
-            content()
+        if (bottomBar != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Ink.copy(alpha = 0.94f))
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp, bottom = 20.dp + navBottom),
+            ) {
+                bottomBar()
+            }
         }
     }
 }
 
 @Composable
-private fun CompactSwitch(checked: Boolean) {
+private fun ProfileStatCell(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(value, style = T.titleSm, color = Paper, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = T.micro, color = Muted)
+    }
+}
+
+@Composable
+private fun ProfileMiniBadge(text: String, fg: Color, bg: Color) {
+    Text(
+        text = text,
+        style = T.micro,
+        color = fg,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+@Composable
+private fun ProfileMetricCell(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(CHigh)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(value, style = T.titleSm, color = valueColor, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = T.micro, color = Muted)
+    }
+}
+
+@Composable
+private fun ProfileKvRow(key: String, value: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(key, style = T.bodySm, color = Muted)
+        Spacer(Modifier.weight(1f))
+        Text(value, style = T.num, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun VerifyIssueListBlock(title: String, paths: List<String>, titleColor: Color) {
+    val limit = 25
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CHigh)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("$title (${paths.size})", style = T.label, color = titleColor, fontWeight = FontWeight.SemiBold)
+        paths.take(limit).forEach { rel ->
+            Text(
+                "· $rel",
+                style = T.micro,
+                color = OnMid,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (paths.size > limit) {
+            Text(
+                "… 其余 ${paths.size - limit} 条，点「复制完整报告」查看全部",
+                style = T.micro,
+                color = Muted,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CompactSwitch(checked: Boolean) {
     val trackColor = if (checked) Accent else CHigh
     val thumbColor = if (checked) OnAccent else Muted
     Box(

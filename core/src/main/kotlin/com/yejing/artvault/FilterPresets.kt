@@ -2,18 +2,127 @@ package com.yejing.artvault
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
- * 一条本地筛选预设。存在 SharedPreferences（[Prefs.filterPresets]），不进 meta/。
+ * 一条筛选预设。随库同步存于 `meta/filter_presets.json`（兼容读取旧设备本地配置并自动迁移）。
  * 刻意不存 [Sort]：排序是浏览习惯，不应被预设覆盖。
  */
 data class FilterPreset(val name: String, val filter: Filter)
 
+/**
+ * 随库同步的筛选预设仓库（`meta/filter_presets.json`，走原子写盘）。
+ * 手机与电脑共用同一套预设，支持无上限保存、重命名、覆盖更新与删除。
+ */
+class FilterPresetBook private constructor(
+    private val file: File?,
+    private val readOnly: Boolean,
+    private var list: List<FilterPreset>,
+) {
+    val writable: Boolean get() = file != null && !readOnly
+    val all: List<FilterPreset> get() = list
+
+    @Synchronized
+    fun upsert(name: String, filter: Filter): Boolean {
+        val k = name.trim()
+        if (k.isEmpty()) return false
+        val clean = filter.copy(sort = Sort())
+        val idx = list.indexOfFirst { it.name == k }
+        val prev = list
+        list = if (idx >= 0) {
+            list.mapIndexed { i, p -> if (i == idx) FilterPreset(k, clean) else p }
+        } else {
+            list + FilterPreset(k, clean)
+        }
+        if (file != null && !readOnly && !persist()) {
+            list = prev
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun rename(oldName: String, newName: String): Boolean {
+        val k = newName.trim()
+        if (k.isEmpty() || oldName == k) return oldName == k
+        if (list.any { it.name == k }) return false
+        val idx = list.indexOfFirst { it.name == oldName }
+        if (idx < 0) return false
+        val prev = list
+        list = list.mapIndexed { i, p -> if (i == idx) p.copy(name = k) else p }
+        if (file != null && !readOnly && !persist()) {
+            list = prev
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun delete(name: String): Boolean {
+        if (list.none { it.name == name }) return false
+        val prev = list
+        list = list.filterNot { it.name == name }
+        if (file != null && !readOnly && !persist()) {
+            list = prev
+            return false
+        }
+        return true
+    }
+
+    private fun persist(): Boolean {
+        val f = file ?: return false
+        if (readOnly) return false
+        val rootObj = JSONObject()
+            .put("version", 1)
+            .put("presets", FilterPresets.encodeToArray(list))
+        return writeJsonAtomic(f, rootObj)
+    }
+
+    companion object {
+        const val REL_PATH = "meta/filter_presets.json"
+
+        /**
+         * 加载库内预设。若 `meta/filter_presets.json` 尚不存在且传入了旧版设备本地预设 [legacyPresets]，
+         * 自动迁移落盘（演示库/只读库仅保留在内存，不写盘）。
+         */
+        fun load(
+            root: File?,
+            legacyPresets: List<FilterPreset> = emptyList(),
+            readOnly: Boolean = false,
+        ): FilterPresetBook {
+            val f = root?.let { File(it, REL_PATH) }
+                ?: return FilterPresetBook(null, true, legacyPresets)
+            if (f.isFile) {
+                val parsed = runCatching {
+                    val txt = f.readText(Charsets.UTF_8).trim()
+                    if (txt.startsWith("[")) {
+                        FilterPresets.decode(txt)
+                    } else {
+                        val obj = JSONObject(txt)
+                        FilterPresets.decodeArray(obj.optJSONArray("presets"))
+                    }
+                }.getOrDefault(emptyList())
+                return FilterPresetBook(f, readOnly, parsed)
+            }
+            val book = FilterPresetBook(f, readOnly, legacyPresets)
+            if (legacyPresets.isNotEmpty() && !readOnly) {
+                book.persist()
+            }
+            return book
+        }
+    }
+}
+
 object FilterPresets {
-    const val MAX = 8
+    const val MAX = 100
 
     fun decode(raw: String): List<FilterPreset> {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return decodeArray(arr)
+    }
+
+    fun decodeArray(arr: JSONArray?): List<FilterPreset> {
+        if (arr == null) return emptyList()
         val out = ArrayList<FilterPreset>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -24,13 +133,16 @@ object FilterPresets {
         return out
     }
 
-    fun encode(list: List<FilterPreset>): String {
+    fun encode(list: List<FilterPreset>): String = encodeToArray(list).toString()
+
+    fun encodeToArray(list: List<FilterPreset>): JSONArray {
         val arr = JSONArray()
         list.forEach { p ->
             val f = p.filter
             val o = JSONObject()
             o.put("name", p.name)
             o.put("worldId", f.worldId ?: JSONObject.NULL)
+            o.put("artistId", f.artistId ?: JSONObject.NULL)
             o.put("folderId", f.folderId ?: JSONObject.NULL)
             o.put("excludedFolderIds", JSONArray().apply { f.excludedFolderIds.forEach { put(it) } })
             o.put("roleIds", JSONArray().apply { f.roleIds.forEach { put(it) } })
@@ -46,9 +158,12 @@ object FilterPresets {
             o.put("dateTo", f.dateTo ?: JSONObject.NULL)
             o.put("starredOnly", f.starredOnly)
             o.put("kind", f.kind.name)
+            if (f.activeRuleGroups.isNotEmpty()) {
+                o.put("ruleGroups", FilterRuleEngine.encodeGroups(f.activeRuleGroups))
+            }
             arr.put(o)
         }
-        return arr.toString()
+        return arr
     }
 
     private fun parseFilter(o: JSONObject): Filter? = runCatching {
@@ -70,6 +185,7 @@ object FilterPresets {
             ?: KindFilter.Artwork
         Filter(
             worldId = o.strOrNull("worldId"),
+            artistId = o.strOrNull("artistId"),
             folderId = folderId,
             excludedFolderIds = excludedFolderIds,
             roleIds = o.optJSONArray("roleIds").toStringList().toSet(),
@@ -85,6 +201,7 @@ object FilterPresets {
             dateTo = o.strOrNull("dateTo"),
             starredOnly = o.optBoolean("starredOnly"),
             kind = kind,
+            ruleGroups = FilterRuleEngine.decodeGroups(o.optJSONArray("ruleGroups")),
         )
     }.getOrNull()
 
@@ -99,23 +216,32 @@ object FilterPresets {
      * 清理已被删除的实体引用，防止点预设后得到「永远 0 件」。
      * 只清理内存对象，不改写盘上预设。
      */
-    fun sanitize(f: Filter, tax: Taxonomy, tags: TagBook, folders: FolderBook): Filter {
+    fun sanitize(
+        f: Filter,
+        tax: Taxonomy,
+        tags: TagBook,
+        folders: FolderBook,
+        artists: ArtistBook? = null,
+    ): Filter {
         val validWorlds = tax.worlds.mapTo(HashSet()) { it.id }
         val validRoles = tax.roles.mapTo(HashSet()) { it.id }
         val validTags = tags.all.mapTo(HashSet()) { it.name }
         val validFolders = folders.all.mapTo(HashSet()) { it.id }
+        val validArtists = artists?.all?.mapTo(HashSet()) { it.id }
         return f.copy(
             worldId = f.worldId?.takeIf { it in validWorlds },
+            artistId = f.artistId?.takeIf { it == SELF_MADE_ARTIST || validArtists == null || it in validArtists },
             folderId = f.folderId?.takeIf { it == UNSORTED_FOLDER || it in validFolders },
             excludedFolderIds = f.excludedFolderIds.filterTo(LinkedHashSet()) { it == UNSORTED_FOLDER || it in validFolders },
             roleIds = f.roleIds.filterTo(LinkedHashSet()) { it in validRoles },
             excludedRoleIds = f.excludedRoleIds.filterTo(LinkedHashSet()) { it in validRoles },
             tags = f.tags.filterTo(LinkedHashSet()) { it in validTags },
             excludedTags = f.excludedTags.filterTo(LinkedHashSet()) { it in validTags },
+            ruleGroups = FilterRuleEngine.sanitizeGroups(f.ruleGroups, tax, tags),
         )
     }
 
-    /** 存预设时的默认名：按优先级最多取两段，用「 · 」拼接，总长截到 14 字。 */
+    /** 存预设时的默认名：按优先级最多取两段，用「 · 」拼接，总长截到 16 字。 */
     fun autoName(f: Filter, tax: Taxonomy, tags: TagBook, folders: FolderBook): String {
         val parts = ArrayList<String>(4)
         f.worldId?.let { id -> tax.worlds.firstOrNull { it.id == id }?.name }?.takeIf { it.isNotBlank() }?.let { parts += it }
@@ -130,10 +256,14 @@ object FilterPresets {
         f.roleIds.firstOrNull()?.let { id -> tax.roles.firstOrNull { it.id == id }?.name }?.takeIf { it.isNotBlank() }?.let { parts += it }
         f.excludedRoleIds.firstOrNull()?.let { id -> tax.roles.firstOrNull { it.id == id }?.name }?.takeIf { it.isNotBlank() }?.let { parts += "不含 $it" }
         f.query.trim().take(10).takeIf { it.isNotEmpty() }?.let { parts += it }
+        if (parts.isEmpty() && f.activeRuleGroups.isNotEmpty()) {
+            val firstRule = f.activeRuleGroups.first().rules.firstOrNull()
+            if (firstRule != null) parts += FilterRuleEngine.summarizeRule(firstRule, tax, tags)
+        }
         if (parts.isEmpty() && f.starredOnly) parts += "星标"
         if (parts.isEmpty() && f.gaps.size == 1) parts += f.gaps.first().label
         if (parts.isEmpty() && f.kind != KindFilter.Artwork) parts += f.kind.label
         val joined = parts.distinct().take(2).joinToString(" · ")
-        return (if (joined.isNotBlank()) joined else "筛选 ${f.condCount} 项").take(14)
+        return (if (joined.isNotBlank()) joined else "筛选 ${f.condCount} 项").take(16)
     }
 }

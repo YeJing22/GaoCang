@@ -107,10 +107,22 @@ fun EditScreen(
     var title by remember(art.id) { mutableStateOf(draft?.title ?: art.title) }
     var note by remember(art.id) { mutableStateOf(art.note) }
     // 非普通稿吃取字 draft 时屏蔽画师 / 平台 / 价格，避免隐藏控件的值被悄悄写盘
-    var artist by remember(art.id) {
+    val initArtists = remember(art.id) { names.artistNamesOf(art.allArtistIds) }
+    val initShareMap = remember(art.id) {
+        art.allArtistIds.mapNotNull { id ->
+            val n = names.artistName(id)
+            val p = art.artistPrices[id]
+            if (n != null && p != null) n to p else null
+        }.toMap()
+    }
+    var artistList by remember(art.id) {
         mutableStateOf(
-            (if (isArtwork) draft?.artist else null) ?: names.artistName(art.artistId).orEmpty()
+            if (isArtwork && !draft?.artist.isNullOrBlank()) listOf(draft!!.artist!!.trim())
+            else initArtists
         )
+    }
+    var shareTexts by remember(art.id) {
+        mutableStateOf(initShareMap.mapValues { it.value.toString() })
     }
     // 自己画的：与「没填画师」分开存（见 Art.selfMade）。识别到画师就一定不是自制
     var selfMade by remember(art.id) {
@@ -144,6 +156,10 @@ fun EditScreen(
     // ── 未保存改动 ────────────────────────────────────────────────────
     // 逐字段对比，不用"改过就置 dirty"的标记：那样改回原样也算脏，
     // 用户点返回时会被拦下来问一句，反而莫名其妙。
+    val curShareMap = if (!selfMade && artistList.size >= 2) {
+        artistList.mapNotNull { n -> shareTexts[n]?.trim()?.toLongOrNull()?.let { n to it } }.toMap()
+    } else emptyMap()
+
     val snap0 = remember(art.id) {
         EditSnap(
             worldId = art.worldId,
@@ -151,7 +167,8 @@ fun EditScreen(
             roleIds = art.roleIds,
             title = art.title,
             note = art.note,
-            artist = names.artistName(art.artistId).orEmpty(),
+            artists = initArtists,
+            artistPrices = initShareMap,
             selfMade = art.selfMade,
             platform = art.platform,
             price = art.priceTotal?.toString() ?: "",
@@ -167,7 +184,8 @@ fun EditScreen(
         roleIds = roleIds,
         title = title,
         note = note,
-        artist = artist,
+        artists = if (selfMade) emptyList() else artistList,
+        artistPrices = curShareMap,
         selfMade = selfMade,
         platform = platform,
         price = price,
@@ -357,8 +375,13 @@ fun EditScreen(
                 if (isArtwork) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Label("画师")
-                            ArtistField(if (selfMade) "自制" else artist, "选填") { showArtistPicker = true }
+                            Label(if (artistList.size >= 2 && !selfMade) "画师（合作 ${artistList.size} 人）" else "画师")
+                            val artistSummary = when {
+                                selfMade -> "自制"
+                                artistList.isEmpty() -> ""
+                                else -> artistList.joinToString(" / ")
+                            }
+                            ArtistField(artistSummary, "选填（可多选合作）") { showArtistPicker = true }
                         }
                         Column(Modifier.weight(1f)) {
                             Label("平台")
@@ -396,6 +419,26 @@ fun EditScreen(
                             GuessDateHint("推断值") { dateTouched = true }
                         }
                     }
+                }
+                if (isArtwork && !selfMade && artistList.size >= 2) {
+                    ArtistSharesCard(
+                        artists = artistList,
+                        shareTexts = shareTexts,
+                        totalPriceText = price,
+                        onShareChange = { name, digits ->
+                            val next = if (digits.isEmpty()) shareTexts - name else shareTexts + (name to digits)
+                            shareTexts = next
+                            val filled = artistList.mapNotNull { n -> next[n]?.toLongOrNull() }
+                            if (filled.size == artistList.size && price.isBlank()) {
+                                price = filled.sum().toString()
+                            }
+                        },
+                        onSplitEvenly = {
+                            val t = price.trim().toLongOrNull() ?: return@ArtistSharesCard
+                            shareTexts = splitMoneyEvenly(t, artistList).mapValues { it.value.toString() }
+                        },
+                        onSyncTotalFromSum = { sum -> price = sum.toString() },
+                    )
                 }
 
                 Label("标签")
@@ -494,7 +537,9 @@ fun EditScreen(
                             folderId = folderId,
                             roleIds = roleIds,
                             title = title,
-                            artist = if (isArtwork) artist else "",
+                            artist = if (isArtwork && !selfMade) artistList.firstOrNull().orEmpty() else "",
+                            artists = if (isArtwork && !selfMade) artistList else emptyList(),
+                            artistPrices = if (isArtwork && !selfMade) curShareMap else emptyMap(),
                             selfMade = if (isArtwork) selfMade else false,
                             platform = if (isArtwork) platform else "",
                             note = note,
@@ -531,18 +576,20 @@ fun EditScreen(
     }
 
     if (showArtistPicker) {
-        ArtistPickerDialog(
+        MultiArtistPickerDialog(
             pool = artistPool0,
             artists = artists,
-            current = artist,
+            current = if (selfMade) emptyList() else artistList,
             onDismiss = { showArtistPicker = false },
-            onPick = {
-                artist = it
+            onConfirm = { picked ->
+                artistList = picked
+                shareTexts = shareTexts.filterKeys { it in picked }
                 selfMade = false
                 showArtistPicker = false
             },
             onSelfMade = {
-                artist = ""
+                artistList = emptyList()
+                shareTexts = emptyMap()
                 selfMade = true
                 showArtistPicker = false
             },
@@ -554,6 +601,9 @@ fun EditScreen(
             pool = tagPool0,
             tags = tags,
             current = tagList(tagStr),
+            tax = tax,
+            activeRoleIds = roleIds.toSet(),
+            autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
             onDismiss = { showTagPicker = false },
             onConfirm = {
                 tagStr = it.joinToString(" ")
@@ -747,7 +797,8 @@ private data class EditSnap(
     val roleIds: List<String>,
     val title: String,
     val note: String,
-    val artist: String,
+    val artists: List<String>,
+    val artistPrices: Map<String, Long>,
     val selfMade: Boolean,
     val platform: String,
     val price: String,

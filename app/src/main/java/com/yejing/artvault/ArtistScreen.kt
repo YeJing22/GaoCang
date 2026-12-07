@@ -26,9 +26,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -48,13 +52,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.dragselectcompose.core.gridDragSelect
+import com.dragselectcompose.core.rememberDragSelectState
+import com.yejing.artvault.browse.SelectionActions
 import com.yejing.artvault.ui.component.ArtCard
+import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GridScrollBar
 import com.yejing.artvault.ui.component.monthBubbleLabel
 import com.yejing.artvault.ui.component.EmptyState
@@ -91,7 +102,10 @@ fun ArtistScreen(
     onAddVersion: (String) -> Unit,
     onManageVersions: (String) -> Unit,
     onEdit: (Art) -> Unit,
+    onAssign: (List<Art>) -> Unit = {},
+    onMerge: (List<Art>) -> Unit = {},
     onDelete: (List<Art>) -> Unit,
+    onExport: (List<Art>) -> Unit = {},
     onOpenArt: (String) -> Unit = {},
     onAddDerived: (String) -> Unit = {},
     onUnlink: (String) -> Unit = {},
@@ -112,12 +126,12 @@ fun ArtistScreen(
 
     val counted = remember(arts) { arts.countedOnly() }
     val mine = remember(counted, artistId) {
-        counted.filter { it.artistId == artistId }
+        counted.filter { artistId in it.allArtistIds }
             .sortedByDescending { Dates.sortKey(it.receivedAt) }
     }
     val artistCounts = remember(counted) {
         val m = HashMap<String, Int>()
-        counted.forEach { a -> a.artistId?.let { m[it] = (m[it] ?: 0) + 1 } }
+        counted.forEach { a -> a.allArtistIds.forEach { m[it] = (m[it] ?: 0) + 1 } }
         m
     }
     val mergeTargets = remember(artists.all, artistCounts, artistId) {
@@ -126,8 +140,8 @@ fun ArtistScreen(
             .sortedByDescending { artistCounts[it.id] ?: 0 }
             .map { EntityMergeChoice(it.id, it.name, "${artistCounts[it.id] ?: 0} 件", artistCounts[it.id] ?: 0) }
     }
-    // 0 也算「记了价格」（免费稿），只排除 null
-    val priced = remember(mine) { mine.mapNotNull { it.priceTotal } }
+    // 0 也算「记了价格」（免费稿），只排除 null；合作稿取当前画师的份额
+    val priced = remember(mine, artistId) { mine.mapNotNull { it.artistShareFor(artistId) } }
     val latest = remember(mine) {
         mine.filter { Dates.parse(it.receivedAt) != null }
             .maxByOrNull { Dates.sortKey(it.receivedAt) }?.receivedAt
@@ -140,7 +154,14 @@ fun ArtistScreen(
     var confirmDelete by remember(artistId) { mutableStateOf(false) }
     var demoLinkTip by remember(artistId) { mutableStateOf(false) }
 
-    BackHandler {
+    val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
+    val gridState = drag.gridState
+    val selection = drag.selected
+    val selecting = drag.inSelectionMode
+    LaunchedEffect(mine) { drag.reconcile(mine) }
+
+    BackHandler(enabled = selecting) { drag.disableSelectionMode() }
+    BackHandler(enabled = !selecting) {
         android.util.Log.d("GaoCangBack", "artistList")
         onClose()
     }
@@ -161,50 +182,58 @@ fun ArtistScreen(
                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
-            Spacer(Modifier.width(Space.xs))
-            Text("画师", style = T.label, color = Muted)
-            Spacer(Modifier.weight(1f))
-            if (entity != null && artists.writable) {
-                Box {
-                    RoundIconButton(
-                        GI.More,
-                        onClick = { menuOpen = true },
-                        background = Color.Transparent,
-                    )
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        containerColor = CHigh,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("重命名", style = T.bodySm, color = Paper) },
-                            onClick = {
-                                menuOpen = false
-                                renaming = true
-                            },
+            if (selecting) {
+                RoundIconButton(GI.Close, onClick = { drag.disableSelectionMode() }, background = Color.Transparent)
+                Spacer(Modifier.width(Space.s))
+                Text("已选 ${selection.size} 件", style = T.titleSm, color = Paper, maxLines = 1)
+                Spacer(Modifier.weight(1f))
+                ChipPill("全选", onClick = { drag.updateSelected(mine) })
+            } else {
+                RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
+                Spacer(Modifier.width(Space.xs))
+                Text("画师", style = T.label, color = Muted)
+                Spacer(Modifier.weight(1f))
+                if (entity != null && artists.writable) {
+                    Box {
+                        RoundIconButton(
+                            GI.More,
+                            onClick = { menuOpen = true },
+                            background = Color.Transparent,
                         )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "合并其他",
-                                    style = T.bodySm,
-                                    color = if (mergeTargets.isNotEmpty()) Paper else Muted,
-                                )
-                            },
-                            enabled = mergeTargets.isNotEmpty(),
-                            onClick = {
-                                menuOpen = false
-                                merging = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除", style = T.bodySm, color = Warn) },
-                            onClick = {
-                                menuOpen = false
-                                confirmDelete = true
-                            },
-                        )
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            containerColor = CHigh,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("名称与别名", style = T.bodySm, color = Paper) },
+                                onClick = {
+                                    menuOpen = false
+                                    renaming = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "合并其他",
+                                        style = T.bodySm,
+                                        color = if (mergeTargets.isNotEmpty()) Paper else Muted,
+                                    )
+                                },
+                                enabled = mergeTargets.isNotEmpty(),
+                                onClick = {
+                                    menuOpen = false
+                                    merging = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除", style = T.bodySm, color = Warn) },
+                                onClick = {
+                                    menuOpen = false
+                                    confirmDelete = true
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -220,10 +249,11 @@ fun ArtistScreen(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(Space.s))
+            val hidePrices = LocalHidePrices.current
             Text(
                 buildList {
                     add("${mine.size} 件")
-                    if (priced.isNotEmpty()) add("合计 ¥${priced.sum()}")
+                    if (priced.isNotEmpty()) add("合计 ${if (hidePrices) "¥****" else "¥${priced.sum()}"}")
                     latest?.let { add("最近 ${Dates.datePart(it)}") }
                 }.joinToString("  ·  "),
                 style = T.label,
@@ -253,6 +283,10 @@ fun ArtistScreen(
                     }
                     LinkPill("改", null) { editing = true }
                 }
+                if (entity != null && artists.writable) {
+                    val aliasBtn = if (entity.aliases.isEmpty()) "别名" else "别名 (${entity.aliases.size})"
+                    LinkPill(aliasBtn, null) { renaming = true }
+                }
             }
             if (entity != null && entity.aliases.isNotEmpty()) {
                 Spacer(Modifier.height(Space.s))
@@ -260,8 +294,14 @@ fun ArtistScreen(
                     "也叫：" + entity.aliases.joinToString(" / "),
                     style = T.micro,
                     color = Muted,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (artists.writable) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { renaming = true }
+                            .padding(vertical = 2.dp)
+                    } else Modifier,
                 )
             }
         }
@@ -276,7 +316,13 @@ fun ArtistScreen(
         } else if (!gridReady) {
             Spacer(Modifier.fillMaxWidth().weight(1f))
         } else {
-            val gridState = rememberLazyGridState()
+            val backlinkCounts by produceState<Map<String, Int>>(emptyMap(), arts) {
+                value = withContext(Dispatchers.Default) {
+                    val m = HashMap<String, Int>()
+                    arts.forEach { src -> src.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
+                    m
+                }
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
@@ -285,17 +331,30 @@ fun ArtistScreen(
                         start = 16.dp,
                         end = 16.dp,
                         top = 18.dp,
-                        bottom = 24.dp + navBottom,
+                        bottom = (if (selecting) 118.dp else 24.dp) + navBottom,
                     ),
                     horizontalArrangement = Arrangement.spacedBy(Space.s),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .gridDragSelect(items = mine, state = drag),
                 ) {
                     itemsIndexed(mine, key = { _, a -> a.id }) { _, art ->
                         ArtCard(
                             art = art,
                             lib = lib,
-                            onClick = { onOpenId(art.id) },
+                            selecting = selecting,
+                            selected = drag.isSelected(art),
+                            backlinkCount = backlinkCounts[art.id] ?: 0,
+                            onLongClick = null,
+                            onClick = {
+                                if (selecting) {
+                                    if (drag.isSelected(art)) drag.removeSelected(art)
+                                    else drag.addSelected(art)
+                                } else {
+                                    onOpenId(art.id)
+                                }
+                            },
                         )
                     }
                 }
@@ -304,10 +363,23 @@ fun ArtistScreen(
                     bubbleText = { monthBubbleLabel(mine, it) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(bottom = navBottom + 8.dp),
+                        .padding(bottom = (if (selecting) 96.dp else 8.dp) + navBottom),
                 )
             }
         }
+    }
+
+    if (selecting) {
+        val openPoster = LocalOpenPoster.current
+        SelectionActions(
+            count = selection.size,
+            onAssign = { onAssign(selection) },
+            onMerge = { onMerge(selection) },
+            onDelete = { onDelete(selection) },
+            onExport = { onExport(selection) },
+            onPoster = openPoster?.let { cb -> { cb(selection, Filter()) } },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     val artistDetailSnap = if (openId != null && mine.any { it.id == openId }) openId else null
@@ -392,23 +464,19 @@ fun ArtistScreen(
         )
     }
 
-    if (renaming) {
-        TextPromptDialog(
-            title = "重命名画师",
-            hint = "画师名",
-            initial = entity?.name.orEmpty(),
+    if (renaming && entity != null) {
+        ArtistNamesDialog(
+            entity = entity,
             onDismiss = { renaming = false },
-            onConfirm = { input ->
-                renaming = false
-                val name = input.trim()
-                if (name.isEmpty() || name == entity?.name) return@TextPromptDialog
-                // 只改实体：旧名进别名，稿件上的 id 不动，主页链接当然也不动
-                val ok = artists.rename(artistId, name)
-                toast(
-                    ctx,
-                    if (ok) "已改成「$name」" else "改名失败：新名字已被另一个画师占用",
-                )
-                if (ok) onChanged()
+            onSave = { newPrimary, newAliases ->
+                val err = artists.updateNames(artistId, newPrimary, newAliases)
+                if (err == null) {
+                    renaming = false
+                    toast(ctx, "已更新画师名称与别名")
+                    onChanged()
+                } else {
+                    toast(ctx, err)
+                }
             },
         )
     }
@@ -756,6 +824,218 @@ private fun LinkDialog(initial: String, onDismiss: () -> Unit, onSave: (String?)
                 TextButton(onClick = onDismiss) {
                     Text("取消", style = T.label, color = Muted)
                 }
+            }
+        },
+    )
+}
+
+/**
+ * 画师主名与别名管理弹窗：
+ * - 直接编辑主名（修改主名时可自由选择是否把原主名保留进别名，方便修正错别字）；
+ * - 列表内每个别名可一键「设为主名」（原主名自动退入别名）或一键删除；
+ * - 支持随时主动添加新别名（多平台马甲 / 旧名）。
+ */
+@Composable
+internal fun ArtistNamesDialog(
+    entity: ArtistEntity,
+    onDismiss: () -> Unit,
+    onSave: (primaryName: String, aliases: List<String>) -> Unit,
+) {
+    var primary by remember(entity.id) { mutableStateOf(entity.name) }
+    var aliases by remember(entity.id) { mutableStateOf(entity.aliases) }
+    var keepOldAsAlias by remember(entity.id) { mutableStateOf(true) }
+    var newAlias by remember(entity.id) { mutableStateOf("") }
+
+    fun addAliasNow() {
+        val clean = newAlias.trim()
+        if (clean.isEmpty()) return
+        if (clean != primary.trim() && aliases.none { it == clean }) {
+            aliases = aliases + clean
+        }
+        newAlias = ""
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBg,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("画师名称与别名", style = T.titleSm, color = Paper) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("主名", style = T.micro, color = Muted)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CHigh)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (primary.isEmpty()) {
+                        Text("输入画师主名", style = T.bodySm, color = Muted)
+                    }
+                    BasicTextField(
+                        value = primary,
+                        onValueChange = { primary = it },
+                        singleLine = true,
+                        textStyle = T.bodySm.copy(color = Paper, fontWeight = FontWeight.Medium),
+                        cursorBrush = SolidColor(Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                val primaryTrim = primary.trim()
+                if (primaryTrim.isNotEmpty() && primaryTrim != entity.name && entity.name !in aliases) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .clickable { keepOldAsAlias = !keepOldAsAlias }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "将原主名「${entity.name}」保留为别名",
+                            style = T.micro,
+                            color = OnMid,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        CompactSwitch(checked = keepOldAsAlias)
+                    }
+                }
+
+                Text("别名 (${aliases.size})", style = T.micro, color = Muted)
+                if (aliases.isEmpty()) {
+                    Text(
+                        "暂无别名，可在下方直接添加该画师在其他平台的马甲或旧名",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 176.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        aliases.forEach { alias ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CHigh)
+                                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    alias,
+                                    style = T.bodySm,
+                                    color = Paper,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "设为主名",
+                                    style = T.micro,
+                                    color = Accent,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(AccentC)
+                                        .clickable {
+                                            val oldPri = primary.trim()
+                                            primary = alias
+                                            aliases = (aliases.filterNot { it == alias } + listOfNotNull(oldPri.takeIf { it.isNotEmpty() && it != alias })).distinct()
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                                )
+                                Text(
+                                    "×",
+                                    style = T.label,
+                                    color = Warn,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(WarnC)
+                                        .clickable { aliases = aliases.filterNot { it == alias } }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                    ) {
+                        if (newAlias.isEmpty()) {
+                            Text("添加新别名…", style = T.bodySm, color = Muted)
+                        }
+                        BasicTextField(
+                            value = newAlias,
+                            onValueChange = { newAlias = it },
+                            singleLine = true,
+                            textStyle = T.bodySm.copy(color = Paper),
+                            cursorBrush = SolidColor(Accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { addAliasNow() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        "添加",
+                        style = T.label,
+                        color = if (newAlias.isNotBlank()) Accent else Muted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (newAlias.isNotBlank()) AccentC else CHigh)
+                            .clickable(enabled = newAlias.isNotBlank()) { addAliasNow() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = primary.isNotBlank(),
+                onClick = {
+                    val p = primary.trim()
+                    val pending = newAlias.trim()
+                    val combined = buildList {
+                        addAll(aliases)
+                        if (pending.isNotEmpty()) add(pending)
+                        if (keepOldAsAlias && p != entity.name) add(entity.name)
+                    }.map { it.trim() }.filter { it.isNotEmpty() && it != p }.distinct()
+                    onSave(p, combined)
+                },
+            ) {
+                Text(
+                    "保存",
+                    style = T.label,
+                    color = if (primary.isNotBlank()) Accent else Muted,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", style = T.label, color = Muted)
             }
         },
     )

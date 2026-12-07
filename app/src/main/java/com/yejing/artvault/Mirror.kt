@@ -6,6 +6,13 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
+/** 单个归档文件夹（或未分类/非稿件分类）的相册导出三态策略 */
+enum class MirrorFolderPolicy(val label: String) {
+    ALL_VERSIONS("全部版本"),
+    PRIMARY_ONLY("仅主图"),
+    EXCLUDE("不导出"),
+}
+
 /**
  * 相册镜像：把稿件按「世界观」摊成普通文件夹，让系统图库能当相册翻。
  *
@@ -24,6 +31,75 @@ object Mirror {
     /** 镜像根目录名，放在库根下，PC 经 Syncthing 也能直接翻 */
     const val DIR = "相册"
     private const val MANIFEST = "meta/mirror.json"
+    const val KEY_UNSORTED_ART = "__UNSORTED_ART__"
+    const val KEY_UNSORTED_NON_ART = "__UNSORTED_NON_ART__"
+
+    fun folderKeyOf(art: Art): String =
+        art.folderId?.takeIf { it.isNotBlank() }
+            ?: if (art.kind == ArtKind.NonArt) KEY_UNSORTED_NON_ART else KEY_UNSORTED_ART
+
+    fun folderDirNameOf(art: Art, folders: FolderBook): String =
+        art.folderId?.let { folders.byId(it)?.name }
+            ?: if (art.kind == ArtKind.NonArt) "非稿件" else "未分类"
+
+    fun effectivePolicy(
+        folderKey: String,
+        isNonArt: Boolean,
+        overrides: Map<String, MirrorFolderPolicy>,
+    ): MirrorFolderPolicy = overrides[folderKey]
+        ?: if (isNonArt) MirrorFolderPolicy.EXCLUDE else MirrorFolderPolicy.ALL_VERSIONS
+
+    /** 按文件夹三态策略（全部版本 / 仅主图 / 不导出）规划导出条目 */
+    fun planWithPolicies(
+        root: File,
+        lib: Library,
+        arts: List<Art>,
+        tax: Taxonomy,
+        folders: FolderBook,
+        fields: List<NameField> = DEFAULT_FIELDS,
+        policies: Map<String, MirrorFolderPolicy> = emptyMap(),
+    ): List<Item> {
+        val filtered = ArrayList<Art>(arts.size)
+        for (art in arts) {
+            val fk = folderKeyOf(art)
+            val pol = effectivePolicy(fk, art.kind == ArtKind.NonArt, policies)
+            when (pol) {
+                MirrorFolderPolicy.EXCLUDE -> continue
+                MirrorFolderPolicy.ALL_VERSIONS -> filtered += art
+                MirrorFolderPolicy.PRIMARY_ONLY -> {
+                    val pri = art.primary ?: continue
+                    filtered += art.copy(versions = listOf(pri))
+                }
+            }
+        }
+        return plan(root, lib, filtered, tax, folders, fields, allArts = arts)
+    }
+
+    data class DryRunFolderSummary(
+        val dirName: String,
+        val addCount: Int,
+        val overwriteCount: Int,
+        val skipCount: Int,
+        val removeCount: Int,
+        val disabledFolder: Boolean = false,
+    )
+
+    data class DryRunReport(
+        val expectedTotal: Int,
+        val toAdd: List<String>,
+        val toOverwrite: List<String>,
+        val skippedCount: Int,
+        /** 因关闭文件夹（设为不导出）且开启自动清理而将被移出相册的文件 */
+        val toRemoveDisabled: List<String>,
+        /** 其他待清理旧文件（改名/删稿/非主图切换/历史残留多余文件） */
+        val toRemoveOther: List<String>,
+        val folderSummaries: List<DryRunFolderSummary>,
+        val deepHashed: Boolean,
+        val autoCleanExtra: Boolean,
+    ) {
+        val totalRemove: Int get() = toRemoveDisabled.size + toRemoveOther.size
+        val hasChanges: Boolean get() = toAdd.isNotEmpty() || toOverwrite.isNotEmpty() || totalRemove > 0
+    }
 
     /**
      * 文件名里可以带哪些字段，用户可同时勾选开关与调整先后顺序。
@@ -83,7 +159,33 @@ object Mirror {
         val missing: List<String>,
         /** 没有 sha 可比（缩略图回落），只比了长度；不算失败，但要报数 */
         val unchecked: Int,
-    )
+        /** 相册目录里存在、但不在当前导出计划内的多余文件（相对路径） */
+        val extra: List<String> = emptyList(),
+    ) {
+        val clean: Boolean get() = mismatch.isEmpty() && missing.isEmpty() && extra.isEmpty()
+
+        fun text(): String = buildString {
+            appendLine("稿仓相册校验报告")
+            appendLine("计划核对：$total 个文件")
+            appendLine("一致：$ok · 内容不一致：${mismatch.size} · 缺失：${missing.size} · 相册多余：${extra.size}" +
+                if (unchecked > 0) " · 未校验：$unchecked" else "")
+            if (mismatch.isNotEmpty()) {
+                appendLine()
+                appendLine("【内容不一致 (${mismatch.size})】")
+                mismatch.forEach { appendLine("· $it") }
+            }
+            if (missing.isNotEmpty()) {
+                appendLine()
+                appendLine("【缺失文件 (${missing.size})】")
+                missing.forEach { appendLine("· $it") }
+            }
+            if (extra.isNotEmpty()) {
+                appendLine()
+                appendLine("【相册多余文件 (${extra.size})】")
+                extra.forEach { appendLine("· $it") }
+            }
+        }.trimEnd()
+    }
 
     data class Result(
         val written: Int = 0,
@@ -400,13 +502,11 @@ object Mirror {
         tax: Taxonomy,
         folders: FolderBook,
         fields: List<NameField> = DEFAULT_FIELDS,
+        policies: Map<String, MirrorFolderPolicy> = emptyMap(),
         shouldStop: () -> Boolean = { false },
     ): VerifyReport = withContext(Dispatchers.IO) {
-        // 只校验普通稿 + mirror.json 里确实有记录的制品/制图，不把"按策略未导出"的制品报成缺失
-        val manifestArtIds = readManifest(File(root, MANIFEST)).keys
-            .mapTo(HashSet()) { it.substringBefore(':') }
-        val targetArts = arts.filter { it.counted || it.id in manifestArtIds }
-        val items = plan(root, lib, targetArts, tax, folders, fields, allArts = arts)
+        reconcileManifest(root)
+        val items = planWithPolicies(root, lib, arts, tax, folders, fields, policies)
         var ok = 0
         val mismatch = ArrayList<String>()
         val missing = ArrayList<String>()
@@ -434,14 +534,380 @@ object Mirror {
                 mismatch += item.rel
             }
         }
+        // 扫描「相册/」目录下不在当前计划内的多余文件（忽略 .nomedia）
+        val expectedRels = items.mapTo(HashSet()) { it.rel.replace('\\', '/') }
+        val extra = ArrayList<String>()
+        val albumDir = File(root, DIR)
+        if (albumDir.isDirectory && !shouldStop()) {
+            val rootPath = root.absolutePath.trimEnd('/', '\\')
+            albumDir.walkTopDown().forEach { f ->
+                if (shouldStop()) return@forEach
+                if (!f.isFile || f.name == ".nomedia") return@forEach
+                val rel = f.absolutePath.removePrefix(rootPath).trimStart('/', '\\').replace('\\', '/')
+                if (rel !in expectedRels) extra += rel
+            }
+            extra.sort()
+        }
         VerifyReport(
             total = items.size,
             ok = ok,
             mismatch = mismatch,
             missing = missing,
             unchecked = unchecked,
+            extra = extra,
         )
     }
+
+    /** 提取相册相对路径下的一级子目录名（如 `相册/设定图册/xxx.png` -> `设定图册`） */
+    private fun dirOfRel(rel: String): String {
+        val parts = rel.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        return when {
+            parts.size >= 3 && parts[0] == DIR -> parts[1]
+            parts.size >= 2 -> parts[0]
+            else -> "未分类"
+        }
+    }
+
+    /**
+     * 轻量磁盘对账：剔除 `meta/mirror.json` 中磁盘文件已被手动删除的幽灵条目，
+     * 让「已导出」数量与详情页「在相册中打开」状态实时与磁盘一致。返回剔除条数。
+     */
+    fun reconcileManifest(root: File): Int {
+        val f = File(root, MANIFEST)
+        val cur = readManifest(f)
+        if (cur.isEmpty()) return 0
+        val alive = LinkedHashMap<String, String>(cur.size)
+        var dropped = 0
+        cur.forEach { (k, rel) ->
+            if (File(root, rel).isFile) alive[k] = rel else dropped++
+        }
+        if (dropped > 0) writeManifest(f, alive)
+        return dropped
+    }
+
+    /** 快速统计 `相册/<dirName>/` 磁盘上实际存在的文件数（跳过 `.nomedia`） */
+    fun diskCountInDir(root: File, dirName: String): Int {
+        val d = File(File(root, DIR), sanitize(dirName))
+        if (!d.isDirectory) return 0
+        return d.walkTopDown().count { it.isFile && it.name != ".nomedia" }
+    }
+
+    /**
+     * 同步前变更预览（Dry-Run）：不写不删任何文件，完整列出本次同步将新增、覆盖、跳过与清理的明细。
+     * - [deepHash] 为 false 时按「存在 + 字节长度」快速比对；为 true 时对同长度文件计算 SHA-256 深度复核。
+     */
+    suspend fun dryRun(
+        root: File,
+        lib: Library,
+        arts: List<Art>,
+        tax: Taxonomy,
+        folders: FolderBook,
+        fields: List<NameField> = DEFAULT_FIELDS,
+        policies: Map<String, MirrorFolderPolicy> = emptyMap(),
+        autoCleanExtra: Boolean = false,
+        deepHash: Boolean = false,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        shouldStop: () -> Boolean = { false },
+    ): DryRunReport = withContext(Dispatchers.IO) {
+        reconcileManifest(root)
+        val items = planWithPolicies(root, lib, arts, tax, folders, fields, policies)
+        val toAdd = ArrayList<String>()
+        val toOverwrite = ArrayList<String>()
+        var skipped = 0
+
+        val addByDir = HashMap<String, Int>()
+        val ovByDir = HashMap<String, Int>()
+        val skipByDir = HashMap<String, Int>()
+        val remByDir = HashMap<String, Int>()
+
+        for ((idx, item) in items.withIndex()) {
+            if (shouldStop()) break
+            val dirName = dirOfRel(item.rel)
+            val dst = File(root, item.rel)
+            when {
+                !dst.isFile -> {
+                    toAdd += item.rel
+                    addByDir[dirName] = (addByDir[dirName] ?: 0) + 1
+                }
+                dst.length() != item.src.length() -> {
+                    toOverwrite += item.rel
+                    ovByDir[dirName] = (ovByDir[dirName] ?: 0) + 1
+                }
+                deepHash && item.sha != null -> {
+                    val actual = runCatching { sha256Hex(dst) }.getOrNull()
+                    if (actual != null && actual.equals(item.sha, ignoreCase = true)) {
+                        skipped++
+                        skipByDir[dirName] = (skipByDir[dirName] ?: 0) + 1
+                    } else {
+                        toOverwrite += item.rel
+                        ovByDir[dirName] = (ovByDir[dirName] ?: 0) + 1
+                    }
+                }
+                else -> {
+                    skipped++
+                    skipByDir[dirName] = (skipByDir[dirName] ?: 0) + 1
+                }
+            }
+            if (deepHash && (idx % 10 == 0 || idx == items.lastIndex)) {
+                onProgress?.invoke(idx + 1, items.size)
+            }
+        }
+
+        // 计算禁用文件夹集合（设为 EXCLUDE 的归档目录名 + 稿件 id 集合）
+        val disabledArtIds = HashSet<String>()
+        val disabledDirs = HashSet<String>()
+        arts.forEach { a ->
+            val fk = folderKeyOf(a)
+            if (effectivePolicy(fk, a.kind == ArtKind.NonArt, policies) == MirrorFolderPolicy.EXCLUDE) {
+                disabledArtIds += a.id
+                disabledDirs += sanitize(folderDirNameOf(a, folders))
+            }
+        }
+        folders.all.forEach { f ->
+            if (effectivePolicy(f.id, f.isNonArt, policies) == MirrorFolderPolicy.EXCLUDE) {
+                disabledDirs += sanitize(f.name)
+            }
+        }
+
+        val keep = items.mapTo(HashSet()) { it.rel.replace('\\', '/') }
+        val old = readManifest(File(root, MANIFEST))
+        val toRemoveDisabled = ArrayList<String>()
+        val toRemoveOther = ArrayList<String>()
+        val seenRemove = HashSet<String>()
+
+        if (autoCleanExtra) {
+            val albumDir = File(root, DIR)
+            if (albumDir.isDirectory && !shouldStop()) {
+                val rootPath = root.absolutePath.trimEnd('/', '\\')
+                albumDir.walkTopDown().forEach { f ->
+                    if (!f.isFile || f.name == ".nomedia") return@forEach
+                    val rel = f.absolutePath.removePrefix(rootPath).trimStart('/', '\\').replace('\\', '/')
+                    if (rel !in keep && seenRemove.add(rel)) {
+                        val dName = dirOfRel(rel)
+                        if (dName in disabledDirs) toRemoveDisabled += rel else toRemoveOther += rel
+                        remByDir[dName] = (remByDir[dName] ?: 0) + 1
+                    }
+                }
+            }
+        } else {
+            // 关闭自动清理时：只清理 manifest 里记过、非禁用文件夹且本次不再需要的旧文件
+            old.forEach { (k, rawRel) ->
+                val rel = rawRel.replace('\\', '/')
+                val aid = k.substringBefore(':')
+                if (aid in disabledArtIds) return@forEach
+                if (rel !in keep && File(root, rel).isFile && seenRemove.add(rel)) {
+                    val dName = dirOfRel(rel)
+                    toRemoveOther += rel
+                    remByDir[dName] = (remByDir[dName] ?: 0) + 1
+                }
+            }
+        }
+
+        toRemoveDisabled.sort()
+        toRemoveOther.sort()
+
+        val allDirs = (addByDir.keys + ovByDir.keys + skipByDir.keys + remByDir.keys).sorted()
+        val summaries = allDirs.map { d ->
+            DryRunFolderSummary(
+                dirName = d,
+                addCount = addByDir[d] ?: 0,
+                overwriteCount = ovByDir[d] ?: 0,
+                skipCount = skipByDir[d] ?: 0,
+                removeCount = remByDir[d] ?: 0,
+                disabledFolder = d in disabledDirs,
+            )
+        }.sortedWith(
+            compareByDescending<DryRunFolderSummary> { it.addCount + it.overwriteCount + it.removeCount }
+                .thenBy { it.dirName },
+        )
+
+        DryRunReport(
+            expectedTotal = items.size,
+            toAdd = toAdd,
+            toOverwrite = toOverwrite,
+            skippedCount = skipped,
+            toRemoveDisabled = toRemoveDisabled,
+            toRemoveOther = toRemoveOther,
+            folderSummaries = summaries,
+            deepHashed = deepHash,
+            autoCleanExtra = autoCleanExtra,
+        )
+    }
+
+    /**
+     * 按文件夹三态策略执行全量增量同步。
+     * 所有删除均直接调用 `File.delete()`（彻底释放空间，绝不进系统相册「最近删除」），
+     * 并对新增与已删除路径一并通知 MediaStore，消除图库灰块。
+     */
+    suspend fun syncWithPolicies(
+        ctx: android.content.Context,
+        root: File,
+        lib: Library,
+        arts: List<Art>,
+        tax: Taxonomy,
+        folders: FolderBook,
+        fields: List<NameField> = DEFAULT_FIELDS,
+        policies: Map<String, MirrorFolderPolicy> = emptyMap(),
+        autoCleanExtra: Boolean = false,
+        forceOverwriteRels: Set<String> = emptySet(),
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        shouldStop: () -> Boolean = { false },
+    ): Result = withContext(Dispatchers.IO) {
+        runCatching { Gallery.tidy(ctx, root) }
+        reconcileManifest(root)
+
+        val items = runCatching { planWithPolicies(root, lib, arts, tax, folders, fields, policies) }
+            .getOrElse { return@withContext Result(error = it.message ?: "规划失败") }
+
+        val disabledArtIds = arts.filter { a ->
+            effectivePolicy(folderKeyOf(a), a.kind == ArtKind.NonArt, policies) == MirrorFolderPolicy.EXCLUDE
+        }.mapTo(HashSet()) { it.id }
+
+        val manifestFile = File(root, MANIFEST)
+        val old = readManifest(manifestFile)
+        val next = LinkedHashMap<String, String>()
+        val fresh = ArrayList<String>()
+        val deletedAbs = ArrayList<String>()
+        var written = 0
+        var skipped = 0
+        var failed = 0
+        val failedPaths = ArrayList<String>()
+
+        var cancelled = false
+        for ((idx, it2) in items.withIndex()) {
+            if (shouldStop()) {
+                cancelled = true
+                break
+            }
+            runCatching {
+                val forceOv = it2.rel in forceOverwriteRels || it2.rel.replace('\\', '/') in forceOverwriteRels
+                val copied = if (forceOv) {
+                    val dst = File(root, it2.rel)
+                    dst.parentFile?.mkdirs()
+                    it2.src.copyTo(dst, overwrite = true)
+                    fresh.add(dst.absolutePath)
+                    Dates.epochMillis(it2.date)?.let { ms -> dst.setLastModified(ms + it2.seq * 1000L) }
+                    true
+                } else {
+                    place(root, it2, fresh)
+                }
+                if (copied) written++ else skipped++
+                next[it2.key] = it2.rel
+            }.onFailure {
+                failed++
+                failedPaths += it2.rel
+            }
+            if (idx % 20 == 0 || idx == items.lastIndex) onProgress?.invoke(idx + 1, items.size)
+        }
+
+        if (cancelled) {
+            runCatching {
+                val merged = LinkedHashMap(old)
+                merged.putAll(next)
+                writeManifest(manifestFile, merged)
+            }
+            return@withContext Result(
+                written = written,
+                skipped = skipped,
+                failed = failed,
+                cancelled = true,
+                writtenPaths = fresh.toList(),
+                failedPaths = failedPaths.toList(),
+            )
+        }
+
+        // 未开启自动清理时，保留禁用文件夹在旧账本中的记录（不删其旧文件）
+        if (!autoCleanExtra) {
+            old.forEach { (k, v) ->
+                if (k.substringBefore(':') in disabledArtIds && File(root, v).isFile) {
+                    next[k] = v
+                }
+            }
+        }
+
+        var removed = 0
+        val keep = next.values.mapTo(HashSet()) { it.replace('\\', '/') }
+        if (autoCleanExtra) {
+            val albumDir = File(root, DIR)
+            if (albumDir.isDirectory) {
+                val rootPath = root.absolutePath.trimEnd('/', '\\')
+                albumDir.walkTopDown().forEach { f ->
+                    if (!f.isFile || f.name == ".nomedia") return@forEach
+                    val rel = f.absolutePath.removePrefix(rootPath).trimStart('/', '\\').replace('\\', '/')
+                    if (rel !in keep && f.delete()) {
+                        removed++
+                        deletedAbs += f.absolutePath
+                    }
+                }
+            }
+        } else {
+            old.values.map { it.replace('\\', '/') }.filter { it !in keep }.distinct().forEach { rel ->
+                val f = File(root, rel)
+                if (f.isFile && f.delete()) {
+                    removed++
+                    deletedAbs += f.absolutePath
+                }
+            }
+        }
+
+        // 清空目录
+        File(root, DIR).walkBottomUp().forEach { d ->
+            if (d.isDirectory && d.name != DIR && d.list()?.isEmpty() == true) d.delete()
+        }
+
+        // 通知系统图库：新增 + 未索引 + 已删除路径一并扫描，彻底避免幽灵灰块
+        val indexed = runCatching { Gallery.indexedPaths(ctx, File(root, DIR)) }.getOrDefault(emptySet())
+        val unindexed = next.values.map { File(root, it).absolutePath }.filter { it !in indexed }
+        val toScan = (fresh + unindexed + deletedAbs).distinct()
+        if (toScan.isNotEmpty()) {
+            runCatching {
+                android.media.MediaScannerConnection.scanFile(ctx, toScan.toTypedArray(), null, null)
+            }
+        }
+
+        writeManifest(manifestFile, next)
+        Result(written, skipped, removed, failed, failedPaths = failedPaths.toList())
+    }
+
+    /** 直接删除指定相对路径列表（不进系统最近删除），同步清理账本、空目录与 MediaStore */
+    suspend fun deleteExtraFiles(ctx: android.content.Context, root: File, relPaths: List<String>): Int =
+        withContext(Dispatchers.IO) {
+            if (relPaths.isEmpty()) return@withContext 0
+            val deletedAbs = ArrayList<String>()
+            var count = 0
+            relPaths.forEach { rel ->
+                val f = File(root, rel)
+                if (f.isFile && f.delete()) {
+                    count++
+                    deletedAbs += f.absolutePath
+                }
+            }
+            forget(root, relPaths)
+            File(root, DIR).walkBottomUp().forEach { d ->
+                if (d.isDirectory && d.name != DIR && d.list()?.isEmpty() == true) d.delete()
+            }
+            if (deletedAbs.isNotEmpty()) {
+                runCatching {
+                    android.media.MediaScannerConnection.scanFile(ctx, deletedAbs.toTypedArray(), null, null)
+                }
+            }
+            count
+        }
+
+    /** 清空单个相册子目录内已导出的文件（绝不动库内原图，直接 File.delete 不进最近删除） */
+    suspend fun clearFolderDir(ctx: android.content.Context, root: File, dirName: String): Int =
+        withContext(Dispatchers.IO) {
+            val dir = File(File(root, DIR), sanitize(dirName))
+            if (!dir.isDirectory) return@withContext 0
+            val rootPath = root.absolutePath.trimEnd('/', '\\')
+            val rels = ArrayList<String>()
+            dir.walkTopDown().forEach { f ->
+                if (f.isFile && f.name != ".nomedia") {
+                    rels += f.absolutePath.removePrefix(rootPath).trimStart('/', '\\').replace('\\', '/')
+                }
+            }
+            deleteExtraFiles(ctx, root, rels)
+        }
 
     private fun sha256Hex(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -457,6 +923,37 @@ object Mirror {
     }
 
     fun lastCount(root: File): Int = readManifest(File(root, MANIFEST)).size
+
+    /** 按稿件 / 非稿件分别统计 mirror.json 里已导出的版本数 */
+    fun exportedCountsByKind(root: File, arts: List<Art>): Pair<Int, Int> {
+        val m = readManifest(File(root, MANIFEST))
+        if (m.isEmpty()) return 0 to 0
+        val nonArtIds = arts.filter { !it.counted }.mapTo(HashSet()) { it.id }
+        var artN = 0
+        var nonArtN = 0
+        m.keys.forEach { k ->
+            val aid = k.substringBefore(':')
+            if (aid in nonArtIds) nonArtN++ else artN++
+        }
+        return artN to nonArtN
+    }
+
+    /** 按相册子目录汇总已导出文件数（读 meta/mirror.json，按数量降序） */
+    fun folderCounts(root: File): List<Pair<String, Int>> {
+        val m = readManifest(File(root, MANIFEST))
+        if (m.isEmpty()) return emptyList()
+        val counts = LinkedHashMap<String, Int>()
+        m.values.forEach { rel ->
+            val parts = rel.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+            val dir = when {
+                parts.size >= 3 && parts[0] == "相册" -> parts[1]
+                parts.size >= 2 -> parts[0]
+                else -> "未分类"
+            }
+            counts[dir] = (counts[dir] ?: 0) + 1
+        }
+        return counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
 
     /** `artId:verId` → 相册里的绝对文件。没导出过 / 记账了但文件被删了 → null */
     fun exportedFile(root: File, artId: String, verId: String): File? =

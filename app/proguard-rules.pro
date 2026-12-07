@@ -6,3 +6,7 @@
 
 # AccessibilityService declared in AndroidManifest.xml
 -keep class com.yejing.artvault.ScreenSenseService { *; }
+
+# Shizuku AIDL & Provider (Release R8 防混淆，避免正式包中 Shizuku 失效)
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.server.** { *; }

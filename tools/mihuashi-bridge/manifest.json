@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "稿仓 · 米画师约稿记录本地提取助手",
+  "version": "1.0.0",
+  "description": "在浏览米画师企划/橱窗/稿件柜时本地被动提取约稿订单标题、画师名、画师主页、价格与时间，一键复制 JSON 到桌面端【稿仓】对账配对（零外部网络请求）。",
+  "permissions": [
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://www.mihuashi.com/*",
+    "https://mihuashi.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.mihuashi.com/*",
+        "https://mihuashi.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "inject.js"
+      ],
+      "matches": [
+        "https://www.mihuashi.com/*",
+        "https://mihuashi.com/*"
+      ]
+    }
+  ]
+}

@@ -31,7 +31,13 @@ enum class Gap(val label: String) {
      * 与详情页「推断」角标、编辑页「就是这个」确认使用同一把尺子；确认或手选日期后即消除。
      */
     NoTime("待矫时"),
+
+    /** 未打任何标签的普通稿（极简默认：0 标签即待补标；更复杂的组合查漏交给高级筛选预设） */
+    NoTag("待补标"),
 }
+
+/** 筛选「自制（无画师）」的哨兵值，与具体画师实体 id 区分 */
+const val SELF_MADE_ARTIST = "__self_made__"
 
 enum class RoleMode(val short: String, val hint: String) {
     And("同框", "都要出现"),
@@ -109,7 +115,7 @@ fun Art.matchesGap(g: Gap): Boolean {
         // **自制 不算"没填画师"**：`artistId = null` 有两种意思，
         // 只有 selfMade = false 才是没填（见 Art.selfMade 的注释）。
         // 漏了这半边会让"自制"的稿永远挂在「待整理」里，怎么填都消不掉。
-        Gap.NoArtist -> artistId == null && !selfMade
+        Gap.NoArtist -> allArtistIds.isEmpty() && !selfMade
         Gap.NoRole -> roleIds.isEmpty()
         Gap.NoWorld -> worldId == null
         Gap.NoFolder -> folderId == null
@@ -118,6 +124,7 @@ fun Art.matchesGap(g: Gap): Boolean {
         // 收稿时间是推断值（无论是否带文件/脚本生成的时分秒）或根本未填：点「就是这个」或手改日期后 dateGuessed 变 false 即清掉
         Gap.NoTime -> dateGuessed || receivedAt.isNullOrBlank()
         Gap.NoVerLabel -> verLabelsNeedFix()
+        Gap.NoTag -> tagIds.isEmpty()
     }
 }
 
@@ -168,6 +175,8 @@ fun List<Art>.gapCount(gaps: Set<Gap> = Gap.entries.toSet()): Int =
 
 data class Filter(
     val worldId: String? = null,
+    /** 画师筛选（实体 id；[SELF_MADE_ARTIST] 表示只看自制） */
+    val artistId: String? = null,
     /** 归档分类（导出文件夹）筛选；和世界观互不影响的独立维度。空串见 [UNSORTED_FOLDER] */
     val folderId: String? = null,
     /** 排除文件夹：支持排除单个或多个文件夹，空串 [UNSORTED_FOLDER] 表示排除「未分类」 */
@@ -190,11 +199,16 @@ data class Filter(
     /** 只看星标 */
     val starredOnly: Boolean = false,
     val kind: KindFilter = KindFilter.Artwork,
+    /** 高级条件组：组内满足全部(AND)，多组之间满足任一(OR) */
+    val ruleGroups: List<FilterRuleGroup> = emptyList(),
     val sort: Sort = Sort(),
 ) {
+    val activeRuleGroups: List<FilterRuleGroup> get() = ruleGroups.filter { it.rules.isNotEmpty() }
+
     val condCount: Int
         get() = listOf(
             worldId != null,
+            artistId != null,
             folderId != null,
             excludedFolderIds.isNotEmpty(),
             roleIds.isNotEmpty(),
@@ -207,7 +221,7 @@ data class Filter(
             dateFrom != null || dateTo != null,
             starredOnly,
             kind != KindFilter.Artwork,
-        ).count { it }
+        ).count { it } + activeRuleGroups.size
 
     val isEmpty: Boolean get() = condCount == 0
 
@@ -217,6 +231,7 @@ data class Filter(
         arts: List<Art>,
         names: VaultNames,
         tax: Taxonomy,
+        tagBook: TagBook? = null,
         extraSearchText: ((Art) -> String)? = null,
     ): List<Art> {
         var out = when (kind) {
@@ -227,6 +242,10 @@ data class Filter(
 
         if (starredOnly) out = out.filter { it.starred }
         worldId?.let { w -> out = out.filter { it.worldId == w } }
+        artistId?.let { aid ->
+            out = if (aid == SELF_MADE_ARTIST) out.filter { it.selfMade }
+            else out.filter { aid in it.allArtistIds }
+        }
         folderId?.let { f ->
             out = if (f == UNSORTED_FOLDER) out.filter { it.folderId == null }
             else out.filter { it.folderId == f }
@@ -261,6 +280,12 @@ data class Filter(
 
         if (gaps.isNotEmpty()) {
             out = out.filter { a -> gaps.any { a.matchesGap(it) } }
+        }
+
+        val activeGroups = activeRuleGroups
+        if (activeGroups.isNotEmpty()) {
+            val rCtx = FilterRuleEngine.EvalContext(tax, names, tagBook, activeGroups)
+            out = out.filter { a -> FilterRuleEngine.matchesGroups(a, activeGroups, rCtx) }
         }
 
         if (query.isNotBlank()) {
@@ -336,7 +361,7 @@ fun tagPool(arts: List<Art>, book: TagBook): List<Pair<String, Int>> =
 /** 画师候选（名字 + 件数，只列被用到的），顺序和统计页的「画师」板块一致 */
 fun artistPool(arts: List<Art>, book: ArtistBook): List<Pair<String, Int>> =
     arts.asSequence()
-        .mapNotNull { it.artistId }
+        .flatMap { it.allArtistIds.asSequence() }
         .mapNotNull { book.byId(it)?.name }
         .groupingBy { it }
         .eachCount()

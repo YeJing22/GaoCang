@@ -11,17 +11,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -49,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.yejing.artvault.ui.component.ChipPill
@@ -912,14 +918,16 @@ fun SimilarScreen(
 }
 
 /**
- * 导入去重冲突弹窗：复用相似图检测页的卡片样式，展示重复图片出现在哪个槽位及具体版本，
- * 并提供「强制入库」「删重并入库」「取消」三个决策按钮。
+ * 导入去重冲突弹窗：完整展示重复图片所在槽位的类型（稿件/非稿件）、标题、版本、完整日期、尺寸大小与归档目录（全部自动换行不截断），
+ * 支持点击卡片直接跳转查看该条目的详情页，并提供「强制入库」「删重并入库」「取消」三个决策按钮。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DuplicateConflictDialog(
     hits: List<DupHit>,
     lib: Library,
     folders: FolderBook,
+    onOpenArt: ((artId: String) -> Unit)? = null,
     onForceImport: () -> Unit,
     onDeleteAndImport: () -> Unit,
     onCancel: () -> Unit,
@@ -928,33 +936,41 @@ fun DuplicateConflictDialog(
     val allMatches = remember(hits) {
         hits.flatMap { h -> h.matches.map { m -> h.item to m } }
     }
-    AlertDialog(
+    Dialog(
         onDismissRequest = onCancel,
-        containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Column {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 480.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(CardBg)
+                .border(1.dp, OutlineSoft, RoundedCornerShape(24.dp))
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     if (hits.size == 1) "这张图片已经在库里了" else "这 ${hits.size} 张图片已经在库里了",
                     style = T.titleSm,
                     color = Paper,
                 )
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    "已出现在以下 ${allMatches.size} 处槽位/版本中，可选择处理方式：",
+                    "已出现在以下 ${allMatches.size} 处槽位/版本中，点卡片可直接跳转查看详情：",
                     style = T.micro,
                     color = Muted,
                 )
             }
-        },
-        text = {
+
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(260.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(Space.s),
             ) {
                 itemsIndexed(allMatches) { _, (_, match) ->
                     val a = match.art
                     val v = match.ver
+                    val isNonArt = a.kind == ArtKind.NonArt
                     val thumb = remember(v.blob, v.ext) {
                         lib.thumb(v).takeIf { f -> f.isFile } ?: lib.blob(v)
                     }
@@ -969,69 +985,114 @@ fun DuplicateConflictDialog(
                         else append("第 ${match.verIndex + 1} 版")
                         if (v.label.isNotBlank()) append(" · ${v.label}")
                     }
-                    Row(
+                    val specText = buildString {
+                        if (v.w > 0 && v.h > 0) append("${v.w}×${v.h} · ")
+                        append(fileSizeText)
+                    }
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                            .then(
+                                if (onOpenArt != null) Modifier.clickable { onOpenArt(a.id) }
+                                else Modifier
+                            )
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(CardBg),
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(ctx).data(thumb).size(220).build(),
-                                contentDescription = a.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Box(
+                                Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CardBg),
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(ctx).data(thumb).size(220).build(),
+                                    contentDescription = a.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = if (isNonArt) "非稿件" else "稿件",
+                                        style = T.micro,
+                                        color = if (isNonArt) Mint else Accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isNonArt) Mint.copy(alpha = 0.16f) else AccentC)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                    Text(
+                                        text = a.title.ifBlank { "未命名" },
+                                        style = T.label,
+                                        color = Paper,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Text(
+                                    text = verBadge,
+                                    style = T.micro,
+                                    color = Accent,
+                                )
+                                Text(
+                                    text = Dates.display(a.receivedAt),
+                                    style = T.micro,
+                                    color = Muted,
+                                )
+                                Text(
+                                    text = specText,
+                                    style = T.micro,
+                                    color = OnMid,
+                                )
+                            }
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                a.title.ifBlank { "未命名" },
-                                style = T.label,
-                                color = Paper,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                verBadge,
-                                style = T.micro,
-                                color = Accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                Dates.display(a.receivedAt),
-                                style = T.micro,
-                                color = Muted,
-                                maxLines = 1,
-                            )
-                            Text(
-                                buildString {
-                                    if (v.w > 0 && v.h > 0) append("${v.w}×${v.h} · ")
-                                    append(fileSizeText)
-                                    append(" · 📁 $folderName")
-                                },
+                                text = "📁 $folderName",
                                 style = T.micro,
                                 color = OnMid,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (onOpenArt != null) {
+                                Text(
+                                    text = "查看详情 ›",
+                                    style = T.micro,
+                                    color = Accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(AccentC)
+                                        .border(1.dp, AccentC2, RoundedCornerShape(50))
+                                        .clickable { onOpenArt(a.id) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
+
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(Space.xs),
@@ -1043,7 +1104,7 @@ fun DuplicateConflictDialog(
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(AccentC)
                             .border(1.dp, AccentC2, RoundedCornerShape(10.dp))
@@ -1055,7 +1116,7 @@ fun DuplicateConflictDialog(
                     Box(
                         Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(WarnC)
                             .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
@@ -1068,7 +1129,7 @@ fun DuplicateConflictDialog(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(36.dp)
+                        .height(38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(CHigh)
                         .border(1.dp, Outline, RoundedCornerShape(10.dp))
@@ -1078,7 +1139,6 @@ fun DuplicateConflictDialog(
                     Text("取消", style = T.label, color = OnMid)
                 }
             }
-        },
-        dismissButton = {},
-    )
+        }
+    }
 }

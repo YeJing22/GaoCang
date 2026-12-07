@@ -48,6 +48,10 @@ data class Art(
     val priceTotal: Long?,
     val platform: String,
     val artistId: String? = null,
+    /** 全部参与画师（单画师时可为空并回退 [artistId]，多画师合作稿存有序列表且首项同步写入 [artistId]） */
+    val artistIds: List<String> = emptyList(),
+    /** 合作稿各画师分摊金额（key = 画师实体 id，value = 整数元；0 元有效） */
+    val artistPrices: Map<String, Long> = emptyMap(),
     val selfMade: Boolean = false,
     val worldId: String? = null,
     val folderId: String? = null,
@@ -59,6 +63,44 @@ data class Art(
     val rawKind: String? = null,
 ) {
     val primary: Ver? get() = versions.firstOrNull { it.isPrimary } ?: versions.firstOrNull()
+    val allArtistIds: List<String>
+        get() = if (artistIds.isNotEmpty()) artistIds else listOfNotNull(artistId)
+}
+
+/**
+ * 计算某位画师在本件稿件中的花费份额（整数元；0 元有效，未记价返回 null）。
+ * 若为合作稿且填写了自定义 [Art.artistPrices]，优先取该画师的明确分账；
+ * 若部分画师已填明确分账，其余未单填画师平摊剩余金额；全未单填则按合作人数整数均摊（余数归首名）。
+ */
+fun Art.artistShareFor(targetId: String): Long? {
+    val ids = allArtistIds
+    if (targetId !in ids) return null
+    artistPrices[targetId]?.let { return it }
+    val total = priceTotal ?: return null
+    if (ids.size <= 1) return total
+    val explicitIds = ids.filter { artistPrices.containsKey(it) }
+    if (explicitIds.isNotEmpty()) {
+        val explicitSum = explicitIds.sumOf { artistPrices.getValue(it) }
+        val remTotal = (total - explicitSum).coerceAtLeast(0L)
+        val unallocated = ids.filterNot { artistPrices.containsKey(it) }
+        if (unallocated.isEmpty()) return 0L
+        val per = remTotal / unallocated.size
+        return if (targetId == unallocated.first()) remTotal - per * (unallocated.size - 1) else per
+    }
+    val per = total / ids.size
+    return if (targetId == ids.first()) total - per * (ids.size - 1) else per
+}
+
+/** 将整数元总价均摊给有序 id 列表（余数顺次 +1 给前几项，总和精确等于 [total]） */
+fun splitMoneyEvenly(total: Long, ids: List<String>): Map<String, Long> {
+    val uniq = ids.distinct()
+    if (uniq.isEmpty()) return emptyMap()
+    val safeTotal = total.coerceAtLeast(0L)
+    val base = safeTotal / uniq.size
+    val rem = (safeTotal % uniq.size).toInt()
+    return LinkedHashMap<String, Long>(uniq.size).also { out ->
+        uniq.forEachIndexed { idx, k -> out[k] = if (idx < rem) base + 1L else base }
+    }
 }
 
 /** 人均分摊计算：附属角色/宠物不计入分母，全为宠物时回退到全部角色避免除零，余数归第一位 */
@@ -140,6 +182,34 @@ fun parseArt(text: String): Art? {
             add(ArtLink(legacySrc, "制品"))
         }
     }
+    val selfMade = o.optBoolean("self_made")
+    val singleArtist = if (selfMade) null else o.strOrNull("artist_id")
+    val rawArtistIds = if (selfMade || (o.has("artist_id") && o.isNull("artist_id"))) {
+        emptyList()
+    } else {
+        o.strList("artist_ids").distinct()
+    }
+    val parsedArtistIds = when {
+        rawArtistIds.isNotEmpty() -> if (singleArtist != null && singleArtist !in rawArtistIds) {
+            listOf(singleArtist) + rawArtistIds
+        } else {
+            rawArtistIds
+        }
+        singleArtist != null -> listOf(singleArtist)
+        else -> emptyList()
+    }
+    val parsedArtistPrices = LinkedHashMap<String, Long>()
+    if (parsedArtistIds.size >= 2) {
+        val po = o.optJSONObject("artist_prices")
+        if (po != null) {
+            parsedArtistIds.forEach { aid ->
+                if (!po.isNull(aid) && po.has(aid)) {
+                    val v = po.optLong(aid, -1L)
+                    if (v >= 0L) parsedArtistPrices[aid] = v
+                }
+            }
+        }
+    }
     return Art(
         id = o.optString("id"),
         title = o.strOrNull("title").orEmpty(),
@@ -150,8 +220,10 @@ fun parseArt(text: String): Art? {
         updatedAt = o.strOrNull("updated_at"),
         priceTotal = if (o.isNull("price_total")) null else o.optLong("price_total"),
         platform = o.optString("platform"),
-        artistId = o.strOrNull("artist_id"),
-        selfMade = o.optBoolean("self_made"),
+        artistId = parsedArtistIds.firstOrNull(),
+        artistIds = parsedArtistIds,
+        artistPrices = parsedArtistPrices,
+        selfMade = selfMade,
         worldId = o.strOrNull("world_id")
             ?: o.optJSONArray("world_ids")?.optString(0)?.takeIf { it.isNotBlank() },
         folderId = o.strOrNull("folder_id"),
@@ -210,7 +282,7 @@ class Library(
  * 设备本地单文件稿件快照缓存（存设备缓存目录，不碰 `meta/`）。
  */
 object LibraryCache {
-    private const val FILE_NAME = "vault_art_cache_v2.json"
+    private const val FILE_NAME = "vault_art_cache_v3.json"
 
     fun dirStamp(artworksDir: File): Pair<Long, Int> {
         val mtime = artworksDir.lastModified()
@@ -278,7 +350,17 @@ object LibraryCache {
             .put("updated_at", a.updatedAt ?: JSONObject.NULL)
             .put("price_total", a.priceTotal ?: JSONObject.NULL)
             .put("platform", a.platform)
-            .put("artist_id", a.artistId ?: JSONObject.NULL)
+            .put("artist_id", a.allArtistIds.firstOrNull() ?: JSONObject.NULL)
+            .apply {
+                if (a.allArtistIds.size >= 2) {
+                    put("artist_ids", JSONArray().also { arr -> a.allArtistIds.forEach { arr.put(it) } })
+                    if (a.artistPrices.isNotEmpty()) {
+                        put("artist_prices", JSONObject().also { po ->
+                            a.artistPrices.forEach { (k, v) -> po.put(k, v) }
+                        })
+                    }
+                }
+            }
             .put("self_made", a.selfMade)
             .put("world_id", a.worldId ?: JSONObject.NULL)
             .put("folder_id", a.folderId ?: JSONObject.NULL)

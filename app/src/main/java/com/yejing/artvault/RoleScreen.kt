@@ -375,11 +375,12 @@ fun RoleScreen(
                 Spacer(Modifier.height(2.dp))
                 // 这里显示的是人均分摊值（口径见文件末尾 shareFor，宝可梦不计入分母）。
                 // 注意：没挂角色的稿不摊给任何人，所以全库角色合计之和 ≠ 账本总支出。
+                val hidePrices = LocalHidePrices.current
                 Text(
                     listOfNotNull(
                         tax.worldName(role.worldId) ?: "未归入世界观",
                         "${roleArts.size} 件" + if (showExtra && extra.isNotEmpty()) "（含 ${extra.size} 件非稿件）" else "",
-                        if (spend > 0) "合计 ¥$spend" else null,
+                        if (spend > 0) "合计 ${if (hidePrices) "¥****" else "¥$spend"}" else null,
                     ).joinToString("  ·  "),
                     style = T.label,
                     color = Muted,
@@ -691,12 +692,14 @@ fun RoleScreen(
     }
 
     if (selecting) {
+        val openPoster = LocalOpenPoster.current
         SelectionActions(
             count = selection.size,
             onAssign = { onAssign(selection) },
             onMerge = { onMerge(selection) },
             onDelete = { onDelete(selection) },
             onExport = { onExport(selection) },
+            onPoster = openPoster?.let { cb -> { cb(selection, Filter(roleIds = setOf(role.id))) } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }

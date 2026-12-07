@@ -1,5 +1,8 @@
 package com.yejing.artvault.desktop
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.ScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -74,13 +80,8 @@ fun DChip(
 ) {
     val bg = when {
         excluded -> WarnC
-        selected -> AccentC
-        else -> CardBg
-    }
-    val border = when {
-        excluded -> Warn
-        selected -> accentColor
-        else -> Outline
+        selected -> accentColor.copy(alpha = 0.18f)
+        else -> CHigh
     }
     val fg = when {
         excluded -> Warn
@@ -89,19 +90,23 @@ fun DChip(
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .then(
+                if (selected || excluded) Modifier.border(0.8.dp, if (excluded) Warn.copy(alpha = 0.45f) else accentColor.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                else Modifier
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = fg,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = if (selected || excluded) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -115,13 +120,14 @@ fun DButton(
     primary: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
+    compact: Boolean = false,
     icon: DI? = null,
 ) {
     val bg = when {
-        !enabled -> CHigh.copy(alpha = 0.5f)
+        !enabled -> CHigh.copy(alpha = 0.45f)
         danger -> WarnC
         primary -> Accent
-        else -> CardBg
+        else -> CHigh
     }
     val fg = when {
         !enabled -> Muted
@@ -129,31 +135,31 @@ fun DButton(
         primary -> OnAccent
         else -> Paper
     }
-    val border = when {
-        danger -> Warn.copy(alpha = 0.5f)
-        primary -> Accent
-        else -> Outline
-    }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .then(
+                if (primary) Modifier.border(0.8.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                else if (danger) Modifier.border(0.8.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                else Modifier
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
-            DIcon(icon, fg, size = 14.dp)
-            Spacer(Modifier.width(6.dp))
+            DIcon(icon, fg, size = if (compact) 13.dp else 14.dp)
+            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
         }
         Text(
             text = text,
             color = fg,
-            fontSize = 12.5.sp,
+            fontSize = if (compact) 11.5.sp else 12.sp,
             fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -173,7 +179,7 @@ fun DIconButton(
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(CircleShape)
             .background(bg)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -217,10 +223,12 @@ fun DTextField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     minHeight: Dp = 32.dp,
+    commitOnBlur: Boolean = false,
     onCommit: (() -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
+    var skipNextBlurCommit by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -232,9 +240,9 @@ fun DTextField(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(CardBg)
-            .border(1.dp, if (focused) Accent else Outline, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (focused) GlassL2 else CHigh)
+            .border(1.dp, if (focused) Accent.copy(alpha = 0.7f) else GlassLine, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
@@ -257,7 +265,10 @@ fun DTextField(
                             DesktopTextFocusTracker.activeCount++
                         } else {
                             DesktopTextFocusTracker.activeCount = (DesktopTextFocusTracker.activeCount - 1).coerceAtLeast(0)
-                            onCommit?.invoke()
+                            if (commitOnBlur && !skipNextBlurCommit) {
+                                onCommit?.invoke()
+                            }
+                            skipNextBlurCommit = false
                         }
                     }
                 }
@@ -265,15 +276,18 @@ fun DTextField(
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when {
                         ev.key == Key.Escape -> {
+                            skipNextBlurCommit = true
                             focusManager.clearFocus()
                             true
                         }
                         singleLine && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) -> {
+                            skipNextBlurCommit = true
                             onCommit?.invoke()
                             focusManager.clearFocus()
                             true
                         }
                         !singleLine && ev.isCtrlPressed && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) -> {
+                            skipNextBlurCommit = true
                             onCommit?.invoke()
                             focusManager.clearFocus()
                             true
@@ -415,4 +429,42 @@ fun VaultWelcomeScreen(
             }
         }
     }
+}
+
+/** 统一液态玻璃风格可拖拽滚动条样式 */
+@Composable
+fun dScrollbarStyle(): ScrollbarStyle = ScrollbarStyle(
+    minimalHeight = 36.dp,
+    thickness = 8.dp,
+    shape = RoundedCornerShape(999.dp),
+    hoverDurationMillis = 180,
+    unhoverColor = OnMid.copy(alpha = 0.28f),
+    hoverColor = Accent.copy(alpha = 0.80f),
+)
+
+@Composable
+fun DVerticalScrollbar(state: LazyListState, modifier: Modifier = Modifier) {
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(state),
+        modifier = modifier,
+        style = dScrollbarStyle(),
+    )
+}
+
+@Composable
+fun DVerticalScrollbar(state: LazyGridState, modifier: Modifier = Modifier) {
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(state),
+        modifier = modifier,
+        style = dScrollbarStyle(),
+    )
+}
+
+@Composable
+fun DVerticalScrollbar(state: ScrollState, modifier: Modifier = Modifier) {
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(state),
+        modifier = modifier,
+        style = dScrollbarStyle(),
+    )
 }

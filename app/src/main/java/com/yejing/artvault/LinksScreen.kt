@@ -963,7 +963,7 @@ fun LinksScreen(
         when (sortMode) {
             1 -> base.sortedBy { Dates.sortKey(it.art.receivedAt) }
             2 -> base.sortedWith(
-                compareBy<ResolvedLink> { names.artist(it.art.artistId).ifBlank { "\uFFFF" } }
+                compareBy<ResolvedLink> { names.artistsText(it.art).ifBlank { "\uFFFF" } }
                     .thenByDescending { Dates.sortKey(it.art.receivedAt) }
             )
             else -> base.sortedByDescending { Dates.sortKey(it.art.receivedAt) }

@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 enum class GI {
     Grid, Tag, Stats, Person,
     Tune, Columns2, Columns3, Sort,
-    Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Locate,
+    Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Locate, Sparkle,
 }
 
 @Composable
@@ -264,6 +264,28 @@ fun GIcon(
                 line(12f, 18.6f, 12f, 21.2f)
                 line(2.8f, 12f, 5.4f, 12f)
                 line(18.6f, 12f, 21.2f, 12f)
+            }
+            /** 创作/快捷入口星芒：主四角星 + 右上点缀小星 */
+            GI.Sparkle -> {
+                val mainStar = Path().apply {
+                    moveTo(10.8f * s, 3.4f * s)
+                    quadraticTo(10.8f * s, 10.8f * s, 18.2f * s, 10.8f * s)
+                    quadraticTo(10.8f * s, 10.8f * s, 10.8f * s, 18.2f * s)
+                    quadraticTo(10.8f * s, 10.8f * s, 3.4f * s, 10.8f * s)
+                    quadraticTo(10.8f * s, 10.8f * s, 10.8f * s, 3.4f * s)
+                    close()
+                }
+                val miniStar = Path().apply {
+                    moveTo(18.2f * s, 14.0f * s)
+                    quadraticTo(18.2f * s, 17.2f * s, 21.4f * s, 17.2f * s)
+                    quadraticTo(18.2f * s, 17.2f * s, 18.2f * s, 20.4f * s)
+                    quadraticTo(18.2f * s, 17.2f * s, 15.0f * s, 17.2f * s)
+                    quadraticTo(18.2f * s, 17.2f * s, 18.2f * s, 14.0f * s)
+                    close()
+                }
+                val style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else st
+                drawPath(mainStar, tint, style = style)
+                drawPath(miniStar, tint, style = style)
             }
         }
     }

@@ -223,12 +223,14 @@ internal fun InfoTab(
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(Space.xs))
+                    val hidePrices = LocalHidePrices.current
                     Text(
                         when (art.kind) {
                             ArtKind.NonArt -> folderName
-                            ArtKind.Artwork -> when (p) {
-                                null -> "未填"
-                                0L -> "无偿"
+                            ArtKind.Artwork -> when {
+                                p == null -> "未填"
+                                hidePrices -> "¥****"
+                                p == 0L -> "无偿"
                                 else -> "¥$p"
                             }
                         },
@@ -409,8 +411,9 @@ internal fun InfoTab(
                 }
             }
             HairLine(color = OutlineSoft)
-            // 创作者 + 世界观双栏：非稿件不展示创作者，仅展示世界观
-            val artistId = art.artistId
+            // 创作者 + 世界观：单画师保持双栏紧凑排版；合作多画师独立成行展示每人份额与主页入口
+            val allArtists = art.allArtistIds
+            val artistId = allArtists.firstOrNull()
             val artistOk = !art.selfMade && artistId != null && artistName.isNotBlank() && artistName != VaultNames.MISSING
             val artistLabel = when {
                 art.selfMade -> "自制"
@@ -419,7 +422,108 @@ internal fun InfoTab(
             }
             val worldId = art.worldId
             val worldClickable = worldId != null && world != null
-            if (isArtwork) {
+            val hidePricesHere = LocalHidePrices.current
+            if (isArtwork && !art.selfMade && allArtists.size >= 2) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "合作画师 · ${allArtists.size} 人",
+                        style = T.micro,
+                        color = Muted,
+                        maxLines = 1,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        allArtists.forEach { aid ->
+                            val nm = names.artist(aid)
+                            val ok = nm.isNotBlank() && nm != VaultNames.MISSING
+                            val home = names.artistHome(aid)
+                            val share = art.artistShareFor(aid)
+                            val shareTxt = if (share != null) {
+                                formatDisplayMoney(share, hidePricesHere, zeroLabel = "¥0", nullLabel = "")
+                            } else ""
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CHigh)
+                                    .then(if (ok) Modifier.clickable { onOpenArtist(aid) } else Modifier)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    nm.ifBlank { VaultNames.MISSING },
+                                    style = T.bodySm,
+                                    color = if (ok) Paper else Muted,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                                if (shareTxt.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        shareTxt,
+                                        style = T.num,
+                                        color = Accent,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (home != null) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "主页↗",
+                                        style = T.micro,
+                                        color = OnMid,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(CardBg)
+                                            .clickable {
+                                                if (root == null) {
+                                                    demoLinkTip = true
+                                                } else if (!ArtistLink.open(ctx, home)) {
+                                                    toast(ctx, "打不开这个链接，检查一下地址")
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                } else if (ok) {
+                                    Text(" ›", style = T.bodySm, color = Muted)
+                                }
+                            }
+                        }
+                    }
+                }
+                HairLine(color = OutlineSoft)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
+                            else Modifier,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text("世界观设定", style = T.micro, color = Muted, maxLines = 1)
+                    Spacer(Modifier.height(Space.xs))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            world ?: "未归属",
+                            style = T.bodySm,
+                            color = if (world == null) Muted else Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (worldClickable) {
+                            Text(" ›", style = T.bodySm, color = Muted)
+                        }
+                    }
+                }
+            } else if (isArtwork) {
                 Row(
                     Modifier
                         .fillMaxWidth()

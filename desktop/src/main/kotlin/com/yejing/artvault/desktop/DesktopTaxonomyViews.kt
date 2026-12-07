@@ -231,8 +231,7 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             DChip("查看稿件", false) {
-                                state.filter = Filter(roleIds = setOf(role.id))
-                                state.nav = DesktopNav.Gallery
+                                state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)))
                             }
                             DChip("档案/服设", false) {
                                 state.activeRoleDetailId = role.id
@@ -314,16 +313,13 @@ fun DesktopRoleDetailDialog(
         Column(
             modifier = Modifier
                 .width(660.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .glassModalSurface(shape = RoundedCornerShape(18.dp))
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("角色档案 · ${role.name}", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 DButton("在画布查看全部稿件", primary = true, onClick = {
-                    state.filter = Filter(roleIds = setOf(role.id))
-                    state.nav = DesktopNav.Gallery
+                    state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)))
                     onDismiss()
                 })
                 Spacer(Modifier.width(8.dp))
@@ -472,8 +468,11 @@ fun DesktopRoleDetailDialog(
                                     .background(CHigh)
                                     .clickable {
                                         state.nav = DesktopNav.Gallery
-                                        state.selectedIds = linkedSetOf(sheet.id)
-                                        state.anchorId = sheet.id
+                                        if (state.isMultiSelectLocked) {
+                                            state.toggleSelectSingle(sheet.id)
+                                        } else {
+                                            state.focusArtIfUnlocked(sheet.id)
+                                        }
                                         onDismiss()
                                     }
                                     .padding(6.dp),
@@ -485,7 +484,18 @@ fun DesktopRoleDetailDialog(
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(sheet.title.ifBlank { "未命名服设" }, color = Paper, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("关联 $artCnt 稿 / 共 $totalCnt 件", color = Muted, fontSize = 10.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("关联 $artCnt 稿", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                                    Text(
+                                        "📌贴图",
+                                        color = Accent,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { state.pinArtWindow(sheet.id, 0) }
+                                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -788,7 +798,7 @@ fun DesktopArtistsView(state: DesktopVaultState) {
                     Column(Modifier.width(210.dp)) {
                         Text(artist.name, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         val aliasStr = if (artist.aliases.isNotEmpty()) " · 曾用名：${artist.aliases.joinToString("/")}" else ""
-                        Text("$count 件 · ¥$spend$aliasStr", color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("$count 件 · ${if (state.hidePrices) "¥****" else "¥$spend"}$aliasStr", color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     DTextField(
                         value = homeEdit,
@@ -808,10 +818,9 @@ fun DesktopArtistsView(state: DesktopVaultState) {
                         })
                     }
                     DChip("看作品", false) {
-                        state.filter = Filter(query = artist.name)
-                        state.nav = DesktopNav.Gallery
+                        state.openNewGalleryTab(initialFilter = Filter(artistId = artist.id))
                     }
-                    DChip("改名", false) { renaming = artist }
+                    DChip(if (artist.aliases.isEmpty()) "名称/别名" else "别名 (${artist.aliases.size})", false) { renaming = artist }
                     if (state.artists.all.size > 1) {
                         DChip("合并", false) { merging = artist }
                     }
@@ -822,17 +831,20 @@ fun DesktopArtistsView(state: DesktopVaultState) {
     }
 
     renaming?.let { a ->
-        SimpleTextDialog(
-            title = "重命名画师（旧名自动保留为别名）",
-            initial = a.name,
+        DesktopArtistNamesDialog(
+            entity = a,
             onDismiss = { renaming = null },
-            onConfirm = { next ->
-                state.runEntityAction("重命名画师") {
-                    if (!state.artists.rename(a.id, next)) {
-                        state.showToast("改名失败：新名字已被另一位画师占用")
-                    }
+            onSave = { newPrimary, newAliases ->
+                var err: String? = null
+                state.runEntityAction("更新画师名称与别名") {
+                    err = state.artists.updateNames(a.id, newPrimary, newAliases)
+                    err == null
                 }
-                renaming = null
+                if (err == null) {
+                    renaming = null
+                } else {
+                    state.showToast(err!!)
+                }
             },
         )
     }
@@ -846,9 +858,7 @@ fun DesktopArtistsView(state: DesktopVaultState) {
             Column(
                 modifier = Modifier
                     .width(400.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                    .glassModalSurface(shape = RoundedCornerShape(16.dp))
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -976,6 +986,20 @@ fun DesktopTagsView(state: DesktopVaultState) {
                             Text(title, color = if (grp == null) Muted else Accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(6.dp))
                             Text("${list.size} 个", color = Muted, fontSize = 11.5.sp)
+                            if (isRealGroup && grp != null && grp.roleIds.isNotEmpty()) {
+                                val rNames = grp.roleIds.mapNotNull { state.tax.roleName(it) }
+                                val scopeTxt = rNames.joinToString("·").ifBlank { "${grp.roleIds.size}个角色" }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "仅对角色生效：$scopeTxt",
+                                    color = Accent,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(AccentC)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                         if (isRealGroup && grp != null) {
                             val gIdx = state.tags.groups.indexOfFirst { it.id == grp.id }
@@ -990,6 +1014,9 @@ fun DesktopTagsView(state: DesktopVaultState) {
                                     val ids = state.tags.groups.map { it.id }.toMutableList().apply { add(gIdx + 1, removeAt(gIdx)) }
                                     state.runEntityAction("调整分组顺序") { state.tags.reorderGroups(ids) }
                                 }
+                            }
+                            DChip(if (grp.roleIds.isEmpty()) "适用角色:全局" else "适用角色:${grp.roleIds.size}人", grp.roleIds.isNotEmpty()) {
+                                state.scopingTagGroupId = grp.id
                             }
                             DChip("管理组内标签", false) { managingGroup = grp }
                             DChip("改名", false) { renamingGroup = grp }
@@ -1025,8 +1052,7 @@ fun DesktopTagsView(state: DesktopVaultState) {
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.clickable {
-                                                state.filter = Filter(tags = setOf(t.name))
-                                                state.nav = DesktopNav.Gallery
+                                                state.openNewGalleryTab(initialFilter = Filter(tags = setOf(t.name)))
                                             },
                                         )
                                         Text("$c", color = Muted, fontSize = 10.5.sp)
@@ -1054,9 +1080,7 @@ fun DesktopTagsView(state: DesktopVaultState) {
             Column(
                 modifier = Modifier
                     .width(520.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                    .glassModalSurface(shape = RoundedCornerShape(16.dp))
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1152,8 +1176,7 @@ fun DesktopFoldersView(state: DesktopVaultState) {
                 canUp = idx > 0,
                 canDown = idx < artList.lastIndex,
                 onOpen = {
-                    state.filter = Filter(folderId = f.id)
-                    state.nav = DesktopNav.Gallery
+                    state.openNewGalleryTab(initialFilter = Filter(folderId = f.id))
                 },
                 onRename = { renamingId = f.id },
                 onUp = {
@@ -1191,8 +1214,7 @@ fun DesktopFoldersView(state: DesktopVaultState) {
                 canUp = idx > 0,
                 canDown = idx < nonArtList.lastIndex,
                 onOpen = {
-                    state.filter = Filter(folderId = f.id, kind = KindFilter.NonArt)
-                    state.nav = DesktopNav.Gallery
+                    state.openNewGalleryTab(initialFilter = Filter(folderId = f.id, kind = KindFilter.NonArt))
                 },
                 onRename = { renamingId = f.id },
                 onUp = {
@@ -1276,9 +1298,7 @@ private fun SimpleTextDialog(
         Column(
             modifier = Modifier
                 .width(360.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(14.dp))
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1293,6 +1313,136 @@ private fun SimpleTextDialog(
                 DButton("保存", primary = true, enabled = txt.isNotBlank(), onClick = {
                     val v = txt.trim()
                     if (v.isNotEmpty()) onConfirm(v)
+                })
+            }
+        }
+    }
+}
+
+/**
+ * 桌面端画师主名与别名可视化管理弹窗（与手机端口径 100% 一致）：
+ * - 直接改主名（可选是否将原主名保留为别名，修正错别字不留垃圾别名）
+ * - 主动新增别名、每个别名一键「设为主名」或「×」删除
+ */
+@Composable
+private fun DesktopArtistNamesDialog(
+    entity: com.yejing.artvault.ArtistEntity,
+    onDismiss: () -> Unit,
+    onSave: (primaryName: String, aliases: List<String>) -> Unit,
+) {
+    var primary by remember(entity.id) { mutableStateOf(entity.name) }
+    var aliases by remember(entity.id) { mutableStateOf(entity.aliases) }
+    var keepOldAsAlias by remember(entity.id) { mutableStateOf(true) }
+    var newAlias by remember(entity.id) { mutableStateOf("") }
+
+    fun addAliasNow() {
+        val clean = newAlias.trim()
+        if (clean.isEmpty()) return
+        if (clean != primary.trim() && aliases.none { it == clean }) {
+            aliases = aliases + clean
+        }
+        newAlias = ""
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(440.dp)
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("画师名称与别名", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+
+            Text("主名", color = Muted, fontSize = 11.5.sp)
+            DTextField(primary, { primary = it }, "输入画师主名")
+
+            val primaryTrim = primary.trim()
+            if (primaryTrim.isNotEmpty() && primaryTrim != entity.name && entity.name !in aliases) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CHigh)
+                        .clickable { keepOldAsAlias = !keepOldAsAlias }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "将原主名「${entity.name}」保留为别名",
+                        color = OnMid,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DChip(if (keepOldAsAlias) "保留" else "不保留", selected = keepOldAsAlias) {
+                        keepOldAsAlias = !keepOldAsAlias
+                    }
+                }
+            }
+
+            Text("别名 (${aliases.size})", color = Muted, fontSize = 11.5.sp)
+            if (aliases.isEmpty()) {
+                Text("暂无别名，可在下方直接添加该画师在其他平台的马甲或旧名", color = Muted, fontSize = 11.5.sp)
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    aliases.forEach { alias ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CHigh)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(alias, color = Paper, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            DChip("设为主名", false) {
+                                val oldPri = primary.trim()
+                                primary = alias
+                                aliases = (aliases.filterNot { it == alias } + listOfNotNull(oldPri.takeIf { it.isNotEmpty() && it != alias })).distinct()
+                            }
+                            DChip("×", false, excluded = true) {
+                                aliases = aliases.filterNot { it == alias }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DTextField(
+                    value = newAlias,
+                    onValueChange = { newAlias = it },
+                    placeholder = "添加新别名（回车或点添加）…",
+                    modifier = Modifier.weight(1f),
+                    onCommit = { addAliasNow() },
+                )
+                DButton("添加", enabled = newAlias.isNotBlank(), onClick = { addAliasNow() })
+            }
+
+            Spacer(Modifier.height(2.dp))
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                DButton("取消", onClick = onDismiss)
+                Spacer(Modifier.width(8.dp))
+                DButton("保存", primary = true, enabled = primary.isNotBlank(), onClick = {
+                    val p = primary.trim()
+                    val pending = newAlias.trim()
+                    val combined = buildList {
+                        addAll(aliases)
+                        if (pending.isNotEmpty()) add(pending)
+                        if (keepOldAsAlias && p != entity.name) add(entity.name)
+                    }.map { it.trim() }.filter { it.isNotEmpty() && it != p }.distinct()
+                    onSave(p, combined)
                 })
             }
         }

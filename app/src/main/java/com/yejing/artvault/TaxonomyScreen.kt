@@ -173,6 +173,7 @@ fun TaxonomyScreen(
     var renamingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var deletingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var managingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
+    var scopingTagGroup by remember { mutableStateOf<TagGroup?>(null) }
     var orderingTagGroups by remember { mutableStateOf(false) }
     /** 标签分组折叠键集合（用 List 走 rememberSaveable，跳去稿库筛标签再回来也保留折叠态） */
     var collapsedTagGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -214,9 +215,10 @@ fun TaxonomyScreen(
         val n = HashMap<String, Int>()
         val sum = HashMap<String, Long>()
         counted.forEach { a ->
-            val id = a.artistId ?: return@forEach
-            n[id] = (n[id] ?: 0) + 1
-            a.priceTotal?.let { sum[id] = (sum[id] ?: 0L) + it }
+            a.allArtistIds.forEach { id ->
+                n[id] = (n[id] ?: 0) + 1
+                a.artistShareFor(id)?.let { sum[id] = (sum[id] ?: 0L) + it }
+            }
         }
         n to sum
     }
@@ -617,6 +619,23 @@ fun TaxonomyScreen(
                                                     style = T.num,
                                                     color = Muted,
                                                 )
+                                                if (grp != null && grp.roleIds.isNotEmpty()) {
+                                                    val rNames = grp.roleIds.mapNotNull { tax.roleName(it) }
+                                                    val scopeText = rNames.joinToString("·").ifBlank { "${grp.roleIds.size}个角色" }
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        "仅:$scopeText",
+                                                        style = T.micro,
+                                                        color = Muted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier
+                                                            .weight(1f, fill = false)
+                                                            .clip(RoundedCornerShape(50))
+                                                            .background(CardBg)
+                                                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                                                    )
+                                                }
                                             }
                                             if (grp != null && tags.writable) {
                                                 var gMenu by remember(grp.id) { mutableStateOf(false) }
@@ -640,6 +659,13 @@ fun TaxonomyScreen(
                                                             onClick = {
                                                                 gMenu = false
                                                                 managingTagGroup = grp
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("适用角色范围", style = T.bodySm, color = Paper) },
+                                                            onClick = {
+                                                                gMenu = false
+                                                                scopingTagGroup = grp
                                                             },
                                                         )
                                                         DropdownMenuItem(
@@ -903,19 +929,72 @@ fun TaxonomyScreen(
                     }
                 }
             }
-            if (page == 1 && entityTab == 2 && filteredVisionTags.isNotEmpty()) {
-                ListScrollBar(
-                    state = visionListState,
-                    unit = "个",
-                    bubbleText = { idx ->
-                        // 前 2 项为顶栏胶囊行和筛选框行，偏移 2 对应到具体识别标签
-                        val item = filteredVisionTags.getOrNull((idx - 2).coerceAtLeast(0))
-                        if (item != null) "${item.display} · ${item.arts.size} 件" else null.orEmpty()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(top = 4.dp, bottom = 104.dp + navBottom),
-                )
+            when {
+                page == 0 && (tax.worlds.isNotEmpty() || tax.roles.isNotEmpty()) -> {
+                    ListScrollBar(
+                        state = pageListState,
+                        unit = "组",
+                        fixedThumb = true,
+                        bubbleText = { idx -> tax.worlds.getOrNull(idx)?.name ?: "未分世界观" },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
+                    )
+                }
+                page == 1 && entityTab == 0 && artists.all.isNotEmpty() -> {
+                    ListScrollBar(
+                        state = pageListState,
+                        unit = "位",
+                        fixedThumb = true,
+                        bubbleText = { idx ->
+                            if (idx <= 1) "画师" else ""
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
+                    )
+                }
+                page == 1 && entityTab == 1 -> {
+                    ListScrollBar(
+                        state = pageListState,
+                        unit = "项",
+                        fixedThumb = true,
+                        bubbleText = { idx ->
+                            if (idx <= 1) "标签" else ""
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
+                    )
+                }
+                page == 1 && entityTab == 2 && filteredVisionTags.isNotEmpty() -> {
+                    ListScrollBar(
+                        state = visionListState,
+                        unit = "个",
+                        fixedThumb = true,
+                        bubbleText = { idx ->
+                            // 前 2 项为顶栏胶囊行和筛选框行，偏移 2 对应到具体识别标签
+                            val item = filteredVisionTags.getOrNull((idx - 2).coerceAtLeast(0))
+                            if (item != null) "${item.display} · ${item.arts.size} 件" else ""
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
+                    )
+                }
+                page == 2 -> {
+                    ListScrollBar(
+                        state = pageListState,
+                        unit = "个",
+                        fixedThumb = true,
+                        bubbleText = { idx ->
+                            folders.all.getOrNull((idx - 1).coerceAtLeast(0))?.name ?: "文件夹"
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
+                    )
+                }
             }
             }
         }
@@ -923,21 +1002,18 @@ fun TaxonomyScreen(
 
 
     renamingArtist?.let { a ->
-        TextPromptDialog(
-            title = "重命名画师",
-            hint = "画师名",
-            initial = a.name,
+        ArtistNamesDialog(
+            entity = a,
             onDismiss = { renamingArtist = null },
-            onConfirm = { input ->
-                renamingArtist = null
-                val name = input.trim()
-                if (name.isEmpty() || name == a.name) return@TextPromptDialog
-                val ok = artists.rename(a.id, name)
-                toast(
-                    ctx,
-                    if (ok) "已改成「$name」" else "改名失败：新名字已被另一个画师占用",
-                )
-                if (ok) onChanged()
+            onSave = { newPrimary, newAliases ->
+                val err = artists.updateNames(a.id, newPrimary, newAliases)
+                if (err == null) {
+                    renamingArtist = null
+                    toast(ctx, "已更新画师名称与别名")
+                    onChanged()
+                } else {
+                    toast(ctx, err)
+                }
             },
         )
     }
@@ -1217,6 +1293,27 @@ fun TaxonomyScreen(
                 managingTagGroup = null
                 if (tags.setGroupMembers(g.id, pickedIds)) {
                     toast(ctx, "已更新「${g.name}」（${pickedIds.size} 个标签）")
+                    onChanged()
+                } else {
+                    toast(ctx, "保存失败，检查库目录是否可写")
+                }
+            },
+        )
+    }
+
+    scopingTagGroup?.let { g ->
+        TagGroupRoleScopeDialog(
+            group = g,
+            tax = tax,
+            onDismiss = { scopingTagGroup = null },
+            onConfirm = { roleIds ->
+                scopingTagGroup = null
+                if (tags.setGroupRoles(g.id, roleIds)) {
+                    toast(
+                        ctx,
+                        if (roleIds.isEmpty()) "「${g.name}」已设为全局通用"
+                        else "「${g.name}」已设为仅对 ${roleIds.size} 位角色生效",
+                    )
                     onChanged()
                 } else {
                     toast(ctx, "保存失败，检查库目录是否可写")
@@ -1510,10 +1607,11 @@ private fun ArtistRow(
                 }
             }
         }
+        val hidePrices = LocalHidePrices.current
         Column(horizontalAlignment = Alignment.End) {
             Text("$works 件", style = T.micro, color = OnMid)
             Text(
-                if (spend != null) "¥$spend" else "价格未填",
+                if (spend != null) (if (hidePrices) "¥****" else "¥$spend") else "价格未填",
                 style = T.micro,
                 color = if (spend != null) Amber else Muted,
             )

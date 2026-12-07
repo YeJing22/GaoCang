@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -87,9 +88,17 @@ fun DesktopStatsView(state: DesktopVaultState) {
         }.filter { it.second > 0 }.sortedByDescending { it.third }.take(12)
     }
 
-    Column(Modifier.fillMaxSize().background(Ink).padding(20.dp).verticalScroll(rememberScrollState())) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val hide = state.hidePrices
+    val statsScroll = rememberScrollState()
+    Box(Modifier.fillMaxSize().background(Ink)) {
+    Column(Modifier.fillMaxSize().padding(start = 20.dp, top = 20.dp, bottom = 20.dp, end = 24.dp).verticalScroll(statsScroll)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("账本与分摊统计", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            DButton(
+                text = if (hide) "金额已隐藏" else "隐藏金额",
+                icon = if (hide) DI.EyeOff else DI.Eye,
+                onClick = { state.toggleHidePrices() },
+            )
             DButton("导出账单 CSV", icon = DI.External, primary = true, onClick = {
                 val root = state.root ?: return@DButton
                 val out = CsvExport.exportLedger(root, state.arts, state.tax, state.names, state.folders)
@@ -101,8 +110,8 @@ fun DesktopStatsView(state: DesktopVaultState) {
 
         // KPI 卡片行
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            KpiCard("累计支出", "¥$totalSpend", "已记价 ${priced.size}/${counted.size} 件", Accent, Modifier.weight(1f))
-            KpiCard("件均花费", "¥$avgPrice", "含 0 元免费稿", Amber, Modifier.weight(1f))
+            KpiCard("累计支出", if (hide) "¥****" else "¥$totalSpend", "已记价 ${priced.size}/${counted.size} 件", Accent, Modifier.weight(1f))
+            KpiCard("件均花费", if (hide) "¥****" else "¥$avgPrice", "含 0 元免费稿", Amber, Modifier.weight(1f))
             KpiCard("普通稿件", "${counted.size}", "非稿件 $nonArtCount 件", Mint, Modifier.weight(1f))
             KpiCard("画师 / 角色", "${state.artists.all.size} / ${state.tax.roles.size}", "标签 ${state.tags.all.size} 个", Paper, Modifier.weight(1f))
         }
@@ -127,14 +136,14 @@ fun DesktopStatsView(state: DesktopVaultState) {
                 verticalAlignment = Alignment.Bottom,
             ) {
                 monthly.months.forEach { (ym, amount) ->
-                    val ratio = (amount.toFloat() / maxVal.toFloat()).coerceIn(0.03f, 1f)
+                    val ratio = if (hide && amount > 0) 0.45f else (amount.toFloat() / maxVal.toFloat()).coerceIn(0.03f, 1f)
                     Column(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom,
                     ) {
                         if (amount > 0) {
-                            Text("¥$amount", color = Muted, fontSize = 9.5.sp, maxLines = 1)
+                            Text(if (hide) "¥****" else "¥$amount", color = Muted, fontSize = 9.5.sp, maxLines = 1)
                         }
                         Spacer(Modifier.height(4.dp))
                         Box(
@@ -166,11 +175,12 @@ fun DesktopStatsView(state: DesktopVaultState) {
             ) {
                 Text("画师约稿排行 (Top 12)", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 val maxA = topArtists.maxOfOrNull { it.spend }?.coerceAtLeast(1L) ?: 1L
+                val maxACnt = topArtists.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
                 topArtists.forEachIndexed { idx, st ->
                     RankBarRow(
                         label = "${st.name} (${st.count}件)",
-                        valueText = "¥${st.spend}",
-                        fraction = st.spend.toFloat() / maxA.toFloat(),
+                        valueText = if (hide) "¥****" else "¥${st.spend}",
+                        fraction = if (hide) st.count.toFloat() / maxACnt.toFloat() else st.spend.toFloat() / maxA.toFloat(),
                         color = ChartColors[idx % ChartColors.size],
                     )
                 }
@@ -187,16 +197,19 @@ fun DesktopStatsView(state: DesktopVaultState) {
             ) {
                 Text("角色人均分摊排行（已排除${state.prefs.petLabel}分母）", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 val maxR = roleSpends.maxOfOrNull { it.third }?.coerceAtLeast(1L) ?: 1L
+                val maxRCnt = roleSpends.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
                 roleSpends.forEachIndexed { idx, (name, cnt, spend) ->
                     RankBarRow(
                         label = "$name ($cnt 件)",
-                        valueText = "¥$spend",
-                        fraction = spend.toFloat() / maxR.toFloat(),
+                        valueText = if (hide) "¥****" else "¥$spend",
+                        fraction = if (hide) cnt.toFloat() / maxRCnt.toFloat() else spend.toFloat() / maxR.toFloat(),
                         color = ChartColors[(idx + 1) % ChartColors.size],
                     )
                 }
             }
         }
+    }
+    DVerticalScrollbar(statsScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 4.dp, top = 8.dp, bottom = 8.dp))
     }
 }
 
@@ -330,7 +343,13 @@ fun DesktopSimilarView(state: DesktopVaultState) {
         if (!scanning && groups.isEmpty()) {
             DEmptyState("未发现相似或重复稿件", "可适当调大上方「宽松度」滑杆，或检查是否全部已忽略")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val simListState = rememberLazyListState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = simListState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 items(groups, key = { it.key }) { g ->
                     var pickId by remember(g.key) { mutableStateOf(g.arts.first().id) }
                     Column(
@@ -387,11 +406,83 @@ fun DesktopSimilarView(state: DesktopVaultState) {
                     }
                 }
             }
+                DVerticalScrollbar(simListState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
         }
     }
 }
 
 // ── 一致性体检与孤儿原图两步清理 ──────────────────────────────────────
+
+private data class DesktopCheckItemSpec(
+    val title: String,
+    val sub: String,
+    val isError: Boolean,
+    val kinds: Set<String>,
+)
+
+private val DESKTOP_CHECK_ITEMS = listOf(
+    DesktopCheckItemSpec(
+        title = "主图与版本 id",
+        sub = "每槽恰一主图 · 版本 id 唯一",
+        isError = true,
+        kinds = setOf("没有主图", "多个主图", "版本缺少 id", "版本 id 重复"),
+    ),
+    DesktopCheckItemSpec(
+        title = "引用可解析",
+        sub = "画师 / 世界观 / 角色 / 标签 / 归档",
+        isError = true,
+        kinds = setOf(
+            "画师引用悬空", "世界观引用悬空", "角色引用悬空",
+            "标签引用悬空", "归档引用悬空", "标签分组角色引用悬空",
+            "关联引用悬空", "关联目标在回收站",
+        ),
+    ),
+    DesktopCheckItemSpec(
+        title = "名字不撞",
+        sub = "画师与标签的别名互不重复",
+        isError = false,
+        kinds = setOf("画师名字重复", "标签名字重复"),
+    ),
+    DesktopCheckItemSpec(
+        title = "原图与缩略图在位",
+        sub = "blobs/ 与 thumbs/ 都在",
+        isError = true,
+        kinds = setOf("版本缺少 blob", "原图缺失", "缩略图缺失"),
+    ),
+    DesktopCheckItemSpec(
+        title = "尺寸 · 价格 · 日期",
+        sub = "宽高与原图一致 · 价格非负 · 日期可解析",
+        isError = false,
+        kinds = setOf("版本尺寸不符", "价格为负", "非稿件带价格", "日期解析失败"),
+    ),
+    DesktopCheckItemSpec(
+        title = "类型 · 归档 · 关系",
+        sub = "一槽一文件 · 角色关系两端都在",
+        isError = false,
+        kinds = setOf(
+            "稿件文件数与解析数不一致", "文件名与 id 不一致",
+            "未知 kind", "系统归档标记未知", "归档与类型不符", "角色关系悬空",
+        ),
+    ),
+)
+
+private val DESKTOP_ERROR_KINDS: Set<String> =
+    DESKTOP_CHECK_ITEMS.filter { it.isError }.flatMapTo(HashSet()) { it.kinds }
+
+@Composable
+private fun DesktopDoctorPill(text: String, fg: androidx.compose.ui.graphics.Color, bg: androidx.compose.ui.graphics.Color) {
+    Text(
+        text = text,
+        color = fg,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
 
 @Composable
 fun DesktopDoctorView(state: DesktopVaultState) {
@@ -420,9 +511,14 @@ fun DesktopDoctorView(state: DesktopVaultState) {
 
     LaunchedEffect(root) { runCheck() }
 
-    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp).verticalScroll(rememberScrollState())) {
+    val docScroll = rememberScrollState()
+    Box(Modifier.fillMaxSize().background(Ink)) {
+    Column(Modifier.fillMaxSize().padding(start = 18.dp, top = 18.dp, bottom = 18.dp, end = 24.dp).verticalScroll(docScroll)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("库一致性体检与孤儿清理", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("库一致性体检与孤儿清理", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("扫主图 / 版本 id / 引用 / 原图与缩略图", color = Muted, fontSize = 11.5.sp)
+            }
             report?.let { r ->
                 DButton("复制体检报告", onClick = {
                     DesktopOsActions.copyTextToClipboard(r.text())
@@ -440,8 +536,16 @@ fun DesktopDoctorView(state: DesktopVaultState) {
 
         Spacer(Modifier.height(14.dp))
 
-        // 体检结果卡
+        // 体检结果总览 + 6 项结构化检查清单
         report?.let { r ->
+            val grouped = remember(r) { r.issues.groupBy { it.kind } }
+            val checkResults = remember(r) {
+                DESKTOP_CHECK_ITEMS.map { spec ->
+                    spec to r.issues.count { it.kind in spec.kinds }
+                }
+            }
+            val passedCount = remember(checkResults) { checkResults.count { it.second == 0 } }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -449,26 +553,29 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                     .background(CardBg)
                     .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (r.ok) "全部通过 · ${r.artCount} 件稿件 · ${r.blobCount} 个原图" else "发现 ${r.issues.size} 个问题",
-                        color = if (r.ok) Mint else Warn,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (r.hasDangling) {
-                        DButton("一键清理悬空引用", onClick = {
-                            scope.launch {
-                                VaultWatcher.markLocalWrite()
-                                val n = purgeDanglingRefs(root, state.arts, state.artists, state.tags, state.folders, state.tax)
-                                state.reloadAfterLocalWrite()
-                                state.showToast("已修复 $n 件悬空引用")
-                                runCheck()
-                            }
-                        })
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (r.ok) "全部通过" else "${r.issues.size} 个问题 · ${grouped.size} 类",
+                                color = if (r.ok) Mint else Paper,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            DesktopDoctorPill(
+                                text = if (r.ok) "健康" else "需处理",
+                                fg = if (r.ok) Mint else Warn,
+                                bg = if (r.ok) MintC else WarnC,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "${r.artCount} 件稿件 · ${r.blobCount} 个 blob · 检查项 ${DESKTOP_CHECK_ITEMS.size} 项（$passedCount 通过）",
+                            color = Muted,
+                            fontSize = 11.5.sp,
+                        )
                     }
                     if (r.hasDimMismatch) {
                         DButton("一键校正版本尺寸", onClick = {
@@ -481,11 +588,80 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                             }
                         })
                     }
+                    if (r.hasDangling) {
+                        DButton("一键清理悬空引用", danger = true, onClick = {
+                            scope.launch {
+                                VaultWatcher.markLocalWrite()
+                                val n = purgeDanglingRefs(root, state.arts, state.artists, state.tags, state.folders, state.tax)
+                                state.reloadAfterLocalWrite()
+                                state.showToast("已修复 $n 件悬空引用")
+                                runCheck()
+                            }
+                        })
+                    }
                 }
-                r.issues.groupBy { it.kind }.forEach { (kind, list) ->
-                    Text("【$kind】${list.size} 条", color = Paper, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    list.take(10).forEach { item ->
-                        Text("  • ${item.detail}", color = OnMid, fontSize = 11.5.sp)
+
+                // 6 项检查清单（桌面端双列网格）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    checkResults.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { (spec, cnt) ->
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CHigh)
+                                        .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(spec.title, color = Paper, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(spec.sub, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    when {
+                                        cnt == 0 -> DesktopDoctorPill("通过", Mint, MintC)
+                                        spec.isError -> DesktopDoctorPill("$cnt 处", Warn, WarnC)
+                                        else -> DesktopDoctorPill("$cnt 处", Amber, AmberC)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 问题明细分组卡
+                if (!r.ok) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        grouped.forEach { (kind, list) ->
+                            val isErr = kind in DESKTOP_ERROR_KINDS
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CHigh)
+                                    .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("$kind · ${list.size}", color = Paper, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    DesktopDoctorPill(
+                                        text = "${list.size} 处",
+                                        fg = if (isErr) Warn else Amber,
+                                        bg = if (isErr) WarnC else AmberC,
+                                    )
+                                }
+                                list.take(20).forEach { item ->
+                                    Text("· ${item.detail}", color = OnMid, fontSize = 11.5.sp)
+                                }
+                                if (list.size > 20) {
+                                    Text("… 其余 ${list.size - 20} 条，可点右上角「复制体检报告」查看", color = Muted, fontSize = 11.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -531,6 +707,8 @@ fun DesktopDoctorView(state: DesktopVaultState) {
             }
         }
     }
+    DVerticalScrollbar(docScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 4.dp, top = 8.dp, bottom = 8.dp))
+    }
 }
 
 // ── 回收站与操作历史 ──────────────────────────────────────────────────
@@ -550,7 +728,13 @@ fun DesktopTrashView(state: DesktopVaultState) {
         if (entries.isEmpty()) {
             DEmptyState("回收站是空的")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val trashListState = rememberLazyListState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = trashListState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 items(entries, key = { it.file.absolutePath }) { entry ->
                     Row(
                         modifier = Modifier
@@ -609,6 +793,8 @@ fun DesktopTrashView(state: DesktopVaultState) {
                     }
                 }
             }
+                DVerticalScrollbar(trashListState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
         }
     }
 }
@@ -629,7 +815,13 @@ fun DesktopHistoryView(state: DesktopVaultState) {
         if (state.undoHistory.isEmpty()) {
             DEmptyState("暂无可撤销的操作记录")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val histListState = rememberLazyListState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = histListState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 items(state.undoHistory, key = { it.id }) { rec ->
                     Row(
                         modifier = Modifier
@@ -655,6 +847,8 @@ fun DesktopHistoryView(state: DesktopVaultState) {
                         }
                     }
                 }
+            }
+                DVerticalScrollbar(histListState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
         }
     }

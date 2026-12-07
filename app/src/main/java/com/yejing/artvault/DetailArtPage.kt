@@ -99,6 +99,8 @@ internal fun ArtPage(
     onOpenViewer: (Int) -> Unit,
     /** 把「正在看第几版」报给 DetailScreen：顶栏的全屏钮要用它 */
     onVersionChanged: (Int) -> Unit = {},
+    /** 初始定位的版本 id（仅在该稿件包含此 id 时生效） */
+    initialVersionId: String? = null,
     exportTick: Int = 0,
     /** 版本模式：信息区换成版本列表。状态在 DetailScreen，翻页不退出 */
     versionMode: Boolean = false,
@@ -133,7 +135,18 @@ internal fun ArtPage(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val versions = art.versions
-    val vPager = rememberPagerState(0) { versions.size.coerceAtLeast(1) }
+    val initVerIdx = remember(art.id, initialVersionId) {
+        if (initialVersionId == null) 0
+        else versions.indexOfFirst { it.id == initialVersionId }.coerceAtLeast(0)
+    }
+    val vPager = rememberPagerState(initVerIdx) { versions.size.coerceAtLeast(1) }
+
+    LaunchedEffect(initialVersionId, art.id) {
+        if (initialVersionId != null) {
+            val idx = versions.indexOfFirst { it.id == initialVersionId }
+            if (idx >= 0 && idx != vPager.currentPage) vPager.scrollToPage(idx)
+        }
+    }
 
     LaunchedEffect(vPager.currentPage, art.id) { onVersionChanged(vPager.currentPage) }
 
@@ -156,12 +169,35 @@ internal fun ArtPage(
     var infoHeightPx by remember(art.id) { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
-    // 仅当本次手势确实滚动了页内表单（从表单中间甩到顶/底）时才拦掉惯性余量，避免一甩手误切；
-    // 若起手就在顶或底直接上下滑（consumed.y == 0），完整保留速度交给外层 VerticalPager 丝滑切页。
+    // 同手势嵌套滚动锁：
+    // - 每次新手指按下（Initial 阶段、不消费事件）立刻复位锁，绝不会因上一次手势取消而锁死无法翻页；
+    // - 只要本次手势里内层表单/版本列表消费过纵向位移（如快速划动 12 版列表撞到底/顶），
+    //   本手势剩余的 onPostScroll 与 onPostFling 全部吃掉，绝不把外层 VerticalPager 拖偏或误切；
+    // - 若起手就在顶/底直接上下滑（内层从未消费位移），完整放行位移与速度交给外层 VerticalPager 丝滑切页。
+    val gestureConsumedInner = remember { androidx.compose.runtime.mutableStateOf(false) }
     val stopFlingCarryOver = remember {
         object : NestedScrollConnection {
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-                if (abs(consumed.y) > 1f) available else Velocity.Zero
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (abs(consumed.y) > 0.5f) gestureConsumedInner.value = true
+                return if (gestureConsumedInner.value && available.y != 0f) {
+                    Offset(0f, available.y)
+                } else {
+                    Offset.Zero
+                }
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                return try {
+                    val block = gestureConsumedInner.value || abs(consumed.y) > 1f
+                    if (block) Velocity(0f, available.y) else Velocity.Zero
+                } finally {
+                    gestureConsumedInner.value = false
+                }
+            }
         }
     }
 
@@ -171,6 +207,16 @@ internal fun ArtPage(
     Column(
         Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        if (ev.changes.any { it.pressed && !it.previousPressed }) {
+                            gestureConsumedInner.value = false
+                        }
+                    }
+                }
+            }
             .nestedScroll(stopFlingCarryOver)
             .verticalScroll(scroll),
     ) {

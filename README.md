@@ -1,23 +1,47 @@
 # 稿仓 GaoCang
 
-面向约稿收藏与整理场景的 Android 原生离线稿件管理工具（Kotlin + Jetpack Compose）。  
+面向约稿收藏与整理场景的**跨端离线稿件管理工具**（Android 原生 Kotlin + Jetpack Compose & Windows Compose Desktop）。  
 所有元数据与原图均以开放的本地文件格式保存在用户自选目录，**零联网、无账号、无云端绑定**，天然适配 Syncthing 等跨设备同步方案。
+
+## 仓库结构（Monorepo）
+
+```text
+GaoCang/
+├── core/                    # Android 与 Windows 桌面端共享的数据模型、写入命令与体检核心
+├── app/                     # Android 原生应用（Kotlin + Jetpack Compose）
+├── desktop/                 # Windows 桌面端（Compose Multiplatform / Desktop）
+├── tools/mihuashi-bridge/   # 配套本地浏览器扩展（米画师约稿记录提取助手，Manifest V3）
+└── scripts/                 # Windows 绿色便携版打包脚本（package-desktop.ps1）
+```
 
 ## 核心功能
 
-- **多版本稿件槽位**：同一约稿的带背景 / 透明底 / 线稿 / 拆分图归入同一槽位，支持主图指定、版本排序与无损回收站恢复。
-- **实体化分类体系**：世界观、角色（含自定义头像与附属/宠物分摊排除）、画师（别名与主页外链）、标签、导出文件夹均按 ID 关联，重命名与合并自动同步。
+- **多版本稿件槽位与胶片条**：同一约稿的带背景 / 透明底 / 线稿 / 拆分图归入同一槽位，支持主图置顶、版本排序、无损回收站恢复、底部多版本胶片条、全屏原地展开浮层与「摊开多版本」浏览模式。
+- **晒稿海报生成器（双端）**：纯主图瀑布流排版，内置「独立杂志 / 拍立得 / 美术馆」三套模板，支持多角色头像堆叠、双人对称布局与互换、过滤附属角色、超长图自动均衡分页（最多 4 张 / 240 件）；桌面端支持 2160p 无损 PNG 导出与一键复制到剪贴板。
+- **实体化分类体系**：世界观、角色（含自定义头像、跨世界观选人与附属/宠物分摊排除）、画师（主名与别名可视化管理、主页外链）、标签（分组与角色联动折叠）、归档文件夹均按 ID 关联，重命名与合并自动同步。
 - **高效整理工作流**：
-  - 稿库按月分组 + 长按滑动连选，支持批量赋值、合并为多版本、导出与删除；
-  - 内置「待整理」缺口筛查（缺画师 / 角色 / 世界观 / 文件夹 / 价格 / 标题 / 版名 / 矫时）与「上次整理」快速定位标记；
-  - 衍生制品 / 制图与原稿双向关联。
-- **账本与分摊统计**：按月/年度支出统计、画师维度统计、角色页人均分摊合计（支持将附属角色/宠物排除在分母外）。
-- **相册镜像导出**：按文件夹分类、按自定义命名模板（日期 / 角色 / 标题 / 版本）一键镜像导出到系统图库可浏览目录，并支持哈希校验。
-- **操作日志与一致性体检**：内容编辑支持多步撤销/重做；删除操作进本地回收站；内置库一致性体检工具。
+  - 手机端按月分组 + 长按滑动连选；桌面端支持多标签页、多选强保护锁、拉框框选、双图审稿台与「约稿对账配对」；
+  - 内置「待整理」缺口筛查与「上次整理」快速定位标记，支持衍生制品 / 制图与原稿双向关联。
+- **相册镜像导出（手机端）**：
+  - 按文件夹独立设置 **「全部版本 / 仅主图 / 不导出」** 三态策略，自定义文件名模板（日期 / 角色 / 标题 / 版本）；
+  - 同步前全屏 **变更预览（Dry-Run）** 与按需 **深度 SHA-256 哈希复核**、手动删图磁盘对账自愈、可选自动清理多余文件（直接释放空间，不进系统「最近删除」）。
+- **操作日志与一致性体检（双端）**：内容编辑支持多步撤销/重做；删除操作进本地回收站；内置 6 项结构化库一致性体检与孤儿图片两步安全清理。
+
+## 配套浏览器扩展：米画师约稿提取助手（`tools/mihuashi-bridge`）
+
+桌面端「约稿对账配对」支持搭配本仓库内置的纯离线 Chrome / Edge 扩展 [tools/mihuashi-bridge](tools/mihuashi-bridge/README.md) 使用：
+
+- **下载桌面便携版已自带**：解压 `GaoCang-*-windows-portable.zip` 后，扩展位于 `GaoCang\tools\mihuashi-bridge\`，在桌面端「约稿对账配对」页点击 **「获取米画师提取插件 / 脚本」→「打开扩展目录」** 即可一键定位。
+- **1 分钟安装步骤**：
+  1. 浏览器地址栏打开 `edge://extensions`（或 `chrome://extensions`），开启右上角 **「开发者模式」**；
+  2. 点击 **「加载解压缩的扩展」**，选择 `tools/mihuashi-bridge` 目录；
+  3. 正常浏览米画师订单/企划页面，点击右下角悬浮条 **「复制 JSON」**；
+  4. 切回桌面端稿仓 → **「约稿对账配对」→「从剪贴板粘贴订单」** 即可看图核对一键入账。
+- 详细说明与隐私承诺见 [tools/mihuashi-bridge/README.md](tools/mihuashi-bridge/README.md)。
 
 ## 数据目录结构
 
-在「我的 → 更换库目录」中可选择已有目录，或在任意可写目录下点击「新建稿仓」初始化：
+在手机端「我的 → 更换库目录」或桌面端启动向导中可选择已有目录，或在任意可写目录下初始化新库：
 
 ```text
 <VaultRoot>/
@@ -25,8 +49,8 @@
 │   ├── artworks/<ULID>.json    # 一槽一文件，内嵌 versions[]
 │   ├── taxonomy.json           # 世界观与角色定义
 │   ├── artists/<id>.json       # 画师实体（name / aliases / homepage）
-│   ├── tags.json               # 标签实体
-│   ├── folders.json            # 导出文件夹实体
+│   ├── tags.json               # 标签实体与分组
+│   ├── folders.json            # 归档文件夹实体
 │   ├── avatars/<roleId>.webp   # 角色头像
 │   ├── mirror.json             # 相册镜像 manifest
 │   └── artworks/.trash/        # 回收站（整槽与单版本快照）
@@ -36,23 +60,26 @@
 
 ## 隐私与权限说明
 
-- **无联网权限**：`AndroidManifest.xml` 未申请 `INTERNET` 权限，所有读写均发生在设备本地。
+- **无联网权限**：Android 端显式移除 `INTERNET` / `ACCESS_NETWORK_STATE` 权限，所有读写与视觉索引均在本地完成。
 - **所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`）**：仅用于读写用户自选的本地稿仓目录及导出相册镜像，方便跨设备同步与备份。
-- **无障碍服务（可选，`ScreenSenseService`）**：用于辅助提取米画师约稿文字信息（仅适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息）。仅在用户手动点击悬浮球时读取一次当前屏幕文本，不监听键盘输入、不后台采集、不上传数据。
+- **无障碍服务（可选，`ScreenSenseService`）**：用于辅助提取米画师约稿文字信息，仅在用户手动点击悬浮球时读取一次当前屏幕文本，不监听键盘输入、不后台采集；可选配合 **Shizuku** 在启动稿仓时自动恢复被系统关闭的无障碍服务。
 
 ## 构建指南
 
-环境要求：JDK 17 + Android SDK Platform 37（`sdkmanager "platforms;android-37.2"`）；依赖最低要求 `compileSdk` 37，不能用 35/36 编译。
+环境要求：JDK 17 + Android SDK Platform 37（`sdkmanager "platforms;android-37.2"`，依赖最低要求 `compileSdk` 37）。
 
 ```bash
-# 构建 Debug 包
+# 运行全部单元测试（core + desktop + app）
+./gradlew :core:test :desktop:test :app:testDebugUnitTest
+
+# 构建 Android Debug / Release 包
 ./gradlew :app:assembleDebug
-
-# 运行单元测试
-./gradlew :app:testDebugUnitTest
-
-# 构建 Release 包（可选通过环境变量或 local.properties 传入签名配置）
 ./gradlew :app:assembleRelease
+```
+
+```powershell
+# 打包 Windows 绿色便携版（含内置精简 JRE、原生启动器与 tools/mihuashi-bridge）
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\package-desktop.ps1"
 ```
 
 Release 签名支持在 `local.properties` 或环境变量中配置：`RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`。未配置时默认回退 debug 签名以便本地验证。

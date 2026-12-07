@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yejing.artvault.Space
 import com.yejing.artvault.Accent
@@ -50,15 +51,23 @@ import com.yejing.artvault.AccentC
 import com.yejing.artvault.AccentC2
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
+import com.yejing.artvault.ArtistBook
+import com.yejing.artvault.ArtistField
+import com.yejing.artvault.ArtistPickerDialog
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.Muted
 import com.yejing.artvault.Outline
 import com.yejing.artvault.Filter
 import com.yejing.artvault.FilterPreset
+import com.yejing.artvault.FilterPresetBook
 import com.yejing.artvault.FilterPresets
+import com.yejing.artvault.FilterRuleEngine
+import com.yejing.artvault.SELF_MADE_ARTIST
+import com.yejing.artvault.artistPool
 import com.yejing.artvault.load
 import com.yejing.artvault.save
+import java.io.File
 import com.yejing.artvault.Mint
 import com.yejing.artvault.MintC
 import com.yejing.artvault.Paper
@@ -99,6 +108,8 @@ fun SheetDragHandleScope.FilterSheet(
     folders: FolderBook,
     prefs: Prefs,
     init: Filter,
+    root: File? = null,
+    artists: ArtistBook? = null,
     /**
      * 归档条件锁死（文件夹二级页进来的）：那页的所有稿件本来就属于同一个文件夹，
      * 再让人改归档就自相矛盾了——改了也筛不出别的东西。
@@ -126,11 +137,21 @@ fun SheetDragHandleScope.FilterSheet(
     }
 
     val ctx = LocalContext.current
-    val presets = remember { FilterPresets.load(prefs).toMutableStateList() }
+    val presetBook = remember(root) {
+        FilterPresetBook.load(root, legacyPresets = FilterPresets.load(prefs), readOnly = root == null)
+    }
+    val presets = remember(presetBook) { presetBook.all.toMutableStateList() }
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
+    var presetMenuTarget by remember { mutableStateOf<FilterPreset?>(null) }
+    var renamingPreset by remember { mutableStateOf<FilterPreset?>(null) }
+    var renamePresetInput by remember { mutableStateOf("") }
+    var ruleGroups by remember { mutableStateOf(init.ruleGroups) }
+    var showAdvancedBuilder by remember { mutableStateOf(false) }
 
     var worldId by remember { mutableStateOf(init.worldId) }
+    var artistId by remember { mutableStateOf(init.artistId) }
+    var showArtistPicker by remember { mutableStateOf(false) }
     var folderId by remember { mutableStateOf(init.folderId) }
     var excludedFolderIds by remember { mutableStateOf(init.excludedFolderIds) }
     var roleIds by remember { mutableStateOf(init.roleIds) }
@@ -188,8 +209,13 @@ fun SheetDragHandleScope.FilterSheet(
         if (worldId == null) tax.roles else tax.rolesOf(worldId)
     }
 
+    val artistPool0 = remember(kindScoped, artists) {
+        if (artists != null) artistPool(kindScoped, artists) else emptyList()
+    }
+
     fun draft() = Filter(
         worldId = if (lockedKind != null) null else worldId,
+        artistId = if (effectiveKind == KindFilter.NonArt) null else artistId,
         folderId = if (lockFolder) init.folderId else folderId,
         excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
         roleIds = if (lockedKind != null) emptySet() else roleIds,
@@ -205,14 +231,15 @@ fun SheetDragHandleScope.FilterSheet(
         dateTo = dateTo.trim().ifBlank { null },
         starredOnly = starredOnly,
         kind = effectiveKind,
+        ruleGroups = ruleGroups,
         sort = sort,
     )
 
     val scopeTotal = kindScoped.size
 
-    val count = remember(worldId, folderId, excludedFolderIds, roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind) {
+    val count = remember(worldId, artistId, folderId, excludedFolderIds, roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query, priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind, ruleGroups) {
         val t = System.nanoTime()
-        val n = draft().apply(arts, names, tax).size
+        val n = draft().apply(arts, names, tax, tagBook = tags).size
         android.util.Log.d(
             "GaoCangPerf",
             "filterSheet count=$n ${(System.nanoTime() - t) / 1_000_000.0}ms q='${query.trim()}'",
@@ -277,13 +304,9 @@ fun SheetDragHandleScope.FilterSheet(
                             text = p.name,
                             selected = false,
                             outlined = true,
-                            onLongClick = {
-                                presets.remove(p)
-                                FilterPresets.save(prefs, presets)
-                                toast(ctx, "已删除预设「${p.name}」")
-                            },
+                            onLongClick = { presetMenuTarget = p },
                         ) {
-                            val clean = FilterPresets.sanitize(p.filter, tax, tags, folders)
+                            val clean = FilterPresets.sanitize(p.filter, tax, tags, folders, artists)
                             if (clean.condCount == 0) {
                                 toast(ctx, "「${p.name}」的条件已经全部失效")
                             } else {
@@ -457,8 +480,52 @@ fun SheetDragHandleScope.FilterSheet(
                     }
                 }
 
+                if (artists != null && effectiveKind != KindFilter.NonArt) {
+                    SectionLabel("画师", trailing = {
+                        if (artistId != null) {
+                            Text(
+                                "清除",
+                                style = T.micro,
+                                color = Accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { artistId = null }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    })
+                    val artistDisplay = when (artistId) {
+                        null -> ""
+                        SELF_MADE_ARTIST -> "自制"
+                        else -> artists.byId(artistId!!)?.name ?: names.artist(artistId)
+                    }
+                    ArtistField(
+                        value = artistDisplay,
+                        placeholder = "不限（点此选择画师或自制）",
+                        onClick = { showArtistPicker = true },
+                    )
+                }
+
                 if (tags0.isNotEmpty()) {
-                    SectionLabel("标签")
+                    val allGroupKeys = remember(groupedTags0) { groupedTags0?.map { it.first }?.toSet().orEmpty() }
+                    val allTagsCollapsed = allGroupKeys.isNotEmpty() && allGroupKeys.all { it in collapsedTagGroups }
+                    SectionLabel("标签", trailing = {
+                        if (allGroupKeys.isNotEmpty()) {
+                            Text(
+                                if (allTagsCollapsed) "全展" else "全折",
+                                style = T.micro,
+                                color = Accent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(AccentC)
+                                    .clickable {
+                                        collapsedTagGroups = if (allTagsCollapsed) emptySet() else allGroupKeys
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    })
                     @Composable
                     fun TagChipFlow(list: List<Pair<String, Int>>) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -596,6 +663,60 @@ fun SheetDragHandleScope.FilterSheet(
                     )
                 }
 
+                SectionLabel(
+                    "高级条件",
+                    trailing = {
+                        if (ruleGroups.any { it.rules.isNotEmpty() }) {
+                            Text(
+                                "清除",
+                                style = T.micro,
+                                color = Warn,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { ruleGroups = emptyList() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    },
+                )
+                val activeRuleGroups = ruleGroups.filter { it.rules.isNotEmpty() }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (activeRuleGroups.isNotEmpty()) AccentC else CardBg)
+                        .border(1.dp, if (activeRuleGroups.isNotEmpty()) AccentC2 else Outline, RoundedCornerShape(12.dp))
+                        .clickable { showAdvancedBuilder = true }
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (activeRuleGroups.isEmpty()) "＋ 添加高级条件（标签计数 / 正则 / 有效角色数 / 价格）"
+                            else "已设 ${activeRuleGroups.sumOf { it.rules.size }} 条高级条件（点此编辑）",
+                            style = T.bodySm,
+                            color = if (activeRuleGroups.isEmpty()) Muted else Accent,
+                            fontWeight = if (activeRuleGroups.isEmpty()) FontWeight.Normal else FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("›", style = T.titleSm, color = if (activeRuleGroups.isEmpty()) Muted else Accent)
+                    }
+                    if (activeRuleGroups.isNotEmpty()) {
+                        activeRuleGroups.forEachIndexed { idx, g ->
+                            val prefix = when {
+                                g.exclude -> "但排除："
+                                activeRuleGroups.size > 1 -> "组${idx + 1}："
+                                else -> ""
+                            }
+                            Text(
+                                prefix + FilterRuleEngine.summarizeGroup(g, tax, tags),
+                                style = T.micro,
+                                color = if (g.exclude) Warn else Paper70,
+                            )
+                        }
+                    }
+                }
+
                 SectionLabel("排序")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     SortKey.entries.forEach { k ->
@@ -688,6 +809,28 @@ fun SheetDragHandleScope.FilterSheet(
         )
     }
 
+    if (showArtistPicker && artists != null) {
+        val currentArtistName = when (artistId) {
+            null, SELF_MADE_ARTIST -> ""
+            else -> artists.byId(artistId!!)?.name.orEmpty()
+        }
+        ArtistPickerDialog(
+            pool = artistPool0,
+            artists = artists,
+            current = currentArtistName,
+            clearLabel = "不限",
+            onDismiss = { showArtistPicker = false },
+            onPick = { pickedName ->
+                showArtistPicker = false
+                artistId = if (pickedName.isBlank()) null else artists.byName(pickedName)?.id
+            },
+            onSelfMade = {
+                showArtistPicker = false
+                artistId = SELF_MADE_ARTIST
+            },
+        )
+    }
+
     if (showSaveDialog) {
         AlertDialog(
             onDismissRequest = { showSaveDialog = false },
@@ -696,7 +839,7 @@ fun SheetDragHandleScope.FilterSheet(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "下次点预设胶囊直接生效；长按可删除（最多 ${FilterPresets.MAX} 个）",
+                        "随库同步存于 meta/filter_presets.json；点胶囊直接生效，长按可重命名、覆盖更新或删除",
                         style = T.micro,
                         color = Muted,
                     )
@@ -728,19 +871,16 @@ fun SheetDragHandleScope.FilterSheet(
                     val finalName = presetName.trim().ifBlank {
                         FilterPresets.autoName(cur, tax, tags, folders)
                     }
-                    val idx = presets.indexOfFirst { it.name == finalName }
-                    if (idx >= 0) {
-                        presets[idx] = FilterPreset(finalName, cur)
+                    val existed = presets.any { it.name == finalName }
+                    val ok = presetBook.upsert(finalName, cur)
+                    if (ok) {
+                        presets.clear()
+                        presets.addAll(presetBook.all)
                         FilterPresets.save(prefs, presets)
-                        toast(ctx, "已更新预设「$finalName」")
+                        toast(ctx, if (existed) "已更新预设「$finalName」" else "已保存预设「$finalName」")
                         showSaveDialog = false
-                    } else if (presets.size >= FilterPresets.MAX) {
-                        toast(ctx, "预设最多 ${FilterPresets.MAX} 个，长按一条删掉先")
                     } else {
-                        presets.add(FilterPreset(finalName, cur))
-                        FilterPresets.save(prefs, presets)
-                        toast(ctx, "已保存预设「$finalName」")
-                        showSaveDialog = false
+                        toast(ctx, "保存失败，检查库目录是否可写")
                     }
                 }) { Text("保存", color = Accent) }
             },
@@ -762,6 +902,151 @@ fun SheetDragHandleScope.FilterSheet(
                 pickingRangeDate = 0
             },
         )
+    }
+
+    presetMenuTarget?.let { target ->
+        val canOverwrite = draft().condCount > 0
+        AlertDialog(
+            onDismissRequest = { presetMenuTarget = null },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("预设「${target.name}」", style = T.titleSm, color = Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBg)
+                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                            .clickable {
+                                presetMenuTarget = null
+                                renamePresetInput = target.name
+                                renamingPreset = target
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text("重命名", style = T.bodySm, color = Paper)
+                    }
+                    if (canOverwrite) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AccentC)
+                                .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    presetMenuTarget = null
+                                    if (presetBook.upsert(target.name, draft())) {
+                                        presets.clear()
+                                        presets.addAll(presetBook.all)
+                                        FilterPresets.save(prefs, presets)
+                                        toast(ctx, "已用当前筛选更新「${target.name}」")
+                                    } else {
+                                        toast(ctx, "更新失败，检查库目录是否可写")
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text("用当前筛选覆盖更新", style = T.bodySm, color = Accent, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WarnC)
+                            .border(1.dp, Warn.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                presetMenuTarget = null
+                                if (presetBook.delete(target.name)) {
+                                    presets.clear()
+                                    presets.addAll(presetBook.all)
+                                    FilterPresets.save(prefs, presets)
+                                    toast(ctx, "已删除预设「${target.name}」")
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text("删除预设", style = T.bodySm, color = Warn, fontWeight = FontWeight.Medium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { presetMenuTarget = null }) { Text("取消", color = Muted) }
+            },
+        )
+    }
+
+    renamingPreset?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingPreset = null },
+            containerColor = CardBg,
+            title = { Text("重命名预设", style = T.titleSm, color = Paper) },
+            text = {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (renamePresetInput.isEmpty()) Text("输入新名称", style = T.bodySm, color = Muted)
+                    BasicTextField(
+                        value = renamePresetInput,
+                        onValueChange = { renamePresetInput = it },
+                        singleLine = true,
+                        textStyle = T.bodySm.copy(color = Paper),
+                        cursorBrush = SolidColor(Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = renamePresetInput.trim()
+                    if (next.isEmpty()) return@TextButton
+                    if (presetBook.rename(target.name, next)) {
+                        presets.clear()
+                        presets.addAll(presetBook.all)
+                        FilterPresets.save(prefs, presets)
+                        toast(ctx, "已重命名为「$next」")
+                        renamingPreset = null
+                    } else {
+                        toast(ctx, "改名失败：名称已存在或目录不可写")
+                    }
+                }) { Text("确定", color = Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingPreset = null }) { Text("取消", color = Muted) }
+            },
+        )
+    }
+
+    if (showAdvancedBuilder) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showAdvancedBuilder = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            AdvancedFilterScreen(
+                arts = arts,
+                baseFilter = draft(),
+                tax = tax,
+                names = names,
+                tags = tags,
+                onApply = { nextGroups ->
+                    ruleGroups = nextGroups
+                    showAdvancedBuilder = false
+                },
+                onClose = { showAdvancedBuilder = false },
+            )
+        }
     }
 }
 

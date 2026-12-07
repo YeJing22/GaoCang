@@ -13,6 +13,10 @@ data class ImportForm(
     val roleIds: List<String> = emptyList(),
     val title: String = "",
     val artist: String = "",
+    /** 合作画师名字列表（有序，首项为主画师）；为空时回退读取单值 [artist] */
+    val artists: List<String> = emptyList(),
+    /** 合作画师各自金额（key = 画师名字 trim，value = 整数元；0 元有效） */
+    val artistPrices: Map<String, Long> = emptyMap(),
     val selfMade: Boolean = false,
     val platform: String = "",
     val note: String = "",
@@ -22,7 +26,52 @@ data class ImportForm(
     val tags: List<String> = emptyList(),
     val kind: ArtKind = ArtKind.Artwork,
     val links: List<ArtLink> = emptyList(),
-)
+) {
+    val effectiveArtistNames: List<String>
+        get() = (if (artists.isNotEmpty()) artists else listOf(artist))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+}
+
+/** 将表单里的画师名列表与分账映射统一解析为实体 id 列表与 id->金额映射 */
+fun resolveFormArtists(form: ImportForm, book: ArtistBook): Pair<List<String>, Map<String, Long>> {
+    if (form.selfMade || form.kind != ArtKind.Artwork) return emptyList<String>() to emptyMap()
+    val ids = ArrayList<String>()
+    val pricesById = LinkedHashMap<String, Long>()
+    val cleanMap = form.artistPrices.entries.associate { it.key.trim() to it.value }
+    for (rawName in form.effectiveArtistNames) {
+        val id = book.ensure(rawName) ?: continue
+        if (id !in ids) ids += id
+        val p = cleanMap[rawName] ?: book.byId(id)?.name?.let { cleanMap[it] }
+        if (p != null && p >= 0L) pricesById[id] = p
+    }
+    return ids to (if (ids.size >= 2) pricesById else emptyMap())
+}
+
+/** 统一写入稿件 JSON 的画师字段（单画师只写 `artist_id`，合作稿同步写 `artist_ids` 与可选 `artist_prices`） */
+fun putArtistsToJson(o: JSONObject, artistIds: List<String>, artistPrices: Map<String, Long> = emptyMap()) {
+    val cleanIds = artistIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleanIds.isEmpty()) {
+        o.put("artist_id", JSONObject.NULL)
+        o.remove("artist_ids")
+        o.remove("artist_prices")
+        return
+    }
+    o.put("artist_id", cleanIds.first())
+    if (cleanIds.size == 1) {
+        o.remove("artist_ids")
+        o.remove("artist_prices")
+    } else {
+        o.put("artist_ids", JSONArray().also { arr -> cleanIds.forEach { arr.put(it) } })
+        val validPrices = cleanIds.mapNotNull { id -> artistPrices[id]?.takeIf { it >= 0L }?.let { id to it } }
+        if (validPrices.isEmpty()) {
+            o.remove("artist_prices")
+        } else {
+            o.put("artist_prices", JSONObject().also { po -> validPrices.forEach { (k, v) -> po.put(k, v) } })
+        }
+    }
+}
 
 data class ImportResult(
     val done: Int,
@@ -80,6 +129,8 @@ fun newArtJson(
     now: String,
     price: Long?,
     versions: JSONArray,
+    artistIds: List<String> = listOfNotNull(artistId),
+    artistPrices: Map<String, Long> = emptyMap(),
 ): JSONObject = JSONObject().apply {
     put("schema", 2)
     put("id", id)
@@ -90,7 +141,11 @@ fun newArtJson(
     put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
     put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
     val isArtwork = form.kind == ArtKind.Artwork
-    put("artist_id", if (isArtwork && artistId != null) artistId else JSONObject.NULL)
+    if (isArtwork && !form.selfMade) {
+        putArtistsToJson(this, artistIds, artistPrices)
+    } else {
+        putArtistsToJson(this, emptyList())
+    }
     if (isArtwork && form.selfMade) put("self_made", true) else remove("self_made")
     put("received_at", form.receivedAt)
     put("received_at_guessed", form.dateGuessed)
@@ -182,7 +237,7 @@ fun commitStoredAsSeparateArts(
     if (stored.isEmpty()) return ImportResult(0, initialFailed, initialError)
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
-    val artistId = form.artist.trim().takeIf { it.isNotEmpty() }?.let { artists.ensure(it) }
+    val (artistIds, rawArtistPrices) = resolveFormArtists(form, artists)
     val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
@@ -208,16 +263,26 @@ fun commitStoredAsSeparateArts(
             idx == 0 -> total - per * (m - 1)
             else -> per
         }
+        val itemArtistPrices = if (m <= 1 || rawArtistPrices.isEmpty()) {
+            rawArtistPrices
+        } else {
+            rawArtistPrices.mapValues { (_, v) ->
+                val p = v / m
+                if (idx == 0) v - p * (m - 1) else p
+            }
+        }
         runCatching {
             val id = newId()
             val o = newArtJson(
                 id = id,
                 form = form,
-                artistId = artistId,
+                artistId = artistIds.firstOrNull(),
                 tagIds = tagIds,
                 now = now,
                 price = price,
                 versions = JSONArray().put(s.toVersionJson(primary = true)),
+                artistIds = artistIds,
+                artistPrices = itemArtistPrices,
             )
             if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
             createdIds += id
@@ -245,7 +310,7 @@ fun commitStoredAsSingleArtVersions(
     if (stored.isEmpty()) return ImportResult(0, initialFailed, initialError)
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
-    val artistId = form.artist.trim().takeIf { it.isNotEmpty() }?.let { artists.ensure(it) }
+    val (artistIds, artistPrices) = resolveFormArtists(form, artists)
     val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
@@ -265,11 +330,13 @@ fun commitStoredAsSingleArtVersions(
         val o = newArtJson(
             id = id,
             form = form,
-            artistId = artistId,
+            artistId = artistIds.firstOrNull(),
             tagIds = tagIds,
             now = now,
             price = form.priceTotal,
             versions = versions,
+            artistIds = artistIds,
+            artistPrices = artistPrices,
         )
         if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
     }.exceptionOrNull()

@@ -1,4 +1,7 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$SkipZip
+)
+$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -16,7 +19,41 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $outDir = Join-Path $root "dist\GaoCang"
-if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
+
+# 检测 dist\GaoCang 下的稿仓桌面版是否仍在运行：若占用文件则弹原生置顶提示框，等用户关闭后再继续
+$runtimePrefix = (Join-Path $outDir "runtime\").ToLowerInvariant()
+function Get-RunningGaoCangDesktop {
+    Get-CimInstance Win32_Process -Filter "Name = 'javaw.exe' OR Name = 'GaoCang.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($outDir.ToLowerInvariant()) }
+}
+$running = @(Get-RunningGaoCangDesktop)
+if ($running.Count -gt 0) {
+    Add-Type -AssemblyName System.Windows.Forms
+    while ($running.Count -gt 0) {
+        $res = [System.Windows.Forms.MessageBox]::Show(
+            "检测到稿仓桌面版（GaoCang）正在运行，文件被占用无法覆盖。`r`n`r`n请先关闭稿仓窗口，再点击「重试」继续打包。",
+            "稿仓桌面端打包提示",
+            [System.Windows.Forms.MessageBoxButtons]::RetryCancel,
+            [System.Windows.Forms.MessageBoxIcon]::Information,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button1,
+            [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
+        )
+        if ($res -ne [System.Windows.Forms.DialogResult]::Retry) {
+            throw "用户取消打包（稿仓桌面版仍在运行）"
+        }
+        Start-Sleep -Seconds 2
+        $running = @(Get-RunningGaoCangDesktop)
+    }
+}
+
+# 保留用户本机数据目录 dist\GaoCang\data\（库路径、偏好、orders_cache.json、延后/跳过记录与操作历史绝不清空）
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+foreach ($sub in @("app", "runtime", "tools")) {
+    $subPath = Join-Path $outDir $sub
+    if (Test-Path $subPath) { Remove-Item $subPath -Recurse -Force }
+}
+$oldExe = Join-Path $outDir "GaoCang.exe"
+if (Test-Path $oldExe) { Remove-Item $oldExe -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $outDir "app") | Out-Null
 
 Write-Host "[2/5] 复制运行 JAR..."
@@ -63,11 +100,38 @@ if ($LASTEXITCODE -ne 0) { throw "编译 GaoCang.exe 启动器失败" }
 Remove-Item $csFile -Force -ErrorAction SilentlyContinue
 New-Item -ItemType File -Force -Path (Join-Path $outDir ".portable") | Out-Null
 
-Write-Host "[5/5] 生成绿色便携 ZIP 压缩包..."
-$zipPath = Join-Path $root "dist\GaoCang-0.2.0-windows-portable.zip"
-if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-Compress-Archive -Path $outDir -DestinationPath $zipPath -Force
+$bridgeSrc = Join-Path $root "tools\mihuashi-bridge"
+if (Test-Path $bridgeSrc) {
+    $bridgeDst = Join-Path $outDir "tools\mihuashi-bridge"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bridgeDst) | Out-Null
+    Copy-Item $bridgeSrc $bridgeDst -Recurse -Force
+}
 
-Write-Host ""
-Write-Host "打包完成！"
-Get-Item $exe, $zipPath | Select-Object FullName, @{N="SizeMB";E={[math]::Round($_.Length / 1MB, 2)}} | Format-Table -AutoSize
+$zipPath = Join-Path $root "dist\GaoCang-0.3.0-windows-portable.zip"
+if ($SkipZip) {
+    Write-Host "[5/5] 已跳过便携 ZIP 打包（-SkipZip）"
+    Write-Host ""
+    Write-Host "打包完成！"
+    Get-Item $exe | Select-Object FullName, @{N="SizeMB";E={[math]::Round($_.Length / 1MB, 2)}}, LastWriteTime | Format-Table -AutoSize
+} else {
+    Write-Host "[5/5] 生成绿色便携 ZIP 压缩包（自动排除本机 data 目录）..."
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    $stageDir = Join-Path $env:TEMP ("gaocang_zip_stage_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    $stageApp = Join-Path $stageDir "GaoCang"
+    New-Item -ItemType Directory -Force -Path $stageApp | Out-Null
+    try {
+        foreach ($item in @("app", "runtime", "tools", "GaoCang.exe", ".portable")) {
+            $srcItem = Join-Path $outDir $item
+            if (Test-Path $srcItem) {
+                Copy-Item $srcItem (Join-Path $stageApp $item) -Recurse -Force
+            }
+        }
+        Compress-Archive -Path $stageApp -DestinationPath $zipPath -Force
+    } finally {
+        if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    Write-Host ""
+    Write-Host "打包完成！"
+    Get-Item $exe, $zipPath | Select-Object FullName, @{N="SizeMB";E={[math]::Round($_.Length / 1MB, 2)}}, LastWriteTime | Format-Table -AutoSize
+}

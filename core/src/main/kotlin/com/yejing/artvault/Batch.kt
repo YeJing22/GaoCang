@@ -25,6 +25,8 @@ data class AssignPatch(
     val tagMode: FieldMode = FieldMode.Skip,
     val tags: List<String> = emptyList(),
     val artist: String? = null,
+    /** 批量设合作画师（非 null 时优先于 [artist]，空列表表示清空画师） */
+    val artists: List<String>? = null,
     /**
      * 「自制」标记。null = 不动这个键；false = 明确清掉（选了具体画师 / 手动画回普通稿）。
      *
@@ -53,7 +55,7 @@ data class AssignPatch(
 
     val isEmpty: Boolean
         get() = worldId == null && folderId == null && !hasRoleChange &&
-            !hasTagChange && artist == null && selfMade == null &&
+            !hasTagChange && artist == null && artists == null && selfMade == null &&
             platform == null && receivedAt == null && priceTotal == null
 }
 

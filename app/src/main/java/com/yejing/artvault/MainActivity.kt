@@ -89,6 +89,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 val LocalAutoPlayGif = androidx.compose.runtime.compositionLocalOf { true }
+val LocalHidePrices = androidx.compose.runtime.compositionLocalOf { false }
+val LocalShowCardTitle = androidx.compose.runtime.compositionLocalOf { true }
+val LocalShowFilmstrip = androidx.compose.runtime.compositionLocalOf { true }
+val LocalExpandVersions = androidx.compose.runtime.compositionLocalOf<((Art) -> Unit)?> { null }
+val LocalOpenPoster = androidx.compose.runtime.compositionLocalOf<((List<Art>, Filter) -> Unit)?> { null }
 
 private data class UndoState(val opId: String, val label: String)
 
@@ -179,6 +184,26 @@ private sealed interface OverlaySnap {
         override val routeKey = "visionTag:$rawTag"
         override val rank = 15
     }
+    data object CardDisplay : OverlaySnap {
+        override val routeKey = "cardDisplay"
+        override val rank = 35
+    }
+    data object Doctor : OverlaySnap {
+        override val routeKey = "doctor"
+        override val rank = 35
+    }
+    data object MirrorPreview : OverlaySnap {
+        override val routeKey = "mirrorPreview"
+        override val rank = 35
+    }
+    data object MirrorRules : OverlaySnap {
+        override val routeKey = "mirrorRules"
+        override val rank = 40
+    }
+    data object Poster : OverlaySnap {
+        override val routeKey = "poster"
+        override val rank = 135
+    }
 }
 
 /** 打开媒体选择器的意图：合为单一状态，避免新旧状态漏复位 */
@@ -222,7 +247,7 @@ data class Screen(
 private fun hasAllFiles(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-private suspend fun load(ctx: Context, prefs: Prefs): Screen {
+private suspend fun load(ctx: Context, prefs: Prefs, useCache: Boolean = true): Screen {
     val perm = hasAllFiles()
 
     val saved = prefs.vaultPath?.let { File(it) }?.takeIf { perm && VaultLocator.isVault(it) }
@@ -237,7 +262,7 @@ private suspend fun load(ctx: Context, prefs: Prefs): Screen {
         runCatching { cleanStaleStagingParts(root) }
         val artworksDir = File(root, "meta/artworks")
         val lib = Library(artworksDir, File(root, "thumbs"), File(root, "blobs"), demo = false)
-        val cached = LibraryCache.tryLoad(ctx, root, artworksDir)
+        val cached = if (useCache) LibraryCache.tryLoad(ctx, root, artworksDir) else null
         val arts = if (cached != null) {
             android.util.Log.d("GaoCangPerf", "cache hit arts=${cached.size}")
             cached
@@ -338,9 +363,16 @@ class MainActivity : ComponentActivity() {
             val loader = remember { appImageLoader(applicationContext) }
             val appPrefs = remember { Prefs(applicationContext) }
             var autoPlayGif by remember { mutableStateOf(appPrefs.autoPlayGif) }
+            var hidePrices by remember { mutableStateOf(appPrefs.hidePrices) }
+            var expandVersions by remember { mutableStateOf(appPrefs.expandVersions) }
+            var showCardTitle by remember { mutableStateOf(appPrefs.showCardTitle) }
+            var showFilmstrip by remember { mutableStateOf(appPrefs.showFilmstrip) }
             CompositionLocalProvider(
                 LocalImageLoader provides loader,
                 LocalAutoPlayGif provides autoPlayGif,
+                LocalHidePrices provides hidePrices,
+                LocalShowCardTitle provides showCardTitle,
+                LocalShowFilmstrip provides showFilmstrip,
             ) {
                 GaoCangTheme {
                     Root(
@@ -348,6 +380,26 @@ class MainActivity : ComponentActivity() {
                         onAutoPlayGif = {
                             autoPlayGif = it
                             appPrefs.autoPlayGif = it
+                        },
+                        hidePrices = hidePrices,
+                        onHidePrices = {
+                            hidePrices = it
+                            appPrefs.hidePrices = it
+                        },
+                        expandVersions = expandVersions,
+                        onExpandVersions = {
+                            expandVersions = it
+                            appPrefs.expandVersions = it
+                        },
+                        showCardTitle = showCardTitle,
+                        onShowCardTitle = {
+                            showCardTitle = it
+                            appPrefs.showCardTitle = it
+                        },
+                        showFilmstrip = showFilmstrip,
+                        onShowFilmstrip = {
+                            showFilmstrip = it
+                            appPrefs.showFilmstrip = it
                         },
                     )
                 }
@@ -360,9 +412,18 @@ class MainActivity : ComponentActivity() {
 private fun Root(
     autoPlayGif: Boolean = true,
     onAutoPlayGif: (Boolean) -> Unit = {},
+    hidePrices: Boolean = false,
+    onHidePrices: (Boolean) -> Unit = {},
+    expandVersions: Boolean = false,
+    onExpandVersions: (Boolean) -> Unit = {},
+    showCardTitle: Boolean = true,
+    onShowCardTitle: (Boolean) -> Unit = {},
+    showFilmstrip: Boolean = true,
+    onShowFilmstrip: (Boolean) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
+    var autoFoldRoleTagGroups by remember { mutableStateOf(prefs.autoFoldRoleTagGroups) }
     val scope = rememberCoroutineScope()
 
     var screen by remember { mutableStateOf<Screen?>(null) }
@@ -400,6 +461,10 @@ private fun Root(
     val detailScrolls = remember { HashMap<String, Int>() }
     var showDirPicker by remember { mutableStateOf(false) }
     var detailId by remember { mutableStateOf<String?>(null) }
+    /** 从展开浮层或摊开版本模式点指定版本进详情页时的初始版本 id */
+    var detailInitialVerId by remember { mutableStateOf<String?>(null) }
+    /** 主界面/二级页点击卡片胶片条原地展开的多版本浮层目标稿件 id */
+    var expandedVersionsArtId by remember { mutableStateOf<String?>(null) }
     /** 详情页点「关联制品 / 衍生自」打开的关联详情：压在各二级页与主详情之上，按返回先回到原稿详情 */
     var linkedArtId by remember { mutableStateOf<String?>(null) }
     var showMedia by remember { mutableStateOf(false) }
@@ -463,6 +528,17 @@ private fun Root(
     var showDoctor by remember { mutableStateOf(false) }
     /** 相似 / 重复图检测二级页 */
     var showSimilar by remember { mutableStateOf(false) }
+    /** 卡片与列表显示独立二级页 */
+    var showCardDisplay by remember { mutableStateOf(false) }
+    /** 相册导出：文件夹三态规则页 & 同步前变更预览页 */
+    var showMirrorRules by remember { mutableStateOf(false) }
+    var showMirrorPreview by remember { mutableStateOf(false) }
+    var mirrorPolicies by remember { mutableStateOf(prefs.mirrorFolderPolicies) }
+    var mirrorAutoCleanExtra by remember { mutableStateOf(prefs.mirrorAutoCleanExtra) }
+    /** 展示海报配置与预览二级页（非空时打开，Pair = 目标稿件列表 + 推导头图用的 Filter） */
+    var posterTarget by remember { mutableStateOf<Pair<List<Art>, Filter>?>(null) }
+    /** 底栏中央快捷双动作弹出菜单（新稿入库 / 生成当前海报） */
+    var centerMenuOpen by remember { mutableStateOf(false) }
     var similarThreshold by remember { mutableIntStateOf(12) }
     val similarViewState = remember { SimilarViewState() }
     var trashSlots by remember { mutableIntStateOf(0) }
@@ -528,10 +604,18 @@ private fun Root(
             busy = Busy("正在导出", 0, 0)
             val res = try {
                 withContext(Dispatchers.IO) {
+                    val dir = File(r, "meta/artworks")
+                    // 导出前强制从磁盘补读所选稿件最新版本，防止删版/设主图后内存尚未刷新导致导出错乱
+                    val freshList = list.mapNotNull { a ->
+                        val f = File(dir, "${a.id}.json")
+                        if (f.isFile) runCatching { parseArt(f.readText()) }.getOrNull() else null
+                    }
+                    val freshMap = freshList.associateBy { it.id }
+                    val freshAll = s.arts.map { freshMap[it.id] ?: it }
                     Mirror.export(
-                        ctx, r, s.lib, list, s.tax, s.folders,
+                        ctx, r, s.lib, freshList, s.tax, s.folders,
                         fields = Mirror.fieldsOf(nameFields),
-                        allArts = s.arts,
+                        allArts = freshAll,
                     ) { done, total ->
                         // 回调在 IO 线程：Compose 状态只能回主线程改
                         scope.launch {
@@ -579,82 +663,85 @@ private fun Root(
 
     var lastVaultStamp by remember { mutableStateOf<Pair<Long, Int>?>(null) }
 
-    LaunchedEffect(tick) {
-        // 写入方通过 VaultChanges 登记「改了哪几条」：有登记就只补那几条，没有才整库重读。
-        // 量出来的差距：整库 380ms（并行解析）vs 只补一条 ~5ms。
-        val t0 = System.currentTimeMillis()
-        val dirty = VaultChanges.drain()
-        // 只改了星标的那批：写盘了、要重读，但**不算「上次修改」**（2026-11-24 用户要求）
-        val starOnly = VaultChanges.drainStarOnly()
-        val prev = screen
-        val loaded = if (dirty.isNotEmpty() && prev != null) {
-            withContext(Dispatchers.IO) { loadPatched(ctx, prev, dirty) }
-        } else {
-            withContext(Dispatchers.IO) { load(ctx, prefs) }
-        }
-        screen = loaded
-        loaded.root?.let { r ->
-            lastVaultStamp = withContext(Dispatchers.IO) {
-                LibraryCache.dirStamp(File(r, "meta/artworks"))
+    // 顺序消费 tick：绝不在一次重载中途取消并丢弃已 drain 的 VaultChanges（以前 LaunchedEffect(tick)
+    // 连点设主图/删版本时会取消前一次 loadPatched，下一次 drain 为空又撞上 FUSE 1秒粒度缓存，导致退回主界面仍显示旧版本数）。
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { tick }.collect {
+            val t0 = System.currentTimeMillis()
+            val dirty = VaultChanges.drain()
+            // 只改了星标的那批：写盘了、要重读，但**不算「上次修改」**（2026-11-24 用户要求）
+            val starOnly = VaultChanges.drainStarOnly()
+            val prev = screen
+            val loaded = if (dirty.isNotEmpty() && prev != null) {
+                withContext(Dispatchers.IO) { loadPatched(ctx, prev, dirty) }
+            } else {
+                // 仅冷启动（prev == null）允许命中 LibraryCache；显式重载一律直读磁盘，避免 FUSE 1 秒 mtime 粒度返回旧缓存
+                withContext(Dispatchers.IO) { load(ctx, prefs, useCache = prev == null) }
             }
-        }
-        val validIds = loaded.arts.mapTo(HashSet()) { it.id }
-        if (pendingUndoSync) {
-            pendingUndoSync = false
-            val prevId = loaded.root?.let { r ->
-                withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
-            } ?: loaded.arts
-                .filter { it.counted && !it.updatedAt.isNullOrBlank() }
-                .maxByOrNull { Dates.sortKey(it.updatedAt) }
-                ?.id
-            lastCleanedId = prevId
-            prefs.lastCleanedId = prevId
-        } else if (dirty.isNotEmpty()) {
-            // 「上次修改」复用操作历史的最近改动语义：优先取撤销日志最新触碰的稿件，否则取本批 dirty 中最新修改的一件
-            val editedId = loaded.root?.let { r ->
-                withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
-            } ?: loaded.arts
-                .filter { it.id in dirty && it.id !in starOnly }
-                .maxByOrNull { Dates.sortKey(it.updatedAt) }
-                ?.id
-            if (editedId != null) {
-                lastCleanedId = editedId
-                prefs.lastCleanedId = editedId
-            }
-            // 「最近星标」：检测本批 dirty 中新设为星标的稿件
-            if (prev != null) {
-                val prevStarred = prev.arts.associate { it.id to it.starred }
-                val newlyStarred = loaded.arts
-                    .filter { it.id in dirty && it.starred && prevStarred[it.id] != true }
-                    .maxByOrNull { Dates.sortKey(it.updatedAt) }
-                if (newlyStarred != null) {
-                    lastStarredId = newlyStarred.id
-                    prefs.lastStarredId = newlyStarred.id
+            screen = loaded
+            loaded.root?.let { r ->
+                lastVaultStamp = withContext(Dispatchers.IO) {
+                    LibraryCache.dirStamp(File(r, "meta/artworks"))
                 }
             }
+            val validIds = loaded.arts.mapTo(HashSet()) { it.id }
+            if (pendingUndoSync) {
+                pendingUndoSync = false
+                val prevId = loaded.root?.let { r ->
+                    withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
+                } ?: loaded.arts
+                    .filter { it.counted && !it.updatedAt.isNullOrBlank() }
+                    .maxByOrNull { Dates.sortKey(it.updatedAt) }
+                    ?.id
+                lastCleanedId = prevId
+                prefs.lastCleanedId = prevId
+            } else if (dirty.isNotEmpty()) {
+                // 「上次修改」复用操作历史的最近改动语义：优先取撤销日志最新触碰的稿件，否则取本批 dirty 中最新修改的一件
+                val editedId = loaded.root?.let { r ->
+                    withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
+                } ?: loaded.arts
+                    .filter { it.id in dirty && it.id !in starOnly }
+                    .maxByOrNull { Dates.sortKey(it.updatedAt) }
+                    ?.id
+                if (editedId != null) {
+                    lastCleanedId = editedId
+                    prefs.lastCleanedId = editedId
+                }
+                // 「最近星标」：检测本批 dirty 中新设为星标的稿件
+                if (prev != null) {
+                    val prevStarred = prev.arts.associate { it.id to it.starred }
+                    val newlyStarred = loaded.arts
+                        .filter { it.id in dirty && it.starred && prevStarred[it.id] != true }
+                        .maxByOrNull { Dates.sortKey(it.updatedAt) }
+                    if (newlyStarred != null) {
+                        lastStarredId = newlyStarred.id
+                        prefs.lastStarredId = newlyStarred.id
+                    }
+                }
+            }
+            if (lastCleanedId == null || loaded.arts.none { it.id == lastCleanedId }) {
+                val fallback = loaded.root?.let { r ->
+                    withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
+                } ?: loaded.arts
+                    .filter { it.counted && !it.updatedAt.isNullOrBlank() }
+                    .maxByOrNull { Dates.sortKey(it.updatedAt) }
+                    ?.id
+                lastCleanedId = fallback
+                if (fallback != null) prefs.lastCleanedId = fallback
+            }
+            if (lastStarredId == null || loaded.arts.none { it.id == lastStarredId && it.starred }) {
+                val fallbackStar = loaded.arts
+                    .filter { it.starred }
+                    .maxByOrNull { Dates.sortKey(it.updatedAt ?: it.receivedAt) }
+                    ?.id
+                lastStarredId = fallbackStar
+                if (fallbackStar != null) prefs.lastStarredId = fallbackStar
+            }
+            android.util.Log.d(
+                "GaoCangPerf",
+                "reload ${System.currentTimeMillis() - t0}ms arts=${screen?.arts?.size} dirty=${dirty.size}",
+            )
         }
-        if (lastCleanedId == null || loaded.arts.none { it.id == lastCleanedId }) {
-            val fallback = loaded.root?.let { r ->
-                withContext(Dispatchers.IO) { OperationJournal.lastTouchedArtId(r, validIds) }
-            } ?: loaded.arts
-                .filter { it.counted && !it.updatedAt.isNullOrBlank() }
-                .maxByOrNull { Dates.sortKey(it.updatedAt) }
-                ?.id
-            lastCleanedId = fallback
-            if (fallback != null) prefs.lastCleanedId = fallback
-        }
-        if (lastStarredId == null || loaded.arts.none { it.id == lastStarredId && it.starred }) {
-            val fallbackStar = loaded.arts
-                .filter { it.starred }
-                .maxByOrNull { Dates.sortKey(it.updatedAt ?: it.receivedAt) }
-                ?.id
-            lastStarredId = fallbackStar
-            if (fallbackStar != null) prefs.lastStarredId = fallbackStar
-        }
-        android.util.Log.d(
-            "GaoCangPerf",
-            "reload ${System.currentTimeMillis() - t0}ms arts=${screen?.arts?.size} dirty=${dirty.size}",
-        )
     }
 
     // 从系统授权页或后台返回时按需刷新：
@@ -691,6 +778,23 @@ private fun Root(
         }
     }
 
+    // Shizuku 自动保活屏幕取字：打开稿仓且收到 Shizuku Binder 时，若无障碍被系统清理则自动重新拉起
+    DisposableEffect(Unit) {
+        val tryRevive = {
+            if (prefs.shizukuAutoSense && !ScreenSenseService.isEnabled(ctx) && ShizukuSense.status() == ShizukuSense.Status.Ready) {
+                scope.launch {
+                    ShizukuSense.enableScreenSense(ctx)
+                }
+            }
+        }
+        val binderListener = rikka.shizuku.Shizuku.OnBinderReceivedListener { tryRevive() }
+        runCatching { rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(binderListener) }
+        tryRevive()
+        onDispose {
+            runCatching { rikka.shizuku.Shizuku.removeBinderReceivedListener(binderListener) }
+        }
+    }
+
     // 详情页开着哪张稿：在稿仓里点悬浮球 = 记住这一张（先指目标，再去米画师取）
     // 打开编辑页时清空 uiArtId，避免抓完回编辑页时悬浮球错回「记」
     LaunchedEffect(editId, linkedArtId, roleOpenId, artistOpenId, folderOpenId, detailId) {
@@ -720,10 +824,10 @@ private fun Root(
     val s0 = screen
     // 读侧 join：稿件上只有 id，展示名字（画师/标签）都要从这里过
     val names = remember(s0) { s0?.let { VaultNames(it.artists, it.tags) } }
-    val shown = remember(s0?.arts, filter, visionTick) {
+    val shown = remember(s0?.arts, filter, visionTick, s0?.tags?.groups) {
         val n = names ?: return@remember emptyList()
         s0?.let { sc ->
-            filter.apply(sc.arts, n, sc.tax) { art ->
+            filter.apply(sc.arts, n, sc.tax, tagBook = sc.tags) { art ->
                 val ocr = VisionOcr.textOf(ctx, art)
                 val tags = VisionTagger.searchTextOf(ctx, sc.root, art)
                 when {
@@ -748,7 +852,7 @@ private fun Root(
     val fullOpen = s0 != null &&
         (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker || showFolderScan ||
             searchOpen || showVisionIndex || visionTagView != null || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
-            folderView != null || artistView != null || showTrash || showHistory ||
+            folderView != null || artistView != null || showTrash || showHistory || showDoctor || showMirrorRules || showMirrorPreview || showCardDisplay || posterTarget != null ||
             linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
 
     val overlayOpen = floatOpen || fullOpen
@@ -757,6 +861,11 @@ private fun Root(
     // （用户 2026-11-22 报的「选已有稿转制品时按返回退出应用」）。
     BackHandler(enabled = overlayOpen || tab != 0 || pickArt != null) {
         when {
+            posterTarget != null -> posterTarget = null
+            showMirrorRules -> showMirrorRules = false
+            showMirrorPreview -> showMirrorPreview = false
+            showDoctor -> showDoctor = false
+            showCardDisplay -> showCardDisplay = false
             showVisionIndex -> showVisionIndex = false
             visionTagView != null -> visionTagView = null
             searchOpen -> closeSearch()
@@ -816,6 +925,10 @@ private fun Root(
         }
     }
 
+    CompositionLocalProvider(
+        LocalExpandVersions provides { a -> expandedVersionsArtId = a.id },
+        LocalOpenPoster provides { list, f -> if (list.isNotEmpty()) posterTarget = list to f },
+    ) {
     Box(Modifier.fillMaxSize().background(Ink)) {
         val s = screen
         val sel = picked
@@ -1195,6 +1308,7 @@ private fun Root(
                             shown = shown,
                             lib = s.lib,
                             tax = s.tax,
+                            tags = s.tags,
                             demo = s.demo,
                             hasPerm = s.hasPerm,
                             filter = filter,
@@ -1220,6 +1334,16 @@ private fun Root(
                             lastStarredId = lastStarredId,
                             isActiveTab = tab == 0,
                             onOpenFolderScan = { requestFolderScan(s) },
+                            onExpandVersions = { a -> expandedVersionsArtId = a.id },
+                            onOpenVersion = { artId, verId ->
+                                if (pickArt != null) {
+                                    handlePickArt(artId, s)
+                                } else {
+                                    detailInitialVerId = verId
+                                    detailId = artId
+                                }
+                            },
+                            expandVersions = expandVersions,
                         )
                     },
                     otherTabContent = { page ->
@@ -1277,6 +1401,8 @@ private fun Root(
                                     lib = s.lib,
                                     artists = s.artists,
                                     names = names!!,
+                                    hidePrices = hidePrices,
+                                    onToggleHidePrices = { onHidePrices(!hidePrices) },
                                     onOpenArtist = {
                                         artistOpenId = null
                                         artistView = it
@@ -1310,6 +1436,8 @@ private fun Root(
                                     lib = s.lib,
                                     arts = s.arts,
                                     tax = s.tax,
+                                    artists = s.artists,
+                                    tags = s.tags,
                                     folders = s.folders,
                                     names = names,
                                     petLabel = petLabel,
@@ -1317,6 +1445,12 @@ private fun Root(
                                         petLabel = it
                                         prefs.petLabel = it
                                     },
+                                    autoFoldRoleTagGroups = autoFoldRoleTagGroups,
+                                    onAutoFoldRoleTagGroups = {
+                                        autoFoldRoleTagGroups = it
+                                        prefs.autoFoldRoleTagGroups = it
+                                    },
+                                    onTagsChanged = { tick++ },
                                     themePreset = ThemeState.preset,
                                     onThemePreset = {
                                         ThemeState.select(it)
@@ -1324,10 +1458,34 @@ private fun Root(
                                     },
                                     autoPlayGif = autoPlayGif,
                                     onAutoPlayGif = onAutoPlayGif,
+                                    hidePrices = hidePrices,
+                                    onHidePrices = onHidePrices,
+                                    expandVersions = expandVersions,
+                                    onExpandVersions = onExpandVersions,
+                                    showCardTitle = showCardTitle,
+                                    showFilmstrip = showFilmstrip,
+                                    onOpenCardDisplay = { showCardDisplay = true },
                                     onSyncMirror = {
                                         if (s.root != null && !mirrorBusy) {
-                                            mirrorIncludeNonArt = false
-                                            mirrorConfirm = true
+                                            showMirrorPreview = true
+                                        }
+                                    },
+                                    mirrorPolicies = mirrorPolicies,
+                                    mirrorAutoCleanExtra = mirrorAutoCleanExtra,
+                                    onMirrorAutoCleanExtra = {
+                                        mirrorAutoCleanExtra = it
+                                        prefs.mirrorAutoCleanExtra = it
+                                    },
+                                    onOpenMirrorRules = { showMirrorRules = true },
+                                    onOpenMirrorPreview = {
+                                        if (s.root != null && !mirrorBusy) showMirrorPreview = true
+                                    },
+                                    onRefreshMirrorCount = {
+                                        val r = s.root
+                                        if (r != null) {
+                                            scope.launch {
+                                                mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) }
+                                            }
                                         }
                                     },
                                 )
@@ -1336,16 +1494,34 @@ private fun Root(
                     },
                 )
 
+                com.yejing.artvault.ui.component.CenterActionMenuOverlay(
+                    visible = barsVisible && centerMenuOpen,
+                    posterCount = shown.size,
+                    onDismiss = { centerMenuOpen = false },
+                    onNewArtwork = {
+                        centerMenuOpen = false
+                        if (s.demo) {
+                            showDirPicker = true
+                        } else {
+                            mediaMode = MediaMode.NewArtwork
+                            showMedia = true
+                        }
+                    },
+                    onGeneratePoster = {
+                        centerMenuOpen = false
+                        if (shown.isNotEmpty()) posterTarget = shown to filter
+                    },
+                )
+
                 if (barsVisible) {
                     GaoBottomBar(
                         selected = tab,
-                        onSelect = { tab = it },
-                        onCapture = {
-                            if (s.demo) showDirPicker = true else {
-                                mediaMode = MediaMode.NewArtwork
-                                showMedia = true
-                            }
+                        onSelect = {
+                            centerMenuOpen = false
+                            tab = it
                         },
+                        menuOpen = centerMenuOpen,
+                        onCapture = { centerMenuOpen = !centerMenuOpen },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -1444,6 +1620,7 @@ private fun Root(
             versionOf != null && s != null -> OverlaySnap.Version(versionOf!!)
             showHistory && s?.root != null -> OverlaySnap.History
             showTrash && s?.root != null -> OverlaySnap.Trash
+            posterTarget != null && s != null -> OverlaySnap.Poster
             assignTargets != null && s != null -> OverlaySnap.Assign(assignTargets!!)
             editId != null && s?.root != null -> OverlaySnap.Edit(editId!!)
             sel != null && s != null -> OverlaySnap.Capture(
@@ -1463,6 +1640,10 @@ private fun Root(
             showVisionIndex && s != null -> OverlaySnap.VisionIndex
             visionTagView != null && s != null -> OverlaySnap.VisionTag(visionTagView!!)
             searchOpen && s != null -> OverlaySnap.Search
+            showCardDisplay && s != null -> OverlaySnap.CardDisplay
+            showMirrorRules && s != null -> OverlaySnap.MirrorRules
+            showMirrorPreview && s?.root != null -> OverlaySnap.MirrorPreview
+            showDoctor && s?.root != null -> OverlaySnap.Doctor
             showSimilar && s != null -> OverlaySnap.Similar
             else -> null
         }
@@ -1778,6 +1959,14 @@ private fun Root(
                     kind = if (isNewDerived) ArtKind.NonArt else ArtKind.Artwork,
                     sourceArt = derivedSource,
                     allowKindSwitch = !isNewDerived,
+                    onOpenExistingArt = { artId ->
+                        picked = null
+                        showMedia = false
+                        mediaMode = null
+                        senseCaptureDraft = null
+                        SenseHandoff.draft = null
+                        detailId = artId
+                    },
                     onBack = {
                         // 退回选图时不置空 mediaMode，保留制品意图
                         picked = null
@@ -2091,7 +2280,10 @@ private fun Root(
                 },
                 onManageVersions = { id -> versionOf = id },
                 onEdit = { a -> editId = a.id },
+                onAssign = { assignTargets = it },
+                onMerge = { mergeTargets = it },
                 onDelete = { list -> deleteTargets = list },
+                onExport = { exportBatch(it, s) },
                 onOpenArt = ::openArtFromDetail,
                 onAddDerived = { id -> addDerivedAsk = id },
                 onUnlink = { id -> unlinkArt(id, s) },
@@ -2107,7 +2299,7 @@ private fun Root(
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
                 onFilterWorld = { wid -> filterFromDetail(Filter(worldId = wid, sort = filter.sort)) },
                 savedScrolls = detailScrolls,
-            onMoveVersionsToArt = ::enterMoveVersions,
+                onMoveVersionsToArt = ::enterMoveVersions,
             )
 
             is OverlaySnap.Detail -> {
@@ -2138,10 +2330,16 @@ private fun Root(
                 // 本行 + 上面四个 `onManageVersions` 转发 + DetailScreen 的同名参数 + VersionScreen 一起删。
                 onManageVersions = { id -> versionOf = id },
                 // 翻页要回写到 detailId（仅当详情仍开着时回写，防止滑出期间惯性翻页把已关闭的详情重新拉起来）
-                onPageChanged = { if (detailId != null) detailId = it },
+                onPageChanged = {
+                    if (detailId != null) {
+                        if (detailId != it) detailInitialVerId = null
+                        detailId = it
+                    }
+                },
                 onClose = {
                     val prev = detailId
                     detailId = null
+                    detailInitialVerId = null
                     clearScrollIfClosed(prev)
                 },
                 allArts = s.arts,
@@ -2160,7 +2358,8 @@ private fun Root(
                 onFilterTag = { tag -> filterFromDetail(Filter(tags = setOf(tag), sort = filter.sort)) },
                 onFilterWorld = { wid -> filterFromDetail(Filter(worldId = wid, sort = filter.sort)) },
                 savedScrolls = detailScrolls,
-            onMoveVersionsToArt = ::enterMoveVersions,
+                onMoveVersionsToArt = ::enterMoveVersions,
+                initialVersionId = detailInitialVerId,
             )
             }
             }
@@ -2279,6 +2478,126 @@ private fun Root(
                 },
                 onClose = { showSimilar = false },
             )
+
+            OverlaySnap.CardDisplay -> CardDisplayScreen(
+                showCardTitle = showCardTitle,
+                onShowCardTitle = onShowCardTitle,
+                hidePrices = hidePrices,
+                onHidePrices = onHidePrices,
+                showFilmstrip = showFilmstrip,
+                onShowFilmstrip = onShowFilmstrip,
+                expandVersions = expandVersions,
+                onExpandVersions = onExpandVersions,
+                onClose = { showCardDisplay = false },
+            )
+
+            OverlaySnap.MirrorRules -> MirrorRulesScreen(
+                root = s.root,
+                arts = s.arts,
+                folders = s.folders,
+                policies = mirrorPolicies,
+                onPoliciesChange = {
+                    mirrorPolicies = it
+                    prefs.mirrorFolderPolicies = it
+                },
+                onDiskChanged = {
+                    val r = s.root
+                    if (r != null) {
+                        scope.launch { mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) } }
+                    }
+                },
+                onClose = { showMirrorRules = false },
+            )
+
+            OverlaySnap.MirrorPreview -> if (s.root != null) MirrorPreviewScreen(
+                root = s.root,
+                lib = s.lib,
+                fields = Mirror.fieldsOf(nameFields),
+                policies = mirrorPolicies,
+                autoCleanExtra = mirrorAutoCleanExtra,
+                onAutoCleanExtraChange = {
+                    mirrorAutoCleanExtra = it
+                    prefs.mirrorAutoCleanExtra = it
+                },
+                onOpenRules = { showMirrorRules = true },
+                onConfirmSync = { cleanExtra, forceOv ->
+                    showMirrorPreview = false
+                    val r = s.root
+                    if (!mirrorBusy) {
+                        mirrorStop.set(false)
+                        mirrorBusy = true
+                        mirrorDone = 0
+                        mirrorTotal = 0
+                        busy = Busy("正在同步到相册", 0, 0)
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                val freshArts = s.lib.load()
+                                val freshTax = Taxonomy(File(r, "meta/taxonomy.json")).load()
+                                val freshFolders = FolderBook.load(r)
+                                Mirror.syncWithPolicies(
+                                    ctx = ctx,
+                                    root = r,
+                                    lib = s.lib,
+                                    arts = freshArts,
+                                    tax = freshTax,
+                                    folders = freshFolders,
+                                    fields = Mirror.fieldsOf(nameFields),
+                                    policies = mirrorPolicies,
+                                    autoCleanExtra = cleanExtra,
+                                    forceOverwriteRels = forceOv,
+                                    onProgress = { d, t ->
+                                        mirrorDone = d
+                                        mirrorTotal = t
+                                        scope.launch { busy = Busy("正在同步到相册", d, t) }
+                                    },
+                                    shouldStop = { mirrorStop.get() },
+                                )
+                            }
+                            mirrorBusy = false
+                            busy = null
+                            mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) }
+                            when {
+                                res.cancelled -> {
+                                    if (res.writtenPaths.isEmpty()) toast(ctx, "已取消同步")
+                                    else mirrorOrphans = res.writtenPaths
+                                }
+                                !res.ok -> toast(ctx, "同步失败：${res.error ?: "未知原因"}")
+                                else -> toast(
+                                    ctx,
+                                    "同步完成：新增/覆盖 ${res.written} · 跳过 ${res.skipped}" +
+                                        (if (res.removed > 0) " · 清理 ${res.removed}" else "") +
+                                        (if (res.failed > 0) " · ${res.failed} 个写入失败" else ""),
+                                )
+                            }
+                        }
+                    }
+                },
+                onClose = { showMirrorPreview = false },
+            )
+
+            OverlaySnap.Doctor -> if (s.root != null) DoctorScreen(
+                root = s.root,
+                arts = s.arts,
+                artists = s.artists,
+                tags = s.tags,
+                folders = s.folders,
+                tax = s.tax,
+                onClose = { showDoctor = false },
+                onChanged = { tick++ },
+            )
+
+            OverlaySnap.Poster -> {
+                val pt = posterTarget
+                if (pt != null) {
+                    PosterScreen(
+                        arts = pt.first,
+                        lib = s.lib,
+                        tax = s.tax,
+                        filter = pt.second,
+                        onClose = { posterTarget = null },
+                    )
+                }
+            }
         }
         }
 
@@ -2297,8 +2616,10 @@ private fun Root(
                 tax = sc.tax,
                 names = names!!,
                 tags = sc.tags,
+                artists = sc.artists,
                 folders = sc.folders,
                 prefs = prefs,
+                root = sc.root,
                 lockFolder = fv != null,
                 lockedKind = lockedKind,
                 hideKind = fv != null,
@@ -2399,13 +2720,17 @@ private fun Root(
                         busy = Busy("正在同步到相册", 0, 0)
                         scope.launch {
                             val res = withContext(Dispatchers.IO) {
+                                // 增量同步相册前强制直读磁盘最新稿件与分类，杜绝内存尚未刷新导致把已删版本/旧主图写回相册
+                                val freshArts = sc.lib.load()
+                                val freshTax = Taxonomy(File(r, "meta/taxonomy.json")).load()
+                                val freshFolders = FolderBook.load(r)
                                 Mirror.sync(
                                     ctx = ctx,
                                     root = r,
                                     lib = sc.lib,
-                                    arts = sc.arts,
-                                    tax = sc.tax,
-                                    folders = sc.folders,
+                                    arts = freshArts,
+                                    tax = freshTax,
+                                    folders = freshFolders,
                                     fields = Mirror.fieldsOf(nameFields),
                                     includeNonArt = incNonArt,
                                     onProgress = { d, t ->
@@ -2532,6 +2857,10 @@ private fun Root(
                     hits = hits,
                     lib = sc.lib,
                     folders = sc.folders,
+                    onOpenArt = { artId ->
+                        addVersionDup = null
+                        detailId = artId
+                    },
                     onForceImport = {
                         addVersionDup = null
                         scope.launch {
@@ -2554,24 +2883,6 @@ private fun Root(
                         }
                     },
                     onCancel = { addVersionDup = null },
-                )
-            }
-        }
-
-        if (showDoctor && s != null) {
-            val r = s.root
-            if (r == null) {
-                showDoctor = false
-            } else {
-                DoctorDialog(
-                    root = r,
-                    arts = s.arts,
-                    artists = s.artists,
-                    tags = s.tags,
-                    folders = s.folders,
-                    tax = s.tax,
-                    onClose = { showDoctor = false },
-                    onChanged = { tick++ },
                 )
             }
         }
@@ -2871,9 +3182,8 @@ private fun Root(
         }
 
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        // 118 是「列表底部留白」= 底栏顶(96) + 22 间隙。多选时**不用再加 96**：
-        // 动作条和底栏共用同一块 BarShell（同位置同高），底栏在 selecting 时本就不画。
-        val undoBottom = 118.dp + navBottom
+        // 底栏胶囊实际顶部在 74dp（64 胶囊 + 10 底距），84dp 让撤销倒计时条紧贴底栏上方 10dp 而不浮空过高
+        val undoBottom = 84.dp + navBottom
         // 退场动画期间 undoBar 已是 null，直接读它 exit 就是硬切 —— 留住最后一次的值（提到外面才活得够久）
         var undoShown by remember { mutableStateOf<UndoState?>(null) }
         val curUndo = undoBar
@@ -3030,6 +3340,35 @@ private fun Root(
             )
         }
 
+        val expArt = expandedVersionsArtId?.let { eid -> s?.arts?.firstOrNull { it.id == eid } }
+        com.yejing.artvault.ui.component.VersionExpandOverlay(
+            art = expArt,
+            lib = s?.lib,
+            onDismiss = { expandedVersionsArtId = null },
+            onOpenVersion = { targetArt, verId ->
+                expandedVersionsArtId = null
+                if (s != null) {
+                    if (pickArt != null) {
+                        handlePickArt(targetArt.id, s)
+                    } else {
+                        detailInitialVerId = verId
+                        detailId = targetArt.id
+                    }
+                }
+            },
+            onOpenDetail = { targetArt ->
+                expandedVersionsArtId = null
+                if (s != null) {
+                    if (pickArt != null) {
+                        handlePickArt(targetArt.id, s)
+                    } else {
+                        detailInitialVerId = null
+                        detailId = targetArt.id
+                    }
+                }
+            },
+        )
+
         // 批量写入的遮罩压在最上层：它出现时下面的网格、动作条、sheet 都不该能被点到
         BusyOverlay(
             busy,
@@ -3039,6 +3378,7 @@ private fun Root(
                 else -> null
             },
         )
+    }
     }
 
 }

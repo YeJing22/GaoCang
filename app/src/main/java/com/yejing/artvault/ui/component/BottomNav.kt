@@ -1,47 +1,70 @@
 package com.yejing.artvault.ui.component
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable as FloatAnimatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yejing.artvault.Accent
+import com.yejing.artvault.AccentC
+import com.yejing.artvault.AccentC2
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
+import com.yejing.artvault.FixedMotionScale
 import com.yejing.artvault.GlideSpring
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Muted
 import com.yejing.artvault.OnAccent
 import com.yejing.artvault.OnMid
+import com.yejing.artvault.Outline
 import com.yejing.artvault.Paper
 import com.yejing.artvault.RimBrush
 import com.yejing.artvault.T
@@ -49,6 +72,7 @@ import com.yejing.artvault.Warn
 import com.yejing.artvault.pressBounce
 import com.yejing.artvault.rememberAppColorAsState
 import com.yejing.artvault.rememberAppFloatAsState
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 data class NavDest(val icon: GI, val label: String)
@@ -121,6 +145,7 @@ fun GaoBottomBar(
     selected: Int,
     onSelect: (Int) -> Unit,
     onCapture: () -> Unit,
+    menuOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // 5 等分槽位：[稿库=0, 分类=1, 录入=2, 账本=3, 我的=4]
@@ -152,7 +177,7 @@ fun GaoBottomBar(
             ) {
                 NavItem(NavDests[0], selected == 0) { onSelect(0) }
                 NavItem(NavDests[1], selected == 1) { onSelect(1) }
-                CaptureItem(onCapture)
+                CaptureItem(menuOpen = menuOpen, onClick = onCapture)
                 NavItem(NavDests[2], selected == 2) { onSelect(2) }
                 NavItem(NavDests[3], selected == 3) { onSelect(3) }
             }
@@ -192,10 +217,11 @@ private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Un
     }
 }
 
-/** 中间那颗：实心主色、48×40、圆角 14。带轻按缩放回弹与触觉反馈。 */
+/** 中间那颗：实心主色、48×40、圆角 14。默认 Sparkle 创作星芒，展开菜单时切换为关闭 ×。 */
 @Composable
-private fun RowScope.CaptureItem(onClick: () -> Unit) {
+private fun RowScope.CaptureItem(menuOpen: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
+    val rot by rememberAppFloatAsState(if (menuOpen) 90f else 0f)
     Box(Modifier.weight(1f).height(BarHeight), contentAlignment = Alignment.Center) {
         Box(
             Modifier
@@ -206,14 +232,151 @@ private fun RowScope.CaptureItem(onClick: () -> Unit) {
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            GIcon(GI.Plus, OnAccent, size = 21.dp, strokeWidth = 2.1f)
+            Box(Modifier.graphicsLayer { rotationZ = rot }) {
+                if (menuOpen) {
+                    GIcon(GI.Close, OnAccent, size = 19.dp, strokeWidth = 2.2f)
+                } else {
+                    GIcon(GI.Sparkle, OnAccent, size = 21.dp, strokeWidth = 1.6f, filled = true)
+                }
+            }
         }
     }
 }
 
 /**
- * 多选动作条：和导航栏同一块底板，只是内容换成四个动作。
- * 顺序按使用频率：赋值 > 合并 > 导出 > 删除；删除是破坏性动作，只用文字色，不铺实心红。
+ * 底栏中央按钮展开的快捷双动作浮层：「新稿入库」与「生成当前海报」。
+ * 全程由 [FixedMotionScale] 驱动，不依赖系统动画缩放开关。
+ */
+@Composable
+fun CenterActionMenuOverlay(
+    visible: Boolean,
+    posterCount: Int,
+    onDismiss: () -> Unit,
+    onNewArtwork: () -> Unit,
+    onGeneratePoster: () -> Unit,
+) {
+    if (visible) {
+        BackHandler(onBack = onDismiss)
+    }
+
+    val progress = remember { FloatAnimatable(0f) }
+    LaunchedEffect(visible) {
+        withContext(FixedMotionScale) {
+            if (visible) {
+                progress.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 460f))
+            } else {
+                progress.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+            }
+        }
+    }
+
+    val p = progress.value.coerceIn(0f, 1f)
+    if (!visible && p <= 0.005f) return
+
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF141210).copy(alpha = 0.42f * p))
+            .pointerInput(visible) {
+                if (visible) detectTapGestures { onDismiss() }
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 20.dp, end = 20.dp, bottom = 86.dp + navBottom)
+                .graphicsLayer {
+                    alpha = p
+                    val sc = 0.88f + 0.12f * p
+                    scaleX = sc
+                    scaleY = sc
+                    translationY = (1f - p) * 26.dp.toPx()
+                },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CenterMenuActionCard(
+                icon = GI.Plus,
+                title = "新稿入库",
+                sub = "从相册选图建档",
+                enabled = visible,
+                onClick = onNewArtwork,
+                modifier = Modifier.weight(1f),
+            )
+            CenterMenuActionCard(
+                icon = GI.Image,
+                title = "生成当前海报",
+                sub = if (posterCount > 0) "当前筛选 $posterCount 件" else "当前无筛选稿件",
+                enabled = visible && posterCount > 0,
+                onClick = onGeneratePoster,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CenterMenuActionCard(
+    icon: GI,
+    title: String,
+    sub: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier = modifier
+            .pressBounce(interaction, pressedScale = 0.95f)
+            .clip(shape)
+            .background(CardBg)
+            .border(1.dp, if (enabled) AccentC2 else Outline, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (enabled) AccentC else CHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            GIcon(icon, if (enabled) Accent else Muted, size = 18.dp, strokeWidth = 2.0f)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = T.label,
+                color = if (enabled) Paper else Muted,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = sub,
+                style = T.micro,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * 多选动作条（排法 A）：和导航栏同一块底板，保持 4 格宽裕布局：
+ * `赋值` ｜ `合并` ｜ `更多`（生成海报 / 导出到相册 / 建立关联）｜ `删除`
  */
 @Composable
 fun GaoActionBar(
@@ -224,23 +387,76 @@ fun GaoActionBar(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     onLink: (() -> Unit)? = null,
+    onPoster: (() -> Unit)? = null,
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+    val hasMore = onPoster != null || onExport != null || onLink != null
+
     BarShell(modifier) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BarAction("赋值", count >= 1, primary = true, Modifier.weight(1f), onAssign)
-            if (onLink != null) {
-                Spacer(Modifier.width(4.dp))
-                // 多选态「关联」用于把选中的两份条目互相关联；超过 2 件或不足 2 件自动变灰
-                BarAction("关联", count == 2, primary = false, Modifier.weight(1f), onLink)
-            }
             Spacer(Modifier.width(4.dp))
             BarAction("合并", count >= 2, primary = false, Modifier.weight(1f), onMerge)
-            if (onExport != null) {
+            if (hasMore) {
                 Spacer(Modifier.width(4.dp))
-                BarAction("导出", count >= 1, primary = false, Modifier.weight(1f), onExport)
+                Box(Modifier.weight(1f)) {
+                    BarAction("更多", count >= 1, primary = false, Modifier.fillMaxWidth(), onClick = {
+                        moreOpen = true
+                    })
+                    DropdownMenu(
+                        expanded = moreOpen,
+                        onDismissRequest = { moreOpen = false },
+                        containerColor = CardBg,
+                    ) {
+                        if (onPoster != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "生成海报",
+                                        style = T.bodySm,
+                                        color = Paper,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                },
+                                onClick = {
+                                    moreOpen = false
+                                    onPoster()
+                                },
+                            )
+                        }
+                        if (onExport != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text("导出到相册", style = T.bodySm, color = Paper)
+                                },
+                                onClick = {
+                                    moreOpen = false
+                                    onExport()
+                                },
+                            )
+                        }
+                        if (onLink != null) {
+                            val canLink = count == 2
+                            DropdownMenuItem(
+                                enabled = canLink,
+                                text = {
+                                    Text(
+                                        if (canLink) "建立关联" else "建立关联（需选 2 件）",
+                                        style = T.bodySm,
+                                        color = if (canLink) Paper else Muted,
+                                    )
+                                },
+                                onClick = {
+                                    moreOpen = false
+                                    onLink()
+                                },
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.width(4.dp))
             BarAction("删除", count >= 1, primary = false, Modifier.weight(1f), onDelete, danger = true)

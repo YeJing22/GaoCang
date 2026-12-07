@@ -195,6 +195,8 @@ fun DetailScreen(
     /** 跨覆盖层跳转返回时恢复各稿件的滚动位置（按 art.id 记，由 Root 持有） */
     savedScrolls: MutableMap<String, Int> = remember { HashMap() },
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
+    /** 打开详情页时默认定位到的版本 id（为空则落在首版） */
+    initialVersionId: String? = null,
 ) {
     val pager = rememberPagerState(
         initialPage = startIndex.coerceIn(0, (arts.size - 1).coerceAtLeast(0))
@@ -219,6 +221,13 @@ fun DetailScreen(
     LaunchedEffect(startIndex) {
         if (startIndex in 0 until arts.size && startIndex != pager.currentPage) {
             pager.scrollToPage(startIndex)
+        }
+    }
+
+    // 兜底复位守卫：防止嵌套滚动或状态重组打断吸附动画后，VerticalPager 停留在半页偏移位置
+    LaunchedEffect(pager.isScrollInProgress) {
+        if (!pager.isScrollInProgress && kotlin.math.abs(pager.currentPageOffsetFraction) > 0.001f) {
+            pager.animateScrollToPage(pager.currentPage)
         }
     }
 
@@ -387,6 +396,7 @@ fun DetailScreen(
                 onBgChange = { bg = it },
                 onOpenViewer = { vi -> viewer = curArt.id to vi },
                 onVersionChanged = { vi -> versionIdx[curArt.id] = vi },
+                initialVersionId = initialVersionId,
                 exportTick = exportTick,
                 versionMode = versionMode,
                 onToggleVersionMode = {

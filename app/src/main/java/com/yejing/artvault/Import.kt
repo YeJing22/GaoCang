@@ -191,8 +191,7 @@ suspend fun importMedia(
 
     // 表单里的画师 / 标签是名字，先换成 id（没有的当场建实体——
     // 「随手打个新名字」不该要求用户先去别处建档再回来选）
-    val artistId = form.artist.trim().takeIf { it.isNotEmpty() }
-        ?.let { artists.ensure(it) }
+    val (artistIds, rawArtistPrices) = resolveFormArtists(form, artists)
     val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }
         .mapNotNull { tags.ensure(it) }
 
@@ -234,16 +233,26 @@ suspend fun importMedia(
             idx == 0 -> total - per * (m - 1)
             else -> per
         }
+        val itemArtistPrices = if (m <= 1 || rawArtistPrices.isEmpty()) {
+            rawArtistPrices
+        } else {
+            rawArtistPrices.mapValues { (_, v) ->
+                val p = v / m
+                if (idx == 0) v - p * (m - 1) else p
+            }
+        }
         runCatching {
             val id = newId()
             val o = newArtJson(
                 id = id,
                 form = form,
-                artistId = artistId,
+                artistId = artistIds.firstOrNull(),
                 tagIds = tagIds,
                 now = now,
                 price = price,
                 versions = JSONArray().put(s.toJson(primary = true)),
+                artistIds = artistIds,
+                artistPrices = itemArtistPrices,
             )
             // 唯一写盘点：归一（一主图 / 版本 id / 角色属于世界观）后再落盘
             if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
@@ -287,7 +296,7 @@ suspend fun importVersions(
     var failed = 0
     var firstErr: String? = null
 
-    val artistId = form.artist.trim().takeIf { it.isNotEmpty() }?.let { artists.ensure(it) }
+    val (artistIds, artistPrices) = resolveFormArtists(form, artists)
     val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
 
     val stored = ArrayList<Stored>()
@@ -319,12 +328,14 @@ suspend fun importVersions(
         val o = newArtJson(
             id = id,
             form = form,
-            artistId = artistId,
+            artistId = artistIds.firstOrNull(),
             tagIds = tagIds,
             now = now,
             // 整笔记一件：不做均摊
             price = form.priceTotal,
             versions = versions,
+            artistIds = artistIds,
+            artistPrices = artistPrices,
         )
         if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
     }.exceptionOrNull()
@@ -338,57 +349,6 @@ private fun versionLabel(srcName: String): String? {
     val base = srcName.substringBeforeLast('.', srcName).trim()
     if (base.isEmpty() || base.length > 24) return null
     return base.takeIf { Regex("[\\u3400-\\u4dbf\\u4e00-\\u9fff]").containsMatchIn(it) }
-}
-
-/**
- * 稿件 JSON 的公共骨架（**唯一一份**）。`importMedia` 与 `importVersions` 都从这里出，
- * 免得以后加字段时改一处漏一处 —— 那正是"写盘契约靠每处都记得"的老毛病。
- */
-private fun newArtJson(
-    id: String,
-    form: ImportForm,
-    artistId: String?,
-    tagIds: List<String>,
-    now: String,
-    price: Long?,
-    versions: JSONArray,
-): JSONObject = JSONObject().apply {
-    put("schema", 2)
-    put("id", id)
-    put("title", form.title.trim())
-    put("note", form.note.trim())
-    put("world_id", form.worldId ?: JSONObject.NULL)
-    put("folder_id", form.folderId ?: JSONObject.NULL)
-    put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
-    put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
-    val isArtwork = form.kind == ArtKind.Artwork
-    put("artist_id", if (isArtwork && artistId != null) artistId else JSONObject.NULL)
-    if (isArtwork && form.selfMade) put("self_made", true) else remove("self_made")
-    put("received_at", form.receivedAt)
-    put("received_at_guessed", form.dateGuessed)
-    put("price_total", if (isArtwork && price != null) price else JSONObject.NULL)
-    put("currency", "CNY")
-    put("platform", if (isArtwork) form.platform.trim() else "")
-    put("created_at", now)
-    put("updated_at", now)
-    put("rev", 1)
-    // 普通稿不写 kind 键；非稿件写 "non_art"
-    if (form.kind != ArtKind.Artwork) put("kind", form.kind.wire)
-    if (form.links.isNotEmpty()) {
-        put("links", JSONArray().also { arr ->
-            val seen = HashSet<String>()
-            form.links.forEach { l ->
-                val tid = l.targetId.trim()
-                if (tid.isNotEmpty() && tid != id && seen.add(tid)) {
-                    arr.put(JSONObject().put("target_id", tid).apply {
-                        val lbl = l.label.trim()
-                        if (lbl.isNotEmpty()) put("label", lbl)
-                    })
-                }
-            }
-        })
-    }
-    put("versions", versions)
 }
 
 /**

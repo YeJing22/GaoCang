@@ -81,9 +81,7 @@ private fun DModalCard(
         Column(
             modifier = Modifier
                 .width(widthDp.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .glassModalSurface(shape = RoundedCornerShape(18.dp))
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -118,7 +116,8 @@ fun DesktopImportDialog(
     }
     var kind by remember { mutableStateOf(ArtKind.Artwork) }
     var title by remember { mutableStateOf("") }
-    var artist by remember { mutableStateOf("") }
+    var artistList by remember { mutableStateOf<List<String>>(emptyList()) }
+    var shareTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selfMade by remember { mutableStateOf(false) }
     var priceStr by remember { mutableStateOf("") }
     var platform by remember { mutableStateOf("") }
@@ -220,11 +219,31 @@ fun DesktopImportDialog(
                     ) {
                         val disp = when {
                             selfMade -> "画师：自制"
-                            artist.isNotBlank() -> "画师：$artist"
-                            else -> "点击选择或新建画师（选填）…"
+                            artistList.isNotEmpty() -> "画师：${artistList.joinToString(" / ")}"
+                            else -> "点击选择或新建画师（支持多人合作）…"
                         }
-                        Text(disp, color = if (!selfMade && artist.isBlank()) Muted else Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                        Text(disp, color = if (!selfMade && artistList.isEmpty()) Muted else Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                         DIcon(DI.ChevronDown, Muted, size = 14.dp)
+                    }
+                    if (!selfMade && artistList.size >= 2) {
+                        DesktopArtistSharesCard(
+                            artists = artistList,
+                            shareTexts = shareTexts,
+                            totalPriceText = priceStr,
+                            onShareChange = { nm, digits ->
+                                val next = if (digits.isEmpty()) shareTexts - nm else shareTexts + (nm to digits)
+                                shareTexts = next
+                                val filled = artistList.mapNotNull { n -> next[n]?.toLongOrNull() }
+                                if (filled.size == artistList.size && priceStr.isBlank()) {
+                                    priceStr = filled.sum().toString()
+                                }
+                            },
+                            onSplitEvenly = {
+                                val t = priceStr.trim().toLongOrNull() ?: return@DesktopArtistSharesCard
+                                shareTexts = com.yejing.artvault.splitMoneyEvenly(t, artistList).mapValues { it.value.toString() }
+                            },
+                            onSyncTotalFromSum = { sum -> priceStr = sum.toString() },
+                        )
                     }
                 }
 
@@ -267,14 +286,15 @@ fun DesktopImportDialog(
                 }
 
                 if (state.tax.roles.isNotEmpty()) {
-                    val roles = if (worldId == null) state.tax.roles else state.tax.rolesOf(worldId)
                     DSectionLabel("角色")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        roles.forEach { r ->
-                            val on = r.id in roleIds
-                            DChip(r.name, on) { roleIds = if (on) roleIds - r.id else roleIds + r.id }
-                        }
-                    }
+                    DesktopWorldRolePicker(
+                        tax = state.tax,
+                        activeWorldId = worldId,
+                        selectedRoleIds = roleIds.toSet(),
+                        onToggleRole = { r ->
+                            roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
+                        },
+                    )
                 }
 
                 DSectionLabel("标签")
@@ -306,12 +326,17 @@ fun DesktopImportDialog(
             DButton("取消", onClick = onDismiss)
             Spacer(Modifier.width(8.dp))
             DButton("开始入库", primary = true, onClick = {
+                val curShareMap = if (!selfMade && artistList.size >= 2) {
+                    artistList.mapNotNull { nm -> shareTexts[nm]?.trim()?.toLongOrNull()?.let { nm to it } }.toMap()
+                } else emptyMap()
                 val form = ImportForm(
                     worldId = worldId,
                     folderId = folderId,
                     roleIds = roleIds,
                     title = title,
-                    artist = if (selfMade) "" else artist,
+                    artist = if (selfMade) "" else artistList.firstOrNull().orEmpty(),
+                    artists = if (selfMade) emptyList() else artistList,
+                    artistPrices = curShareMap,
                     selfMade = selfMade,
                     platform = platform,
                     note = note,
@@ -348,15 +373,24 @@ fun DesktopImportDialog(
     }
 
     if (showArtistPicker) {
-        DesktopArtistPickerDialog(
+        DesktopMultiArtistPickerDialog(
             pool = artistPoolList,
             artists = state.artists,
-            current = artist,
+            current = if (selfMade) emptyList() else artistList,
             selfMade = selfMade,
             onDismiss = { showArtistPicker = false },
-            onSelectArtist = { artist = it; selfMade = false; showArtistPicker = false },
-            onSelectSelfMade = { artist = ""; selfMade = true; showArtistPicker = false },
-            onClear = { artist = ""; selfMade = false; showArtistPicker = false },
+            onConfirm = { picked ->
+                artistList = picked
+                shareTexts = shareTexts.filterKeys { it in picked }
+                selfMade = false
+                showArtistPicker = false
+            },
+            onSelectSelfMade = {
+                artistList = emptyList()
+                shareTexts = emptyMap()
+                selfMade = true
+                showArtistPicker = false
+            },
         )
     }
 
@@ -365,6 +399,9 @@ fun DesktopImportDialog(
             pool = tagPoolList,
             tags = state.tags,
             current = chosenTags,
+            tax = state.tax,
+            activeRoleIds = roleIds.toSet(),
+            autoFoldIrrelevantRoles = state.autoFoldRoleTagGroups,
             onDismiss = { showTagPicker = false },
             onConfirm = { chosenTags = it; showTagPicker = false },
         )
@@ -623,6 +660,7 @@ fun DesktopFolderScanDialog(
             pool = tagPoolList,
             tags = state.tags,
             current = chosenTags,
+            tax = state.tax,
             onDismiss = { showTagPicker = false },
             onConfirm = { chosenTags = it; showTagPicker = false },
         )
@@ -640,13 +678,10 @@ fun DesktopVersionManagerDialog(
     val art = state.arts.firstOrNull { it.id == artId } ?: return
     val edits = remember(art.id, art.versions) {
         mutableStateListOf<VerEdit>().apply {
-            art.versions.forEachIndexed { idx, v ->
+            art.versions.sortedByDescending { it.isPrimary }.forEachIndexed { idx, v ->
                 add(VerEdit(blob = v.blob, label = v.label, uid = v.id.ifBlank { "${v.blob}_$idx" }, id = v.id))
             }
         }
-    }
-    var primaryIdx by remember(art.id, art.versions) {
-        mutableIntStateOf(art.versions.indexOfFirst { it.isPrimary }.coerceAtLeast(0))
     }
     var splitPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -682,18 +717,19 @@ fun DesktopVersionManagerDialog(
                         placeholder = "版本名",
                         modifier = Modifier.weight(1f),
                     )
-                    DChip(if (idx == primaryIdx) "主图★" else "设主图", idx == primaryIdx) { primaryIdx = idx }
+                    DChip(if (idx == 0) "主图★" else "设主图", idx == 0) {
+                        if (idx > 0) {
+                            val item = edits.removeAt(idx)
+                            edits.add(0, item)
+                        }
+                    }
                     DButton("↑", enabled = idx > 0, onClick = {
                         val item = edits.removeAt(idx)
                         edits.add(idx - 1, item)
-                        if (primaryIdx == idx) primaryIdx = idx - 1
-                        else if (primaryIdx == idx - 1) primaryIdx = idx
                     })
                     DButton("↓", enabled = idx < edits.lastIndex, onClick = {
                         val item = edits.removeAt(idx)
                         edits.add(idx + 1, item)
-                        if (primaryIdx == idx) primaryIdx = idx + 1
-                        else if (primaryIdx == idx + 1) primaryIdx = idx
                     })
                     if (edits.size > 1 && e.id.isNotBlank()) {
                         val picked = e.id in splitPicks
@@ -707,7 +743,6 @@ fun DesktopVersionManagerDialog(
                         onClick = {
                             if (edits.size > 1) {
                                 edits.removeAt(idx)
-                                if (primaryIdx >= edits.size) primaryIdx = edits.lastIndex
                             }
                         },
                     )
@@ -736,7 +771,7 @@ fun DesktopVersionManagerDialog(
             DButton("取消", onClick = onDismiss)
             DButton("保存", primary = true, onClick = {
                 val hasDeletion = edits.size < art.versions.size
-                state.saveVersions(art.id, edits.toList(), primaryIdx.coerceIn(0, edits.lastIndex), hasDeletion)
+                state.saveVersions(art.id, edits.toList(), 0, hasDeletion)
                 onDismiss()
             })
         }
@@ -756,9 +791,10 @@ fun DesktopMergeDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
     val totalVersions = targets.sumOf { it.versions.size }
     val totalPrice = targets.mapNotNull { it.priceTotal }.sum()
 
+    val hide = state.hidePrices
     DModalCard(
         title = "合并 ${targets.size} 件稿件为多版本",
-        subtitle = "合并后共 $totalVersions 个版本，金额合计 ¥$totalPrice，自动并集所有标签与关联；其余原槽移入回收站",
+        subtitle = "合并后共 $totalVersions 个版本，金额合计 ${if (hide) "¥****" else "¥$totalPrice"}，自动并集所有标签与关联；其余原槽移入回收站",
         onDismiss = onDismiss,
         widthDp = 540,
     ) {
@@ -790,7 +826,7 @@ fun DesktopMergeDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("${a.versions.size}版 · ${a.priceTotal?.let { "¥$it" } ?: "无价"}", color = Muted, fontSize = 11.5.sp)
+                    Text("${a.versions.size}版 · ${a.priceTotal?.let { if (hide) "¥****" else "¥$it" } ?: "无价"}", color = Muted, fontSize = 11.5.sp)
                 }
             }
         }
@@ -818,6 +854,9 @@ fun DesktopLinkPickerDialog(
     var query by remember { mutableStateOf("") }
     var kindFilter by remember { mutableStateOf(KindFilter.All) }
     var label by remember { mutableStateOf("设定图") }
+    var reverseDirection by remember { mutableStateOf(false) }
+    var bidirectional by remember { mutableStateOf(false) }
+    var reverseLabel by remember { mutableStateOf("正稿") }
     var pickedTargetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val srcSet = remember(srcIds) { srcIds.toSet() }
@@ -843,11 +882,20 @@ fun DesktopLinkPickerDialog(
             .toList()
     }
 
-    val presetLabels = remember(srcArts, pickedTargetIds) {
-        val fromKind = if (srcArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
-        val firstTarget = state.arts.firstOrNull { it.id == pickedTargetIds.firstOrNull() }
-        val toKind = firstTarget?.kind ?: ArtKind.Artwork
-        defaultLinkLabels(fromKind, toKind).ifEmpty { listOf("设定图", "公式立绘", "制品", "表格", "捏人") }
+    val fromKind = if (srcArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
+    val firstTarget = state.arts.firstOrNull { it.id == pickedTargetIds.firstOrNull() }
+    val toKind = firstTarget?.kind ?: ArtKind.Artwork
+    val presetLabels = remember(fromKind, toKind, reverseDirection) {
+        val a = if (reverseDirection) toKind else fromKind
+        val b = if (reverseDirection) fromKind else toKind
+        defaultLinkLabels(a, b).ifEmpty { listOf("设定图", "公式立绘", "制品", "表格", "捏人") }
+    }
+    val revPresetLabels = remember(fromKind, toKind, reverseDirection, label) {
+        val a = if (reverseDirection) fromKind else toKind
+        val b = if (reverseDirection) toKind else fromKind
+        val base = defaultLinkLabels(a, b)
+        if (label.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
+        else base.ifEmpty { listOf("正稿", "设定图", "制品", "衍生") }
     }
 
     val srcPreviewName = if (srcArts.size == 1) srcArts.first().title.ifBlank { "当前条目" } else "已选 ${srcArts.size} 件"
@@ -856,12 +904,22 @@ fun DesktopLinkPickerDialog(
         1 -> state.arts.firstOrNull { it.id == pickedTargetIds.first() }?.title?.ifBlank { "未命名" } ?: "目标条目"
         else -> "所选 ${pickedTargetIds.size} 件目标"
     }
+    val fwdPreview = if (!reverseDirection) {
+        "「$dstPreviewName」是「$srcPreviewName」的「${label.ifBlank { "普通关联" }}」"
+    } else {
+        "「$srcPreviewName」是「$dstPreviewName」的「${label.ifBlank { "普通关联" }}」"
+    }
+    val revPreview = if (!reverseDirection) {
+        "「$srcPreviewName」是「$dstPreviewName」的「${reverseLabel.ifBlank { "普通关联" }}」"
+    } else {
+        "「$dstPreviewName」是「$srcPreviewName」的「${reverseLabel.ifBlank { "普通关联" }}」"
+    }
 
     DModalCard(
-        title = "建立双向关联",
-        subtitle = "关系预览：「$srcPreviewName」是「$dstPreviewName」的「${label.ifBlank { "关联" }}」",
+        title = "建立关联",
+        subtitle = if (bidirectional) "$fwdPreview\n双向：$revPreview" else fwdPreview,
         onDismiss = onDismiss,
-        widthDp = 660,
+        widthDp = 680,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             DTextField(query, { query = it }, "搜索目标标题、角色、画师、标签…", modifier = Modifier.weight(1f))
@@ -870,18 +928,35 @@ fun DesktopLinkPickerDialog(
             }
         }
         Spacer(Modifier.height(8.dp))
+        // 方向切换 + 双向标签开关（与手机端 LinksScreen 完全对齐）
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            DChip("所选是本稿的…", selected = !reverseDirection) { reverseDirection = false }
+            DChip("本稿是所选的…", selected = reverseDirection) { reverseDirection = true }
+            DChip("双向标签", selected = bidirectional, accentColor = Mint) { bidirectional = !bidirectional }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("关系名：", color = Muted, fontSize = 12.sp)
-            DTextField(label, { label = it }, "如 设定图 / 制品", modifier = Modifier.width(130.dp))
+            Text(if (reverseDirection) "本稿是所选的：" else "所选是本稿的：", color = Muted, fontSize = 11.5.sp)
+            DTextField(label, { label = it.take(16) }, "留空为普通关联", modifier = Modifier.width(135.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 presetLabels.forEach { p -> DChip(p, label == p) { label = p } }
+            }
+        }
+        if (bidirectional) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (reverseDirection) "所选是本稿的：" else "本稿是所选的：", color = Mint, fontSize = 11.5.sp)
+                DTextField(reverseLabel, { reverseLabel = it.take(16) }, "反向标签（可留空）", modifier = Modifier.width(135.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    revPresetLabels.forEach { p -> DChip(p, reverseLabel == p, accentColor = Mint) { reverseLabel = p } }
+                }
             }
         }
 
         Spacer(Modifier.height(10.dp))
         LazyVerticalGrid(
             columns = GridCells.Fixed(4),
-            modifier = Modifier.fillMaxWidth().height(300.dp),
+            modifier = Modifier.fillMaxWidth().height(280.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 8.dp),
@@ -932,12 +1007,18 @@ fun DesktopLinkPickerDialog(
             DButton("取消", onClick = onDismiss)
             Spacer(Modifier.width(8.dp))
             DButton(
-                text = if (pickedTargetIds.isEmpty()) "请选择目标条目" else "建立关联 (${pickedTargetIds.size})",
+                text = if (pickedTargetIds.isEmpty()) "请选择目标条目" else if (bidirectional) "建立双向关联 (${pickedTargetIds.size})" else "建立关联 (${pickedTargetIds.size})",
                 primary = true,
-                enabled = pickedTargetIds.isNotEmpty() && label.isNotBlank(),
+                enabled = pickedTargetIds.isNotEmpty(),
                 onClick = {
                     val additions = pickedTargetIds.map { ArtLink(it, label.trim()) }
-                    state.addLinksToArts(srcIds, additions)
+                    state.addLinksToArts(
+                        srcIds = srcIds,
+                        additions = additions,
+                        reverseDirection = reverseDirection,
+                        bidirectional = bidirectional,
+                        reverseLabel = if (bidirectional) reverseLabel.trim() else null,
+                    )
                     onDismiss()
                 },
             )

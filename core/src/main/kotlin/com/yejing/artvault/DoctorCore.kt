@@ -137,6 +137,13 @@ suspend fun inspectVaultCore(
             add("角色关系悬空", "关系「${rel.label}」(${rel.fromId} → ${rel.toId}) 指向不存在的角色")
         }
     }
+    tags.groups.forEach { g ->
+        g.roleIds.forEach { rid ->
+            if (rid !in validRoleIds) {
+                add("标签分组角色引用悬空", "分组「${g.name}」→ role_id=$rid 不存在")
+            }
+        }
+    }
 
     val artIds = arts.mapTo(HashSet()) { it.id }
     val trashedArtIds = File(artworkDir, ".trash")
@@ -184,7 +191,9 @@ suspend fun inspectVaultCore(
         dupV.keys.forEach { add("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
 
         if (a.kind == ArtKind.Artwork) {
-            a.artistId?.let { if (artists.byId(it) == null) add("画师引用悬空", "稿件 $label → artist_id=$it 不存在") }
+            a.allArtistIds.forEach { aid ->
+                if (artists.byId(aid) == null) add("画师引用悬空", "稿件 $label → artist_id=$aid 不存在")
+            }
         }
         a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) add("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
         a.roleIds.forEach { id ->
@@ -251,6 +260,8 @@ suspend fun purgeDanglingRefs(
     val keepLinkTargets = validArtIds + trashedArtIds
     val dir = File(root, "meta/artworks")
     var n = 0
+    val deadGroupRoleIds = tags.groups.flatMap { it.roleIds }.filterNot { it in roleIds }.toSet()
+    if (deadGroupRoleIds.isNotEmpty() && tags.stripRoleRefs(deadGroupRoleIds)) n++
 
     arts.forEach { a ->
         val f = File(dir, "${a.id}.json")
@@ -267,8 +278,15 @@ suspend fun purgeDanglingRefs(
                 }
             }
             single("world_id", worldIds)
-            single("artist_id", artistIds)
             single("folder_id", folderIds)
+
+            val curArtistIds = ArtworkCommands.readArtistIdsFromJson(o)
+            val keptArtistIds = curArtistIds.filter { it in artistIds }
+            if (keptArtistIds != curArtistIds) {
+                val curPrices = ArtworkCommands.readArtistPricesFromJson(o)
+                putArtistsToJson(o, keptArtistIds, curPrices.filterKeys { it in keptArtistIds })
+                changed = true
+            }
 
             listOf("character_ids" to roleIds, "tag_ids" to tagIds).forEach { (key, valid) ->
                 val arr = o.optJSONArray(key) ?: return@forEach
@@ -369,8 +387,8 @@ object CsvExport {
             val priceStr = a.priceTotal?.toString() ?: ""
             val artistStr = when {
                 a.selfMade -> "自制"
-                a.artistId == null -> ""
-                else -> names.artist(a.artistId)
+                a.allArtistIds.isEmpty() -> ""
+                else -> names.artistsText(a)
             }
             val worldStr = a.worldId?.let { tax.worldName(it) }.orEmpty()
             val rolesStr = a.roleIds.mapNotNull { tax.roleName(it) }.joinToString(" / ")
@@ -416,10 +434,10 @@ data class ArtistStat(
 
 fun artistStats(arts: List<Art>, book: ArtistBook): List<ArtistStat> =
     arts.asSequence()
-        .mapNotNull { a -> a.artistId?.let { it to a } }
+        .flatMap { a -> a.allArtistIds.asSequence().map { id -> id to a } }
         .groupBy({ it.first }, { it.second })
         .map { (id, list) ->
-            val priced = list.mapNotNull { it.priceTotal }
+            val priced = list.mapNotNull { it.artistShareFor(id) }
             val sorted = list.sortedByDescending { Dates.sortKey(it.receivedAt) }
             ArtistStat(
                 id = id,

@@ -23,7 +23,29 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * 与 Android 端完全一致的 4 套主题色板（宣纸暖砂 / 晴岚雾蓝 / 夜色琥珀 / 暮岚灰蓝）。
+ * 桌面端强调色（与日间玻璃 / 夜间玻璃自由搭配）。
+ */
+enum class DesktopAccent(
+    val id: String,
+    val label: String,
+    val light: Color,
+    val dark: Color,
+) {
+    Amber("amber", "焦糖琥珀", Color(0xFFC97A24), Color(0xFFF2B45E)),
+    Indigo("indigo", "晴岚靛蓝", Color(0xFF3E62C4), Color(0xFF7FA3D4)),
+    Mint("mint", "翠微薄荷", Color(0xFF218A6B), Color(0xFF5BC8A8)),
+    Lilac("lilac", "暮紫丁香", Color(0xFF6F5FD6), Color(0xFFB0A6FF)),
+    Rose("rose", "绯红玫瑰", Color(0xFFC84B66), Color(0xFFF08CA0)),
+    ;
+
+    companion object {
+        fun fromId(id: String?): DesktopAccent =
+            entries.firstOrNull { it.id == id } ?: Amber
+    }
+}
+
+/**
+ * 液态玻璃主题色板（日间玻璃 / 夜间玻璃 × 任意强调色动态生成）。
  */
 data class DesktopPalette(
     val isDark: Boolean,
@@ -51,154 +73,21 @@ data class DesktopPalette(
     val checkerA: Color,
     val checkerB: Color,
     val chartColors: List<Color>,
+    // ── Liquid Glass 专属材质层 Token ──
+    val glassL1: Color,
+    val glassL2: Color,
+    val glassRimTop: Color,
+    val glassLine: Color,
+    val glassShadow: Color,
+    val canvasVeil: Color,
 )
 
-enum class DesktopThemePreset(
-    val id: String,
-    val label: String,
-    val sub: String,
-    val palette: DesktopPalette,
-) {
-    WarmPaper(
-        id = "warm_paper",
-        label = "宣纸暖砂",
-        sub = "浅色 · 宣纸米白底 + 焦糖琥珀",
-        palette = DesktopPalette(
-            isDark = false,
-            ink = Color(0xFFF6F3EE),
-            cardBg = Color(0xFFFFFFFF),
-            cHigh = Color(0xFFEDE8DF),
-            outline = Color(0xFFDFD8CC),
-            outlineSoft = Color(0xFFEAE4DA),
-            paper = Color(0xFF1F1C18),
-            onMid = Color(0xFF5B544B),
-            muted = Color(0xFF8E8579),
-            accent = Color(0xFFC97A24),
-            accentC = Color(0xFFF9ECDC),
-            accentC2 = Color(0xFFEBD0AE),
-            onAccent = Color(0xFFFFFFFF),
-            lilac = Color(0xFF7466D8),
-            mint = Color(0xFF258F70),
-            mintC = Color(0x1F258F70),
-            warn = Color(0xFFD14D4D),
-            warnC = Color(0x1CD14D4D),
-            amber = Color(0xFFB86B1A),
-            amberC = Color(0x1AB86B1A),
-            ink60 = Color(0x99191612),
-            scrim = Color(0x88181410),
-            checkerA = Color(0xFFEAE4DA),
-            checkerB = Color(0xFFF5F2EC),
-            chartColors = listOf(
-                Color(0xFFC97A24), Color(0xFF258F70), Color(0xFF5A7BC8),
-                Color(0xFF8A8075), Color(0xFFB86F52), Color(0xFF4F93A0),
-            ),
-        ),
-    ),
-    MistBlue(
-        id = "mist_blue",
-        label = "晴岚雾蓝",
-        sub = "浅色 · 雾灰蓝底 + 晴岚靛蓝",
-        palette = DesktopPalette(
-            isDark = false,
-            ink = Color(0xFFDCE4EE),
-            cardBg = Color(0xFFE9EFF6),
-            cHigh = Color(0xFFD2DCE9),
-            outline = Color(0xFFBAC7D8),
-            outlineSoft = Color(0xFFCBD5E3),
-            paper = Color(0xFF182233),
-            onMid = Color(0xFF44536B),
-            muted = Color(0xFF6E7E96),
-            accent = Color(0xFF3E62C4),
-            accentC = Color(0xFFD4E0F5),
-            accentC2 = Color(0xFFAFC4EA),
-            onAccent = Color(0xFFFFFFFF),
-            lilac = Color(0xFF6A5EC9),
-            mint = Color(0xFF1F8A6E),
-            mintC = Color(0x1F1F8A6E),
-            warn = Color(0xFFC94B57),
-            warnC = Color(0x1CC94B57),
-            amber = Color(0xFFB47222),
-            amberC = Color(0x1AB47222),
-            ink60 = Color(0x94141C2A),
-            scrim = Color(0x88101824),
-            checkerA = Color(0xFFCFD9E6),
-            checkerB = Color(0xFFE2E9F2),
-            chartColors = listOf(
-                Color(0xFF3E62C4), Color(0xFF1F8A6E), Color(0xFFB47222),
-                Color(0xFF667791), Color(0xFFB66D63), Color(0xFF448CA6),
-            ),
-        ),
-    ),
-    AmberNight(
-        id = "amber_night",
-        label = "夜色琥珀",
-        sub = "深色 · 深蓝墨底 + 暖琥珀",
-        palette = DesktopPalette(
-            isDark = true,
-            ink = Color(0xFF090B10),
-            cardBg = Color(0xFF11151E),
-            cHigh = Color(0xFF191F2C),
-            outline = Color(0xFF232A38),
-            outlineSoft = Color(0xFF161B26),
-            paper = Color(0xFFEEF0F6),
-            onMid = Color(0xFF9BA3B5),
-            muted = Color(0xFF5E6678),
-            accent = Color(0xFFF2B45E),
-            accentC = Color(0xFF2B2217),
-            accentC2 = Color(0xFF4A3822),
-            onAccent = Color(0xFF1A1206),
-            lilac = Color(0xFFB0A6FF),
-            mint = Color(0xFF5BC8A8),
-            mintC = Color(0x1A5BC8A8),
-            warn = Color(0xFFF08C8C),
-            warnC = Color(0x1FF09A9A),
-            amber = Color(0xFFF2B45E),
-            amberC = Color(0x1AF2B45E),
-            ink60 = Color(0x99090B10),
-            scrim = Color(0xCC040506),
-            checkerA = Color(0xFF161C26),
-            checkerB = Color(0xFF11161E),
-            chartColors = listOf(
-                Color(0xFFF2B45E), Color(0xFF5BC8A8), Color(0xFF6E8FE0),
-                Color(0xFF8A93A8), Color(0xFFC98F6A), Color(0xFF6FB3C0),
-            ),
-        ),
-    ),
-    SlateBlue(
-        id = "slate_blue",
-        label = "暮岚灰蓝",
-        sub = "深色 · 柔和灰蓝底 + 雾灰蓝",
-        palette = DesktopPalette(
-            isDark = true,
-            ink = Color(0xFF0B0E14),
-            cardBg = Color(0xFF131822),
-            cHigh = Color(0xFF1B2230),
-            outline = Color(0xFF273142),
-            outlineSoft = Color(0xFF1A212E),
-            paper = Color(0xFFEAEFF6),
-            onMid = Color(0xFF9AA6BA),
-            muted = Color(0xFF636F84),
-            accent = Color(0xFF7FA3D4),
-            accentC = Color(0xFF1A2434),
-            accentC2 = Color(0xFF2D3D56),
-            onAccent = Color(0xFF0D1522),
-            lilac = Color(0xFFB0A6FF),
-            mint = Color(0xFF63BFA4),
-            mintC = Color(0x1F63BFA4),
-            warn = Color(0xFFE38E8E),
-            warnC = Color(0x1FE38E8E),
-            amber = Color(0xFFDFB374),
-            amberC = Color(0x1ADFB374),
-            ink60 = Color(0x990B0E14),
-            scrim = Color(0xCC05070B),
-            checkerA = Color(0xFF19202D),
-            checkerB = Color(0xFF121822),
-            chartColors = listOf(
-                Color(0xFF7FA3D4), Color(0xFF63BFA4), Color(0xFFDFB374),
-                Color(0xFF8B98B0), Color(0xFFC28E7A), Color(0xFF6EA8B8),
-            ),
-        ),
-    ),
+/** 保留旧枚举名以兼容既有配置迁移与调用方 */
+enum class DesktopThemePreset(val id: String, val label: String, val isDark: Boolean, val accent: DesktopAccent) {
+    WarmPaper("warm_paper", "日间 · 琥珀", false, DesktopAccent.Amber),
+    MistBlue("mist_blue", "日间 · 靛蓝", false, DesktopAccent.Indigo),
+    AmberNight("amber_night", "夜间 · 琥珀", true, DesktopAccent.Amber),
+    SlateBlue("slate_blue", "夜间 · 靛蓝", true, DesktopAccent.Indigo),
     ;
 
     companion object {
@@ -207,9 +96,90 @@ enum class DesktopThemePreset(
     }
 }
 
+private fun buildGlassPalette(isDark: Boolean, accentChoice: DesktopAccent): DesktopPalette {
+    val acc = if (isDark) accentChoice.dark else accentChoice.light
+    return if (!isDark) {
+        DesktopPalette(
+            isDark = false,
+            ink = Color(0xFFF3EFE9),
+            cardBg = Color(0xD9FFFFFF),
+            cHigh = Color(0x143C2D1E),
+            outline = Color(0x223C2D1E),
+            outlineSoft = Color(0x143C2D1E),
+            paper = Color(0xFF1F1B17),
+            onMid = Color(0xFF5D544B),
+            muted = Color(0xFF8C8277),
+            accent = acc,
+            accentC = acc.copy(alpha = 0.15f),
+            accentC2 = acc.copy(alpha = 0.26f),
+            onAccent = Color(0xFFFFFFFF),
+            lilac = Color(0xFF7466D8),
+            mint = Color(0xFF218A6B),
+            mintC = Color(0x1F218A6B),
+            warn = Color(0xFFD14D4D),
+            warnC = Color(0x1CD14D4D),
+            amber = Color(0xFFB86B1A),
+            amberC = Color(0x1AB86B1A),
+            ink60 = Color(0xA6161411),
+            scrim = Color(0x6E181410),
+            checkerA = Color(0xFFE8E2D9),
+            checkerB = Color(0xFFF4F0EA),
+            chartColors = listOf(
+                acc, Color(0xFF258F70), Color(0xFF5A7BC8),
+                Color(0xFF8A8075), Color(0xFFB86F52), Color(0xFF4F93A0),
+            ),
+            glassL1 = Color(0x88FFFFFF),
+            glassL2 = Color(0xB8FFFFFF),
+            glassRimTop = Color(0xF0FFFFFF),
+            glassLine = Color(0x283C2D1E),
+            glassShadow = Color(0x2E281C10),
+            canvasVeil = Color(0x00FFFFFF),
+        )
+    } else {
+        DesktopPalette(
+            isDark = true,
+            ink = Color(0xFF0B0E14),
+            cardBg = Color(0xCC171C27),
+            cHigh = Color(0x18FFFFFF),
+            outline = Color(0x28FFFFFF),
+            outlineSoft = Color(0x18FFFFFF),
+            paper = Color(0xFFEEF1F7),
+            onMid = Color(0xFFA8B0C0),
+            muted = Color(0xFF757E92),
+            accent = acc,
+            accentC = acc.copy(alpha = 0.22f),
+            accentC2 = acc.copy(alpha = 0.34f),
+            onAccent = Color(0xFF14110B),
+            lilac = Color(0xFFB0A6FF),
+            mint = Color(0xFF5BC8A8),
+            mintC = Color(0x1F5BC8A8),
+            warn = Color(0xFFF08C8C),
+            warnC = Color(0x1FF08C8C),
+            amber = Color(0xFFF2B45E),
+            amberC = Color(0x1AF2B45E),
+            ink60 = Color(0xB3090B10),
+            scrim = Color(0xBF04060A),
+            checkerA = Color(0xFF171D28),
+            checkerB = Color(0xFF11161F),
+            chartColors = listOf(
+                acc, Color(0xFF5BC8A8), Color(0xFF6E8FE0),
+                Color(0xFF8A93A8), Color(0xFFC98F6A), Color(0xFF6FB3C0),
+            ),
+            glassL1 = Color(0x88151B28),
+            glassL2 = Color(0xBA20283A),
+            glassRimTop = Color(0x4AFFFFFF),
+            glassLine = Color(0x24FFFFFF),
+            glassShadow = Color(0x8A000000),
+            canvasVeil = Color(0x00000000),
+        )
+    }
+}
+
 object DesktopThemeState {
-    var preset by mutableStateOf(DesktopThemePreset.WarmPaper)
-    val palette: DesktopPalette get() = preset.palette
+    var isDark by mutableStateOf(false)
+    var accentChoice by mutableStateOf(DesktopAccent.Amber)
+    val palette: DesktopPalette
+        get() = buildGlassPalette(isDark, accentChoice)
 }
 
 val Ink: Color get() = DesktopThemeState.palette.ink
@@ -233,6 +203,12 @@ val AmberC: Color get() = DesktopThemeState.palette.amberC
 val Ink60: Color get() = DesktopThemeState.palette.ink60
 val Scrim: Color get() = DesktopThemeState.palette.scrim
 val ChartColors: List<Color> get() = DesktopThemeState.palette.chartColors
+val GlassL1: Color get() = DesktopThemeState.palette.glassL1
+val GlassL2: Color get() = DesktopThemeState.palette.glassL2
+val GlassRimTop: Color get() = DesktopThemeState.palette.glassRimTop
+val GlassLine: Color get() = DesktopThemeState.palette.glassLine
+val GlassShadow: Color get() = DesktopThemeState.palette.glassShadow
+val CanvasVeil: Color get() = DesktopThemeState.palette.canvasVeil
 
 @Composable
 fun GaoCangDesktopTheme(content: @Composable () -> Unit) {
@@ -243,9 +219,9 @@ fun GaoCangDesktopTheme(content: @Composable () -> Unit) {
             onPrimary = p.onAccent,
             background = p.ink,
             onBackground = p.paper,
-            surface = p.cardBg,
+            surface = Color(0xFF181E2B),
             onSurface = p.paper,
-            surfaceVariant = p.cHigh,
+            surfaceVariant = Color(0xFF222A3A),
             onSurfaceVariant = p.onMid,
             outline = p.outline,
             error = p.warn,
@@ -256,9 +232,9 @@ fun GaoCangDesktopTheme(content: @Composable () -> Unit) {
             onPrimary = p.onAccent,
             background = p.ink,
             onBackground = p.paper,
-            surface = p.cardBg,
+            surface = Color(0xFFFAF8F4),
             onSurface = p.paper,
-            surfaceVariant = p.cHigh,
+            surfaceVariant = Color(0xFFEDE8E0),
             onSurfaceVariant = p.onMid,
             outline = p.outline,
             error = p.warn,
@@ -294,6 +270,8 @@ enum class DI {
     Grid, Star, Tag, Stats, Folder, Person, Graph, Similar, Doctor, Trash, History,
     Search, Plus, Close, Check, Back, Forward, FolderOpen, External, Refresh, Undo, Redo, Merge, Link, Layers,
     Calendar, MultiSelect, FitBox, Masonry, ChevronDown, ChevronRight, Edit, Filter, Command,
+    Table, Eye, EyeOff, Pin, Split, Columns, Receipt,
+    Settings, Toolbox, SidebarCollapse, More, Sun, Moon,
 }
 
 @Composable
@@ -490,6 +468,91 @@ fun DIcon(
                 circle(7.5f, 7.5f, 2.5f); circle(16.5f, 7.5f, 2.5f)
                 circle(7.5f, 16.5f, 2.5f); circle(16.5f, 16.5f, 2.5f)
                 rrect(7.5f, 7.5f, 9f, 9f, 0.5f)
+            }
+            DI.Table -> {
+                rrect(3f, 4f, 18f, 16f, 2f)
+                line(3f, 9.2f, 21f, 9.2f); line(3f, 14.5f, 21f, 14.5f)
+                line(9.5f, 4f, 9.5f, 20f); line(15.5f, 4f, 15.5f, 20f)
+            }
+            DI.Eye, DI.EyeOff -> {
+                val p = Path().apply {
+                    moveTo(2.5f * s, 12f * s)
+                    cubicTo(6f * s, 6f * s, 18f * s, 6f * s, 21.5f * s, 12f * s)
+                    cubicTo(18f * s, 18f * s, 6f * s, 18f * s, 2.5f * s, 12f * s)
+                    close()
+                }
+                drawPath(p, tint, style = st)
+                circle(12f, 12f, 2.6f, fill = filled)
+                if (icon == DI.EyeOff) line(4f, 20f, 20f, 4f)
+            }
+            DI.Pin -> {
+                val p = Path().apply {
+                    moveTo(8f * s, 4f * s); lineTo(16f * s, 4f * s)
+                    lineTo(15f * s, 10.5f * s); lineTo(18f * s, 13.5f * s)
+                    lineTo(6f * s, 13.5f * s); lineTo(9f * s, 10.5f * s); close()
+                }
+                drawPath(p, tint, style = if (filled) Fill else st)
+                line(12f, 13.5f, 12f, 20.5f)
+            }
+            DI.Split -> {
+                rrect(3f, 4.5f, 18f, 15f, 2.2f)
+                line(12f, 3f, 12f, 21f)
+                line(8.5f, 10f, 6.5f, 12f); line(6.5f, 12f, 8.5f, 14f)
+                line(15.5f, 10f, 17.5f, 12f); line(17.5f, 12f, 15.5f, 14f)
+            }
+            DI.Columns -> {
+                rrect(3f, 4.5f, 8f, 15f, 2f)
+                rrect(13f, 4.5f, 8f, 15f, 2f)
+            }
+            DI.Receipt -> {
+                val p = Path().apply {
+                    moveTo(5f * s, 3.5f * s); lineTo(19f * s, 3.5f * s)
+                    lineTo(19f * s, 20.5f * s); lineTo(16f * s, 18.5f * s)
+                    lineTo(13f * s, 20.5f * s); lineTo(10f * s, 18.5f * s)
+                    lineTo(7f * s, 20.5f * s); lineTo(5f * s, 18.5f * s); close()
+                }
+                drawPath(p, tint, style = st)
+                line(8.5f, 8.5f, 15.5f, 8.5f); line(8.5f, 12.5f, 15.5f, 12.5f)
+            }
+            DI.Settings -> {
+                circle(12f, 12f, 3.2f)
+                circle(12f, 12f, 7.2f)
+                line(12f, 2.5f, 12f, 4.8f); line(12f, 19.2f, 12f, 21.5f)
+                line(2.5f, 12f, 4.8f, 12f); line(19.2f, 12f, 21.5f, 12f)
+            }
+            DI.Toolbox -> {
+                rrect(3.5f, 7.5f, 17f, 12.5f, 2.5f)
+                rrect(8.5f, 4f, 7f, 3.5f, 1.5f)
+                line(3.5f, 12.5f, 20.5f, 12.5f)
+                line(10.5f, 12.5f, 10.5f, 15f); line(13.5f, 12.5f, 13.5f, 15f)
+            }
+            DI.SidebarCollapse -> {
+                rrect(3f, 4f, 18f, 16f, 2.5f)
+                line(9f, 4f, 9f, 20f)
+                line(15.5f, 9.5f, 13f, 12f); line(13f, 12f, 15.5f, 14.5f)
+            }
+            DI.More -> {
+                circle(6f, 12f, 1.5f, fill = true)
+                circle(12f, 12f, 1.5f, fill = true)
+                circle(18f, 12f, 1.5f, fill = true)
+            }
+            DI.Sun -> {
+                circle(12f, 12f, 4.2f, fill = filled)
+                line(12f, 3f, 12f, 5.2f); line(12f, 18.8f, 12f, 21f)
+                line(3f, 12f, 5.2f, 12f); line(18.8f, 12f, 21f, 12f)
+                line(5.6f, 5.6f, 7.2f, 7.2f); line(16.8f, 16.8f, 18.4f, 18.4f)
+                line(18.4f, 5.6f, 16.8f, 7.2f); line(7.2f, 16.8f, 5.6f, 18.4f)
+            }
+            DI.Moon -> {
+                val p = Path().apply {
+                    moveTo(15.5f * s, 4.5f * s)
+                    cubicTo(9f * s, 4.5f * s, 5f * s, 10f * s, 6.5f * s, 15.5f * s)
+                    cubicTo(8f * s, 20.5f * s, 15f * s, 21f * s, 19.5f * s, 16.5f * s)
+                    cubicTo(14.5f * s, 17.5f * s, 10.5f * s, 14f * s, 11.5f * s, 9.5f * s)
+                    cubicTo(12f * s, 7f * s, 13.8f * s, 5.5f * s, 15.5f * s, 4.5f * s)
+                    close()
+                }
+                drawPath(p, tint, style = if (filled) Fill else st)
             }
         }
     }

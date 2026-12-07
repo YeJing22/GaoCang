@@ -101,7 +101,16 @@ object ArtworkCommands {
             }
         }
 
-        o.strOrNull("artist_id") ?: o.put("artist_id", JSONObject.NULL)
+        // 画师与分账归一：自制或非稿件一律清画师；单画师只留 artist_id；多画师保持 artist_id == artist_ids[0] 并剔除悬空/负值分账
+        if (o.optBoolean("self_made") || isNonArtRaw(o.strOrNull("kind"))) {
+            o.put("artist_id", JSONObject.NULL)
+            o.remove("artist_ids")
+            o.remove("artist_prices")
+        } else {
+            val curIds = readArtistIdsFromJson(o)
+            val curPrices = readArtistPricesFromJson(o)
+            putArtistsToJson(o, curIds, curPrices)
+        }
 
         // 价格为负没有意义（元为单位，0 与 null 都表示「没记」）
         if (!o.isNull("price_total") && o.optLong("price_total", 0) < 0) {
@@ -201,8 +210,8 @@ object ArtworkCommands {
                 form.tags.map { it.trim() }.filter { it.isNotEmpty() }
                     .mapNotNull { tags.ensure(it) }.forEach { a.put(it) }
             })
-            val artistId = form.artist.trim().takeIf { it.isNotEmpty() }?.let { artists.ensure(it) }
-            if (artistId != null) o.put("artist_id", artistId) else o.put("artist_id", JSONObject.NULL)
+            val (artistIds, artistPrices) = resolveFormArtists(form, artists)
+            putArtistsToJson(o, artistIds, artistPrices)
             // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制
             if (form.selfMade) o.put("self_made", true) else o.remove("self_made")
 
@@ -298,19 +307,33 @@ object ArtworkCommands {
         }
 
         if (isArtwork) {
-            patch.artist?.let { name ->
-                if (name.isBlank()) {
-                    o.put("artist_id", JSONObject.NULL)
-                } else {
-                    artists.ensure(name)?.let { o.put("artist_id", it) }
+            when {
+                patch.artists != null -> {
+                    val resolved = patch.artists.map { it.trim() }.filter { it.isNotEmpty() }
+                        .mapNotNull { artists.ensure(it) }.distinct()
+                    putArtistsToJson(o, resolved)
+                    o.remove("artist")
                 }
-                o.remove("artist")
+                patch.artist != null -> {
+                    if (patch.artist.isBlank()) {
+                        putArtistsToJson(o, emptyList())
+                    } else {
+                        val id = artists.ensure(patch.artist)
+                        putArtistsToJson(o, listOfNotNull(id))
+                    }
+                    o.remove("artist")
+                }
             }
             // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制。
             // 批量赋值里点「自制」= artist_id 置空 + self_made=true（见 AssignPatch.selfMade）；
             // 赋成具体画师时要显式清掉它，否则会留下「有画师又自称自制」的矛盾状态。
             patch.selfMade?.let { sm ->
-                if (sm) o.put("self_made", true) else o.remove("self_made")
+                if (sm) {
+                    o.put("self_made", true)
+                    putArtistsToJson(o, emptyList())
+                } else {
+                    o.remove("self_made")
+                }
             }
             patch.platform?.let { o.put("platform", it.trim()) }
         }
@@ -322,7 +345,10 @@ object ArtworkCommands {
         }
 
         if (isArtwork) {
-            patch.priceTotal?.let { o.put("price_total", it) }
+            patch.priceTotal?.let {
+                o.put("price_total", it)
+                o.remove("artist_prices")
+            }
         }
     }
 
@@ -342,6 +368,7 @@ object ArtworkCommands {
         if (patch.tagMode == FieldMode.Add || patch.tagMode == FieldMode.Replace) {
             patch.tags.map { it.trim() }.filter { it.isNotEmpty() }.forEach { tags.ensure(it) }
         }
+        patch.artists?.map { it.trim() }?.filter { it.isNotEmpty() }?.forEach { artists.ensure(it) }
         patch.artist?.takeIf { it.isNotBlank() }?.let { artists.ensure(it) }
 
         val total = ids.size
@@ -411,12 +438,18 @@ object ArtworkCommands {
                 }
             }
 
+            // 主图统一置顶到第 0 位，保证桌面端、Android 详情页/版本管理与 JSON 顺序 100% 一致
+            val safePrimary = primaryIndex.coerceIn(0, edits.lastIndex)
+            val orderedEdits = if (safePrimary == 0) edits else ArrayList<VerEdit>(edits.size).apply {
+                add(edits[safePrimary])
+                edits.forEachIndexed { idx, item -> if (idx != safePrimary) add(item) }
+            }
             val arr = JSONArray()
-            edits.forEachIndexed { i, e ->
+            orderedEdits.forEachIndexed { i, e ->
                 val obj = pool[e.blob]?.removeFirstOrNull() ?: JSONObject().put("blob", e.blob)
                 if (obj.optString("id").isBlank()) obj.put("id", newId())
                 obj.put("label", e.label)
-                obj.put("is_primary", i == primaryIndex)
+                obj.put("is_primary", i == 0)
                 obj.put("sort", i)
                 arr.put(obj)
             }
@@ -496,6 +529,7 @@ object ArtworkCommands {
         // 统计是逐槽累加 price_total 的（StatsScreen / ArtistScreen / TaxonomyScreen），
         // 复制过去等于让这一笔钱算两遍 —— 与「总价按张拆」那条口径直接冲突。
         neu.put("price_total", JSONObject.NULL)
+        neu.remove("artist_prices")
         // 新槽是「现在」建的文件：不继承源槽的入仓时间，rev 也从 1 起
         val now = Instant.now().toString()
         neu.put("created_at", now)
@@ -637,6 +671,20 @@ object ArtworkCommands {
             // 价格取合计，不再清空：统计是逐槽累加的，清空等于让花过的钱凭空消失。
             // 如果这次合并其实是「同一笔付款被误拆成两个槽」，合计会翻倍——在详情里改一下即可，
             // 这比清空后可恢复（清空的信息是找不回来的）。
+            val orderedIds = listOf(primary) + ids.filter { it != primary }
+            val mergedArtistIds = LinkedHashSet<String>()
+            var anyCustomPriceOrMixedArtists = false
+            var firstArtistList: List<String>? = null
+            orderedIds.forEach { id ->
+                val so = objs.getValue(id)
+                val sArtists = readArtistIdsFromJson(so)
+                if (sArtists.isNotEmpty()) {
+                    if (firstArtistList == null) firstArtistList = sArtists
+                    else if (firstArtistList != sArtists) anyCustomPriceOrMixedArtists = true
+                }
+                if (readArtistPricesFromJson(so).isNotEmpty()) anyCustomPriceOrMixedArtists = true
+                sArtists.forEach { mergedArtistIds.add(it) }
+            }
             val priceValues = ids.mapNotNull { id ->
                 objs.getValue(id).let { if (it.isNull("price_total")) null else it.optLong("price_total", 0L) }
             }
@@ -645,6 +693,20 @@ object ArtworkCommands {
                 "price_total",
                 if (priceValues.isEmpty()) JSONObject.NULL else priceValues.sumOf { it.coerceAtLeast(0L) },
             )
+            val mergedPrices = LinkedHashMap<String, Long>()
+            if (mergedArtistIds.size >= 2 && priceValues.isNotEmpty() && anyCustomPriceOrMixedArtists) {
+                orderedIds.forEach { id ->
+                    val parsed = runCatching { parseArt(objs.getValue(id).toString()) }.getOrNull() ?: return@forEach
+                    if (parsed.priceTotal == null) return@forEach
+                    parsed.allArtistIds.forEach { aid ->
+                        val share = parsed.artistShareFor(aid) ?: return@forEach
+                        mergedPrices[aid] = (mergedPrices[aid] ?: 0L) + share.coerceAtLeast(0L)
+                    }
+                }
+            }
+            if (!target.optBoolean("self_made") && !isNonArtRaw(target.strOrNull("kind"))) {
+                putArtistsToJson(target, mergedArtistIds.toList(), mergedPrices)
+            }
             if (!commit(root, primary, target, tax)) {
                 return@withContext MergeResult(false, error = "主槽写盘失败，其他槽都没动")
             }
@@ -900,7 +962,7 @@ object ArtworkCommands {
             o.put("kind", ArtKind.NonArt.wire)
             o.put("folder_id", nonArtFolderId)
             o.put("price_total", JSONObject.NULL)
-            o.put("artist_id", JSONObject.NULL)
+            putArtistsToJson(o, emptyList())
             o.remove("self_made")
             o.remove("platform")
             commit(root, artId, o, tax)
@@ -956,6 +1018,85 @@ object ArtworkCommands {
             }
             n
         }
+
+    internal fun readArtistIdsFromJson(o: JSONObject): List<String> {
+        if (o.optBoolean("self_made")) return emptyList()
+        val single = o.strOrNull("artist_id")
+        if (o.has("artist_id") && o.isNull("artist_id")) return emptyList()
+        val arr = o.strList("artist_ids").distinct()
+        return when {
+            arr.isNotEmpty() -> if (single != null && single !in arr) listOf(single) + arr else arr
+            single != null -> listOf(single)
+            else -> emptyList()
+        }
+    }
+
+    internal fun readArtistPricesFromJson(o: JSONObject): MutableMap<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        val po = o.optJSONObject("artist_prices") ?: return out
+        val keys = po.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()?.trim().orEmpty()
+            if (k.isNotEmpty() && !po.isNull(k)) {
+                val v = po.optLong(k, -1L)
+                if (v >= 0L) out[k] = v
+            }
+        }
+        return out
+    }
+
+    /** 删画师实体时：同步清理 `artist_id` / `artist_ids` / `artist_prices`，合作稿自动递补剩余画师 */
+    suspend fun stripArtistRef(root: File, id: String): Int = withContext(Dispatchers.IO) {
+        if (id.isBlank()) return@withContext 0
+        val live = dir(root)
+        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
+        var n = 0
+        files.forEach { f ->
+            runCatching {
+                val raw = f.readText()
+                if (!raw.contains(id)) return@runCatching
+                val o = JSONObject(raw)
+                val curIds = readArtistIdsFromJson(o)
+                if (id !in curIds) return@runCatching
+                val nextIds = curIds.filter { it != id }
+                val curPrices = readArtistPricesFromJson(o)
+                curPrices.remove(id)
+                putArtistsToJson(o, nextIds, curPrices)
+                if (commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
+            }
+        }
+        n
+    }
+
+    /** 合并画师实体时：同步替换 `artist_id` / `artist_ids`（去重）并累加 `artist_prices` 中的分账份额 */
+    suspend fun remapArtistRef(root: File, fromId: String, toId: String): Int = withContext(Dispatchers.IO) {
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return@withContext 0
+        val live = dir(root)
+        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
+        var n = 0
+        files.forEach { f ->
+            runCatching {
+                val raw = f.readText()
+                if (!raw.contains(fromId)) return@runCatching
+                val o = JSONObject(raw)
+                val curIds = readArtistIdsFromJson(o)
+                if (fromId !in curIds) return@runCatching
+                val nextIds = curIds.map { if (it == fromId) toId else it }.distinct()
+                val curPrices = readArtistPricesFromJson(o)
+                if (curPrices.isNotEmpty()) {
+                    if (nextIds.size <= 1) {
+                        curPrices.clear()
+                    } else if (curPrices.containsKey(fromId)) {
+                        val fromShare = curPrices.remove(fromId) ?: 0L
+                        curPrices[toId] = (curPrices[toId] ?: 0L) + fromShare
+                    }
+                }
+                putArtistsToJson(o, nextIds, curPrices)
+                if (commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
+            }
+        }
+        n
+    }
 
     // ── 引用完整性（C2）──────────────────────────────────────────
 

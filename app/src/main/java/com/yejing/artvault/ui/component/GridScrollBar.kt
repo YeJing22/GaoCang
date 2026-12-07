@@ -53,8 +53,9 @@ private val BAR_W_DRAG = 11.dp
 /** 触摸热区：26dp。比视觉条宽得多，手指不用精确瞄准 */
 private val TOUCH_W = 26.dp
 
-/** 条最短 36dp：1780 件的库按比例算出来只有几像素，短到抓不住也看不见 */
+/** 条最短 36dp、固定抓手 52dp：不等高卡片/分组列表用固定长度抓手，绝不随滚动忽长忽短抽搐 */
 private val MIN_THUMB = 36.dp
+private val FIXED_THUMB = 52.dp
 
 /** 抓取宽容：thumb 上下各多给 22dp，按在条边缘附近也能拖 */
 private val HOT = 22.dp
@@ -92,17 +93,43 @@ private fun LazyGridState.progressNow(): Float {
     )
 }
 
-private fun LazyListState.progressNow(): Float {
+private fun LazyListState.progressNow(knownSizes: MutableMap<Int, Int>): Float {
+    if (!canScrollBackward) return 0f
+    if (!canScrollForward) return 1f
     val info = layoutInfo
-    val f = info.visibleItemsInfo.firstOrNull()
-    return progressOf(
-        total = info.totalItemsCount,
-        visible = info.visibleItemsInfo.size,
-        firstIndex = f?.index ?: 0,
-        firstOffsetY = f?.offset ?: 0,
-        firstSize = f?.size ?: 0,
-        viewportStart = info.viewportStartOffset,
-    )
+    val vis = info.visibleItemsInfo
+    if (vis.isEmpty() || info.totalItemsCount <= 0) return 0f
+    // 若列表含 stickyHeader，vis[0] 会被钉死在 viewportStartOffset，改用次项做像素级平滑插值
+    val pinnedHeader = vis.size >= 2 &&
+        vis[0].offset <= info.viewportStartOffset &&
+        vis[1].offset < vis[0].offset + vis[0].size
+    vis.forEachIndexed { idx, item ->
+        if (!(pinnedHeader && idx == 0) && item.size > 0) {
+            knownSizes[item.index] = item.size
+        }
+    }
+    val f = if (pinnedHeader) vis[1] else vis[0]
+    val anchorStart = if (pinnedHeader) vis[0].offset + vis[0].size else info.viewportStartOffset
+    val spacing = info.mainAxisItemSpacing.toFloat().coerceAtLeast(0f)
+    val avgSize = if (knownSizes.isNotEmpty()) {
+        knownSizes.values.sum().toFloat() / knownSizes.size
+    } else {
+        vis.sumOf { it.size }.toFloat() / vis.size.coerceAtLeast(1)
+    }.coerceAtLeast(1f)
+
+    // 已滚过的 0 until f.index 高度已全部被实测缓存，分子单调递增；分母用实测+均值估算总可滚像素，彻底消除因可见项数跳变导致的往回跳
+    var scrolledPx = (anchorStart - f.offset).coerceAtLeast(0).toFloat()
+    for (i in 0 until f.index) {
+        scrolledPx += (knownSizes[i]?.toFloat() ?: avgSize) + spacing
+    }
+    var totalContentPx = 0f
+    for (i in 0 until info.totalItemsCount) {
+        totalContentPx += (knownSizes[i]?.toFloat() ?: avgSize)
+        if (i + 1 < info.totalItemsCount) totalContentPx += spacing
+    }
+    val viewportH = (info.viewportEndOffset - anchorStart).coerceAtLeast(1).toFloat()
+    val maxScrollPx = (totalContentPx - viewportH).coerceAtLeast(scrolledPx.coerceAtLeast(1f))
+    return (scrolledPx / maxScrollPx).coerceIn(0f, 1f)
 }
 
 private fun LazyGridState.maxFirstNow(): Int {
@@ -176,16 +203,21 @@ fun ListScrollBar(
      * 就没有这个传播延迟，手势协程里 `.value` 立即能看到最新值。
      */
     enabledState: State<Boolean>? = null,
+    /** 不等高卡片/分组列表传 true，使用固定长度抓手，彻底消除长度忽长忽短抽搐 */
+    fixedThumb: Boolean = false,
 ) {
+    val knownSizes = remember(state) { HashMap<Int, Int>() }
     ScrollBarCore(
         total = state.layoutInfo.totalItemsCount,
         visible = state.layoutInfo.visibleItemsInfo.size,
+        canScroll = state.canScrollForward || state.canScrollBackward,
         scrolling = state.isScrollInProgress,
-        progress = { state.progressNow() },
+        progress = { state.progressNow(knownSizes) },
         maxFirst = { state.maxFirstNow() },
         scrollTo = { state.requestScrollToItem(it) },
         bubbleText = bubbleText,
         enabledState = enabledState,
+        fixedThumb = fixedThumb,
         modifier = modifier,
         unit = unit,
     )
@@ -212,6 +244,7 @@ fun ListScrollBar(
 private fun ScrollBarCore(
     total: Int,
     visible: Int,
+    canScroll: Boolean = total > visible && visible > 0,
     scrolling: Boolean,
     progress: () -> Float,
     maxFirst: () -> Int,
@@ -222,9 +255,10 @@ private fun ScrollBarCore(
     bubbleText: ((Int) -> String)? = null,
     /** 拖选进行中传 false：此时滑动应该由拖选的自动滚动负责，滚动条介入会让「滚了但选区不跟」 */
     enabledState: State<Boolean>? = null,
+    fixedThumb: Boolean = false,
 ) {
     // 不足一屏 = 没有可滚的内容
-    val usable = total > visible && visible > 0
+    val usable = canScroll && total > 0 && visible > 0
 
         // 没有外部状态时恒可用。用 remember 挂一个常量 state，避免在手势里做分支判断。
     val alwaysEnabled = remember { mutableStateOf(true) }
@@ -270,11 +304,16 @@ private fun ScrollBarCore(
 
     val density = LocalDensity.current
     val minThumb = with(density) { MIN_THUMB.toPx() }
+    val fixedThumbPx = with(density) { FIXED_THUMB.toPx() }
     val hot = with(density) { HOT.toPx() }
 
     /** 容器高 + 位置 → thumb 的 top 与长度（px）。绘制和拖拽共用这一份 */
     fun geom(h: Float, p: Float): Pair<Float, Float> {
-        val len = (h * ratio).coerceIn(minThumb.coerceAtMost(h * 0.9f), h)
+        val len = if (fixedThumb) {
+            fixedThumbPx.coerceAtMost(h * 0.45f)
+        } else {
+            (h * ratio).coerceIn(minThumb.coerceAtMost(h * 0.9f), h)
+        }
         return (h - len) * p.coerceIn(0f, 1f) to len
     }
 
@@ -304,7 +343,9 @@ private fun ScrollBarCore(
                             val h = size.height.toFloat()
                             if (h <= 0f) continue
 
-                            val len0 = run {
+                            val len0 = if (fixedThumb) {
+                                fixedThumbPx.coerceAtMost(h * 0.45f)
+                            } else {
                                 val r = if (total > 0) visible.toFloat() / total else 1f
                                 (h * r).coerceIn(minThumb.coerceAtMost(h * 0.9f), h)
                             }

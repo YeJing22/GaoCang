@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,8 +52,12 @@ import com.yejing.artvault.Dates
 import com.yejing.artvault.Filter
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.TagBook
+import com.yejing.artvault.TagGroup
+import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.buildMonthCalendarCells
 import com.yejing.artvault.groupByInitialJvm
+import com.yejing.artvault.matchesGap
+import com.yejing.artvault.splitMoneyEvenly
 import java.text.Collator
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -101,9 +108,7 @@ fun DesktopDateTimeDialog(
         Column(
             modifier = Modifier
                 .width(386.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -316,11 +321,12 @@ private fun TimeWheelStepper(
 private data class DTagSection(
     val key: String,
     val label: String,
+    val roleScopeHint: String? = null,
     val muted: Boolean,
     val items: List<Triple<String, Int, List<String>>>,
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun DesktopTagPickerDialog(
     pool: List<Pair<String, Int>>,
@@ -329,11 +335,13 @@ fun DesktopTagPickerDialog(
     title: String = "选择标签",
     onlyFromPool: Boolean = false,
     allowCreate: Boolean = true,
+    tax: Taxonomy? = null,
+    activeRoleIds: Set<String> = emptySet(),
+    autoFoldIrrelevantRoles: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit,
 ) {
     var picked by remember(current) { mutableStateOf(current.distinct()) }
-    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
     val focusReq = remember { FocusRequester() }
 
@@ -353,86 +361,135 @@ fun DesktopTagPickerDialog(
             .sortedWith { a, b -> collator.compare(a.first, b.first) }
     }
 
+    val groupById = remember(tags.groups) { tags.groups.associateBy { it.id } }
+    val gidByName = remember(tags.all) { tags.all.associate { it.name to it.groupId } }
+
+    fun isIrrelevantGroup(g: TagGroup): Boolean =
+        g.roleIds.isNotEmpty() && activeRoleIds.none { it in g.roleIds }
+
+    val railSections = remember(allSorted, tags.groups, tags.all, activeRoleIds, autoFoldIrrelevantRoles) {
+        val byGroup = LinkedHashMap<String, MutableList<Triple<String, Int, List<String>>>>()
+        tags.groups.forEach { g -> byGroup[g.id] = ArrayList() }
+        val ungrouped = ArrayList<Triple<String, Int, List<String>>>()
+        allSorted.forEach { item ->
+            val gid = gidByName[item.first]
+            val bucket = if (gid != null) byGroup[gid] else null
+            if (bucket != null) bucket.add(item) else ungrouped.add(item)
+        }
+
+        val favItems = allSorted
+            .filter { item ->
+                val g = gidByName[item.first]?.let { groupById[it] }
+                g == null || !isIrrelevantGroup(g)
+            }
+            .sortedWith(compareByDescending<Triple<String, Int, List<String>>> { it.second }.thenBy { it.first })
+            .take(20)
+
+        val curRoleGroups = if (activeRoleIds.isNotEmpty()) {
+            tags.groups.filter { g -> g.roleIds.isNotEmpty() && activeRoleIds.any { it in g.roleIds } }
+        } else emptyList()
+        val curRoleItems = curRoleGroups.flatMap { byGroup[it.id].orEmpty() }.distinctBy { it.first }
+
+        val relevantGroups = ArrayList<DTagSection>()
+        val irrelevantGroups = ArrayList<DTagSection>()
+        tags.groups.forEach { g ->
+            val items = byGroup[g.id].orEmpty()
+            if (items.isNotEmpty()) {
+                val scopeHint = if (g.roleIds.isNotEmpty()) {
+                    val rNames = tax?.let { tx -> g.roleIds.mapNotNull { tx.roleName(it) } }.orEmpty()
+                    if (rNames.isNotEmpty()) rNames.joinToString("·") else "${g.roleIds.size}个角色"
+                } else null
+                val irr = isIrrelevantGroup(g)
+                val sec = DTagSection(
+                    key = "grp:${g.id}",
+                    label = g.name,
+                    roleScopeHint = scopeHint,
+                    muted = irr && autoFoldIrrelevantRoles,
+                    items = items,
+                )
+                if (irr && autoFoldIrrelevantRoles) irrelevantGroups += sec else relevantGroups += sec
+            }
+        }
+
+        buildList {
+            add(DTagSection("__fav__", "★ 常用", roleScopeHint = "高频 Top ${favItems.size}", muted = false, items = favItems))
+            if (curRoleItems.isNotEmpty()) {
+                add(DTagSection("__cur_role__", "👤 当前角色", roleScopeHint = "当前出场专属", muted = false, items = curRoleItems))
+            }
+            addAll(relevantGroups)
+            if (ungrouped.isNotEmpty()) add(DTagSection("grp:__ungrouped__", "未分组", muted = false, items = ungrouped))
+            addAll(irrelevantGroups)
+            add(DTagSection("__all__", "全部", roleScopeHint = "共 ${allSorted.size} 个", muted = false, items = allSorted))
+        }
+    }
+
+    var activeSectionKey by remember { mutableStateOf("__fav__") }
+    val currentSection = railSections.firstOrNull { it.key == activeSectionKey } ?: railSections.first()
+
     val q = query.trim()
     val filtered = remember(allSorted, q) {
-        if (q.isEmpty()) allSorted
+        if (q.isEmpty()) emptyList()
         else allSorted.filter { (name, _, aliases) ->
             name.contains(q, ignoreCase = true) || aliases.any { it.contains(q, ignoreCase = true) }
         }
     }
 
-    val grouped = remember(filtered, tags.groups, tags.all) {
-        if (tags.groups.isEmpty()) {
-            groupByInitialJvm(filtered) { it.first }.map { (ltr, items) ->
-                DTagSection("ltr:$ltr", ltr, muted = false, items = items)
-            }
-        } else {
-            val gidByName = tags.all.associate { it.name to it.groupId }
-            val byGroup = LinkedHashMap<String, MutableList<Triple<String, Int, List<String>>>>()
-            tags.groups.forEach { g -> byGroup[g.id] = ArrayList() }
-            val ungrouped = ArrayList<Triple<String, Int, List<String>>>()
-            filtered.forEach { item ->
-                val gid = gidByName[item.first]
-                val bucket = if (gid != null) byGroup[gid] else null
-                if (bucket != null) bucket.add(item) else ungrouped.add(item)
-            }
-            buildList {
-                tags.groups.forEach { g ->
-                    val items = byGroup[g.id].orEmpty()
-                    if (items.isNotEmpty()) add(DTagSection("grp:${g.id}", g.name, muted = false, items = items))
-                }
-                if (ungrouped.isNotEmpty()) add(DTagSection("grp:__ungrouped__", "未分组", muted = true, items = ungrouped))
-            }
-        }
-    }
-
     val hasExact = remember(allSorted, q) { q.isNotEmpty() && allSorted.any { it.first.equals(q, ignoreCase = true) } }
-    val allCollapsed = q.isEmpty() && grouped.size > 1 && grouped.all { it.key in collapsedGroups }
     val pickedSet = remember(picked) { picked.toSet() }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .width(460.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .width(720.dp)
+                .glassModalSurface(shape = RoundedCornerShape(18.dp))
                 .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (q.isEmpty() && grouped.size > 1) {
-                    DChip(if (allCollapsed) "全部展开" else "全部折叠", false) {
-                        collapsedGroups = if (allCollapsed) emptySet() else grouped.mapTo(HashSet()) { it.key }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                }
+                Text(title, color = Paper, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("回车连选 · 点击胶囊切换", color = Muted, fontSize = 11.sp)
+                Spacer(Modifier.width(10.dp))
                 DIconButton(DI.Close, onClick = onDismiss)
             }
 
             DTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = if (allowCreate) "搜索已有标签（含别名）或输入新标签回车添加…" else "搜索要移除的标签…",
+                placeholder = if (allowCreate) "搜索已有标签（含别名）或输入新标签，按 Enter 快速选中并清空继续输入…" else "搜索标签，按 Enter 快速选中…",
                 modifier = Modifier.fillMaxWidth().focusRequester(focusReq),
                 onCommit = {
-                    if (allowCreate && q.isNotEmpty()) {
-                        val exact = allSorted.firstOrNull { it.first.equals(q, ignoreCase = true) }?.first ?: q
-                        if (exact !in pickedSet) picked = picked + exact
+                    if (q.isNotEmpty()) {
+                        val hit = filtered.firstOrNull()?.first ?: if (allowCreate) q else null
+                        if (hit != null && hit !in pickedSet) picked = picked + hit
                         query = ""
                     }
                 },
             )
 
             if (picked.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("已选 ${picked.size} 个", color = Accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("已选 (${picked.size})：", color = Muted, fontSize = 11.5.sp)
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        picked.forEach { name ->
+                            DChip("#$name ×", selected = true) { picked = picked - name }
+                        }
+                    }
                     Text(
-                        "清空已选",
+                        "清空",
                         color = Muted,
                         fontSize = 11.5.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { picked = emptyList() }.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { picked = emptyList() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -444,7 +501,7 @@ fun DesktopTagPickerDialog(
                         .clip(RoundedCornerShape(10.dp))
                         .background(AccentC)
                         .clickable {
-                            picked = picked + q
+                            if (q !in pickedSet) picked = picked + q
                             query = ""
                         }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -456,82 +513,140 @@ fun DesktopTagPickerDialog(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 340.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                grouped.forEach { sec ->
-                    val collapsed = q.isEmpty() && sec.key in collapsedGroups
-                    val selInSec = sec.items.count { it.first in pickedSet }
-                    stickyHeader(key = "dt_hdr_${sec.key}") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(CardBg)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = q.isEmpty()) {
-                                    collapsedGroups = if (sec.key in collapsedGroups) collapsedGroups - sec.key else collapsedGroups + sec.key
+            if (allSorted.isEmpty()) {
+                Text(
+                    if (allowCreate) "库里还没有标签，在上方输入即可新建" else "没有可选标签",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+            } else if (q.isNotEmpty()) {
+                val searchScroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth().height(340.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(searchScroll).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (filtered.isEmpty()) {
+                            Text("没有匹配的已有标签", color = Muted, fontSize = 12.sp)
+                        } else {
+                            Text("匹配 ${filtered.size} 个标签（点选后自动清空搜索词）", color = Muted, fontSize = 11.sp)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                filtered.forEach { (name, cnt, _) ->
+                                    val on = name in pickedSet
+                                    DChip(
+                                        text = (if (on) "✓ " else "") + "#$name" + if (cnt > 0) " ($cnt)" else "",
+                                        selected = on,
+                                    ) {
+                                        picked = if (on) picked - name else picked + name
+                                        query = ""
+                                    }
                                 }
-                                .padding(vertical = 5.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (q.isEmpty()) {
-                                Text(if (collapsed) "▸" else "▾", color = Muted, fontSize = 11.sp)
-                                Spacer(Modifier.width(5.dp))
-                            }
-                            Text(
-                                sec.label,
-                                color = if (sec.muted) Muted else Accent,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("${sec.items.size}", color = Muted, fontSize = 11.sp)
-                            Spacer(Modifier.weight(1f))
-                            if (selInSec > 0) {
-                                Text(
-                                    "已选 $selInSec",
-                                    color = Accent,
-                                    fontSize = 10.5.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(AccentC)
-                                        .padding(horizontal = 7.dp, vertical = 1.dp),
-                                )
                             }
                         }
                     }
-                    if (!collapsed) {
-                        items(sec.items, key = { it.first }) { (name, cnt, _) ->
-                            val on = name in pickedSet
+                    DVerticalScrollbar(searchScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(350.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp)),
+                ) {
+                    // 左栏：160dp 分组目录
+                    val railScroll = rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .width(164.dp)
+                            .fillMaxHeight()
+                            .background(Ink)
+                            .verticalScroll(railScroll)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        railSections.forEach { sec ->
+                            val active = sec.key == currentSection.key
+                            val selInSec = remember(sec.items, pickedSet) { sec.items.count { it.first in pickedSet } }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (on) AccentC else CHigh)
-                                    .clickable {
-                                        picked = if (on) picked - name else picked + name
-                                        if (!on && q.isNotEmpty()) query = ""
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.5.dp),
+                                    .background(if (active) CardBg else Color.Transparent)
+                                    .then(if (active) Modifier.border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp)) else Modifier)
+                                    .clickable { activeSectionKey = sec.key }
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "#$name",
-                                    color = if (on) Accent else Paper,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    text = sec.label,
+                                    color = when {
+                                        active -> Accent
+                                        sec.muted -> Muted.copy(alpha = 0.6f)
+                                        else -> Paper
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (cnt > 0) {
-                                    Text("$cnt 件", color = if (on) Accent else Muted, fontSize = 11.sp)
-                                }
-                                if (on) {
-                                    Spacer(Modifier.width(6.dp))
-                                    DIcon(DI.Check, Accent, size = 13.dp)
+                                if (selInSec > 0) {
+                                    Text(
+                                        "$selInSec",
+                                        color = Accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(AccentC)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
                                 }
                             }
                         }
+                    }
+
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(OutlineSoft))
+
+                    // 右栏：多列标签胶囊流
+                    val paneScroll = rememberScrollState()
+                    Box(Modifier.weight(1f).fillMaxHeight().padding(12.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(paneScroll).padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "${currentSection.label} (${currentSection.items.size})",
+                                    color = Paper,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                currentSection.roleScopeHint?.let { hint ->
+                                    Text(hint, color = Muted, fontSize = 11.sp)
+                                }
+                            }
+                            if (currentSection.items.isEmpty()) {
+                                Text("该分组下暂无标签", color = Muted, fontSize = 12.sp)
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    currentSection.items.forEach { (name, cnt, _) ->
+                                        val on = name in pickedSet
+                                        DChip(
+                                            text = (if (on) "✓ " else "") + "#$name" + if (cnt > 0) " ($cnt)" else "",
+                                            selected = on,
+                                        ) {
+                                            picked = if (on) picked - name else picked + name
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        DVerticalScrollbar(paneScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
                     }
                 }
             }
@@ -593,9 +708,7 @@ fun DesktopArtistPickerDialog(
         Column(
             modifier = Modifier
                 .width(430.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -730,7 +843,7 @@ fun DesktopCommandPaletteDialog(
             }
             state.artists.all.forEach { a ->
                 add(PaletteAction("画师", a.name, a.aliases.joinToString("/")) {
-                    state.focusGalleryWithFilter { Filter(query = a.name) }
+                    state.focusGalleryWithFilter { Filter(artistId = a.id) }
                 })
             }
             state.tags.all.forEach { t ->
@@ -753,9 +866,7 @@ fun DesktopCommandPaletteDialog(
         Column(
             modifier = Modifier
                 .width(500.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(16.dp))
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -804,6 +915,469 @@ fun DesktopCommandPaletteDialog(
                         if (act.subtitle.isNotBlank()) {
                             Text(act.subtitle, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 5. 多画师合作选择器 + 各自金额分摊卡 + 分组适用角色范围 / 待补标规则弹窗 ──
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun DesktopMultiArtistPickerDialog(
+    pool: List<Pair<String, Int>>,
+    artists: ArtistBook,
+    current: List<String>,
+    selfMade: Boolean,
+    clearLabel: String = "清空",
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+    onSelectSelfMade: () -> Unit,
+) {
+    var picked by remember(current) { mutableStateOf(current.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }
+    var query by remember { mutableStateOf("") }
+    val focusReq = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusReq.requestFocus() }
+    }
+
+    val allSorted = remember(pool, artists.all, picked) {
+        val counts = pool.toMap()
+        val names = linkedSetOf<String>()
+        artists.all.forEach { names.add(it.name) }
+        pool.forEach { names.add(it.first) }
+        picked.forEach { names.add(it) }
+        val aliases = artists.all.associate { it.name to it.aliases }
+        val collator = Collator.getInstance(Locale.CHINA)
+        names.map { n -> Triple(n, counts[n] ?: 0, aliases[n].orEmpty()) }
+            .sortedWith { a, b -> collator.compare(a.first, b.first) }
+    }
+    val q = query.trim()
+    val filtered = remember(allSorted, q) {
+        if (q.isEmpty()) allSorted
+        else allSorted.filter { (name, _, al) ->
+            name.contains(q, ignoreCase = true) || al.any { it.contains(q, ignoreCase = true) }
+        }
+    }
+    val grouped = remember(filtered) { groupByInitialJvm(filtered) { it.first } }
+    val hasExact = remember(allSorted, q) { q.isNotEmpty() && allSorted.any { it.first.equals(q, ignoreCase = true) } }
+    val pickedSet = remember(picked) { picked.toSet() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择画师（可多选合作）", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                DChip("自制", selected = selfMade) { onSelectSelfMade() }
+                if (picked.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    DChip(clearLabel, false) { picked = emptyList() }
+                }
+                Spacer(Modifier.width(6.dp))
+                DIconButton(DI.Close, onClick = onDismiss)
+            }
+
+            DTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "搜索画师（含别名）或输入新画师名回车添加…",
+                modifier = Modifier.fillMaxWidth().focusRequester(focusReq),
+                onCommit = {
+                    if (q.isNotEmpty()) {
+                        val target = allSorted.firstOrNull { it.first.equals(q, ignoreCase = true) }?.first ?: q
+                        if (target !in pickedSet) picked = picked + target
+                        query = ""
+                    }
+                },
+            )
+
+            if (picked.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    picked.forEachIndexed { idx, nm ->
+                        DChip(if (picked.size > 1) "${idx + 1}. $nm ×" else "$nm ×", selected = true) {
+                            picked = picked - nm
+                        }
+                    }
+                }
+            }
+
+            if (q.isNotEmpty() && !hasExact) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AccentC)
+                        .clickable {
+                            if (q !in pickedSet) picked = picked + q
+                            query = ""
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DIcon(DI.Plus, Accent, size = 14.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("添加新画师「$q」", color = Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 310.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                grouped.forEach { (letter, list) ->
+                    stickyHeader(key = "dma_hdr_$letter") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().background(CardBg).padding(vertical = 3.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(letter, color = Accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(6.dp))
+                            Text("${list.size}", color = Muted, fontSize = 10.5.sp)
+                        }
+                    }
+                    items(list, key = { it.first }) { (name, cnt, aliases) ->
+                        val on = name in pickedSet
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (on) AccentC else CHigh)
+                                .clickable {
+                                    picked = if (on) picked - name else picked + name
+                                    if (!on && q.isNotEmpty()) query = ""
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(name, color = if (on) Accent else Paper, fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                                if (aliases.isNotEmpty()) {
+                                    Text("别名：${aliases.joinToString(" / ")}", color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (cnt > 0) Text("$cnt 件", color = if (on) Accent else Muted, fontSize = 11.sp)
+                            if (on) {
+                                Spacer(Modifier.width(6.dp))
+                                DIcon(DI.Check, Accent, size = 13.dp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                DButton("取消", onClick = onDismiss)
+                Spacer(Modifier.width(8.dp))
+                DButton(
+                    text = if (picked.isEmpty()) "确定" else "确定 (${picked.size})",
+                    primary = true,
+                    onClick = { onConfirm(picked) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DesktopArtistSharesCard(
+    artists: List<String>,
+    shareTexts: Map<String, String>,
+    totalPriceText: String,
+    hidePrices: Boolean = false,
+    commitOnBlur: Boolean = false,
+    onShareChange: (artistName: String, rawDigits: String) -> Unit,
+    onShareCommit: () -> Unit = {},
+    onSplitEvenly: () -> Unit,
+    onSyncTotalFromSum: (Long) -> Unit,
+) {
+    if (artists.size < 2 || hidePrices) return
+    val totalVal = totalPriceText.trim().toLongOrNull()
+    val parsedShares = artists.mapNotNull { n -> shareTexts[n]?.trim()?.toLongOrNull()?.let { n to it } }.toMap()
+    val explicitSum = parsedShares.values.sum()
+    val unallocated = artists.filterNot { parsedShares.containsKey(it) }
+    val remPerArtist = if (totalVal != null && unallocated.isNotEmpty()) {
+        val rem = (totalVal - explicitSum).coerceAtLeast(0L)
+        val per = rem / unallocated.size
+        unallocated.mapIndexed { i, n -> n to (if (i == 0) rem - per * (unallocated.size - 1) else per) }.toMap()
+    } else emptyMap()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CHigh)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("合作画师各自金额 (元)", color = OnMid, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (totalVal != null) {
+                DChip("按总价均摊", false) { onSplitEvenly() }
+            }
+        }
+        artists.forEachIndexed { idx, name ->
+            val txt = shareTexts[name].orEmpty()
+            val hint = remPerArtist[name]?.let { "自动 ¥$it" } ?: "¥ 份额"
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${idx + 1}. $name",
+                    color = Paper,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                DTextField(
+                    value = txt,
+                    onValueChange = { onShareChange(name, it.filter(Char::isDigit).take(8)) },
+                    placeholder = hint,
+                    commitOnBlur = commitOnBlur,
+                    onCommit = onShareCommit,
+                    modifier = Modifier.width(108.dp),
+                )
+            }
+        }
+        if (parsedShares.size == artists.size && totalVal != explicitSum) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Amber.copy(alpha = 0.14f))
+                    .clickable { onSyncTotalFromSum(explicitSum) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (totalVal == null) "分账合计 ¥$explicitSum · 点此填入总价"
+                    else "分账合计 ¥$explicitSum（当前总价 ¥$totalVal）· 点此同步总价",
+                    color = Amber,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopTagGroupRoleScopeDialog(
+    state: DesktopVaultState,
+    group: TagGroup,
+    onDismiss: () -> Unit,
+) {
+    var globalMode by remember(group.id, group.roleIds) { mutableStateOf(group.roleIds.isEmpty()) }
+    var pickedRoleIds by remember(group.id, group.roleIds) {
+        mutableStateOf(group.roleIds.filter { rid -> state.tax.roles.any { it.id == rid } }.toSet())
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(480.dp)
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("分组适用角色范围 · ${group.name}", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                DIconButton(DI.Close, onClick = onDismiss)
+            }
+            Text(
+                "设为「仅对指定角色生效」后，开启「选标自动折叠非当前角色分组」时，未包含这些角色的稿件在选标签时会自动折叠此分组。",
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DChip("全局通用（所有稿件）", selected = globalMode) { globalMode = true }
+                DChip("仅对指定角色生效", selected = !globalMode) { globalMode = false }
+            }
+            if (!globalMode) {
+                if (state.tax.roles.isEmpty()) {
+                    Text("库内暂无角色，请先创建角色。", color = Amber, fontSize = 12.sp)
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.tax.worlds.forEach { w ->
+                            val rs = state.tax.rolesOf(w.id)
+                            if (rs.isNotEmpty()) {
+                                Text(w.name, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    rs.forEach { r ->
+                                        val on = r.id in pickedRoleIds
+                                        DChip(r.name, selected = on) {
+                                            pickedRoleIds = if (on) pickedRoleIds - r.id else pickedRoleIds + r.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val loose = state.tax.roles.filter { it.worldId == null }
+                        if (loose.isNotEmpty()) {
+                            Text("未归入世界观", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                loose.forEach { r ->
+                                    val on = r.id in pickedRoleIds
+                                    DChip(r.name, selected = on) {
+                                        pickedRoleIds = if (on) pickedRoleIds - r.id else pickedRoleIds + r.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                DButton("取消", onClick = onDismiss)
+                Spacer(Modifier.width(8.dp))
+                DButton(
+                    text = "保存范围",
+                    primary = true,
+                    enabled = globalMode || pickedRoleIds.isNotEmpty(),
+                    onClick = {
+                        val ordered = if (globalMode) emptyList() else state.tax.roles.map { it.id }.filter { it in pickedRoleIds }
+                        state.runEntityAction("更新分组「${group.name}」适用角色") {
+                            state.tags.setGroupRoles(group.id, ordered)
+                        }
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+private data class WorldRoleSection(
+    val key: String,
+    val title: String,
+    val isCurrentWorld: Boolean,
+    val roles: List<com.yejing.artvault.Role>,
+)
+
+/**
+ * 按世界观分组折叠的角色选择器（支持跨世界观选人）：
+ * - 指定 activeWorldId 时：当前世界观置顶并默认展开，含已选/排除角色的跨世界观组同步展开，其余世界观默认折叠（点击标题即可展开）。
+ * - 未指定 activeWorldId 时：默认全部展开，可按世界观折叠整理。
+ * - 仅 1 个有效分组时直接平铺芯片，不额外占用标题行。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopWorldRolePicker(
+    tax: Taxonomy,
+    activeWorldId: String?,
+    selectedRoleIds: Set<String>,
+    excludedRoleIds: Set<String> = emptySet(),
+    allowedRoleIds: Set<String>? = null,
+    contextKey: Any? = null,
+    chipLabel: (com.yejing.artvault.Role, Boolean, Boolean) -> String = { r, _, exc -> if (exc) "不含 ${r.name}" else r.name },
+    onToggleRole: (com.yejing.artvault.Role) -> Unit,
+) {
+    val sections = remember(tax.worlds, tax.roles, activeWorldId, allowedRoleIds) {
+        val knownWorldIds = tax.worlds.mapTo(HashSet()) { it.id }
+        val built = ArrayList<WorldRoleSection>()
+        tax.worlds.forEach { w ->
+            val rs = tax.rolesOf(w.id).let { list ->
+                if (allowedRoleIds == null) list else list.filter { it.id in allowedRoleIds }
+            }
+            if (rs.isNotEmpty()) {
+                built += WorldRoleSection(
+                    key = w.id,
+                    title = w.name,
+                    isCurrentWorld = activeWorldId != null && w.id == activeWorldId,
+                    roles = rs,
+                )
+            }
+        }
+        val orphan = tax.roles.filter { r ->
+            (r.worldId == null || r.worldId !in knownWorldIds) &&
+                (allowedRoleIds == null || r.id in allowedRoleIds)
+        }
+        if (orphan.isNotEmpty()) {
+            built += WorldRoleSection(
+                key = "__UNASSIGNED_WORLD__",
+                title = "未归入世界观",
+                isCurrentWorld = false,
+                roles = orphan,
+            )
+        }
+        if (activeWorldId != null) {
+            built.sortedByDescending { it.isCurrentWorld }
+        } else {
+            built
+        }
+    }
+
+    if (sections.isEmpty()) return
+
+    if (sections.size == 1) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            sections.first().roles.forEach { r ->
+                val inc = r.id in selectedRoleIds
+                val exc = r.id in excludedRoleIds
+                DChip(chipLabel(r, inc, exc), selected = inc, excluded = exc) { onToggleRole(r) }
+            }
+        }
+        return
+    }
+
+    var manualOverrides by remember(activeWorldId, contextKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        sections.forEach { sec ->
+            val activeCount = sec.roles.count { it.id in selectedRoleIds || it.id in excludedRoleIds }
+            val defaultExpanded = when {
+                activeWorldId == null -> true
+                sec.isCurrentWorld -> true
+                activeCount > 0 -> true
+                else -> false
+            }
+            val expanded = manualOverrides[sec.key] ?: defaultExpanded
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { manualOverrides = manualOverrides + (sec.key to !expanded) }
+                    .padding(vertical = 2.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (expanded) "▾" else "▸", color = if (sec.isCurrentWorld) Accent else Muted, fontSize = 10.5.sp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = sec.title,
+                    color = if (sec.isCurrentWorld) Accent else if (activeCount > 0) Paper else OnMid,
+                    fontSize = 11.sp,
+                    fontWeight = if (sec.isCurrentWorld || activeCount > 0) FontWeight.SemiBold else FontWeight.Medium,
+                )
+                if (sec.isCurrentWorld) {
+                    Spacer(Modifier.width(5.dp))
+                    Text("当前", color = Accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
+                }
+                Spacer(Modifier.width(5.dp))
+                Text("${sec.roles.size}", color = Muted, fontSize = 10.5.sp)
+                if (activeCount > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("已选 $activeCount", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (expanded) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                ) {
+                    sec.roles.forEach { r ->
+                        val inc = r.id in selectedRoleIds
+                        val exc = r.id in excludedRoleIds
+                        DChip(chipLabel(r, inc, exc), selected = inc, excluded = exc) { onToggleRole(r) }
                     }
                 }
             }

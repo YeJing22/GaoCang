@@ -79,6 +79,8 @@ class DesktopImagesTest {
         p1.sidebarWidth = 288
         p1.inspectorWidth = 410
         p1.autoPlayGif = false
+        p1.hidePrices = true
+        p1.matchedOrderIds = setOf("ord_1", "ord_2")
         p1.collapsedSidebarKeys = setOf("sec:tags", "w_col:w1")
 
         val p2 = DesktopPrefs(f)
@@ -86,7 +88,58 @@ class DesktopImagesTest {
         assertEquals(288, p2.sidebarWidth)
         assertEquals(410, p2.inspectorWidth)
         assertFalse(p2.autoPlayGif)
+        assertTrue(p2.hidePrices)
+        assertEquals(setOf("ord_1", "ord_2"), p2.matchedOrderIds)
         assertEquals(setOf("sec:tags", "w_col:w1"), p2.collapsedSidebarKeys)
+        assertEquals(DesktopGridViewMode.Table, DesktopGridViewMode.fromId("table"))
+
+        // 验证液态玻璃偏好持久化（日夜模式、强调色、侧栏图标轨、检查器记忆页签）
+        p2.isDarkTheme = true
+        p2.accentId = DesktopAccent.Indigo.id
+        p2.sidebarCollapsed = true
+        p2.inspectorTab = 2
+        val p3 = DesktopPrefs(f)
+        assertTrue(p3.isDarkTheme)
+        assertEquals(DesktopAccent.Indigo.id, p3.accentId)
+        assertTrue(p3.sidebarCollapsed)
+        assertEquals(2, p3.inspectorTab)
+    }
+
+    @Test
+    fun `prepareNamedExportFiles creates clean human-readable filenames without touching vault blobs`() {
+        val vault = tmp.newFolder("export_test_vault")
+        com.yejing.artvault.VaultLocator.initVault(vault)
+        val surface = Surface.makeRasterN32Premul(64, 64)
+        surface.canvas.clear(Color.makeRGB(120, 80, 200))
+        val pngBytes = surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)!!.bytes
+        val srcPng = File(tmp.root, "raw.png").apply { writeBytes(pngBytes) }
+        val stored = DesktopImages.storeLocalFileToVault(vault, srcPng)
+
+        val lib = com.yejing.artvault.Library(
+            File(vault, "meta/artworks"),
+            File(vault, "thumbs"),
+            File(vault, "blobs"),
+            demo = false,
+        )
+        val ver = com.yejing.artvault.Ver(
+            id = "v1", blob = stored.sha, label = "透明底", ext = "png",
+            w = 64, h = 64, hasAlpha = false, isPrimary = true,
+        )
+        val art1 = com.yejing.artvault.Art(
+            id = "01JTEST01", title = "阿绫:中秋贺图", receivedAt = "2026-09-15",
+            priceTotal = null, platform = "", versions = listOf(ver),
+        )
+        val art2 = com.yejing.artvault.Art(
+            id = "01JTEST02", title = "阿绫:中秋贺图", receivedAt = "2026-09-15",
+            priceTotal = null, platform = "", versions = listOf(ver),
+        )
+        val exported = DesktopOsActions.prepareNamedExportFiles(listOf(art1, art2), lib)
+        assertEquals(2, exported.size)
+        assertEquals("2026-09-15_阿绫_中秋贺图.png", exported[0].name)
+        assertEquals("2026-09-15_阿绫_中秋贺图_2.png", exported[1].name)
+        assertTrue(exported.all { it.isFile && it.length() == pngBytes.size.toLong() })
+        // 原 blob 完好无损
+        assertTrue(lib.blob(ver)?.isFile == true)
     }
 
     @Test

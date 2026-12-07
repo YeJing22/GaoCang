@@ -53,6 +53,71 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("auto_play_gif", true)
         set(v) = sp.edit().putBoolean("auto_play_gif", v).apply()
 
+    /** 全局隐藏金额开关（晒库录屏/投屏防窥，全界面价格打码为 ¥****） */
+    var hidePrices: Boolean
+        get() = sp.getBoolean("hide_prices", false)
+        set(v) = sp.edit().putBoolean("hide_prices", v).apply()
+
+    /** 稿库主界面是否全局摊开多版本槽位（方便肉眼扫图与排查误合并） */
+    var expandVersions: Boolean
+        get() = sp.getBoolean("expand_versions", false)
+        set(v) = sp.edit().putBoolean("expand_versions", v).apply()
+
+    /** 网格卡片下方是否显示标题文字 */
+    var showCardTitle: Boolean
+        get() = sp.getBoolean("show_card_title", true)
+        set(v) = sp.edit().putBoolean("show_card_title", v).apply()
+
+    /** 多版本卡片底部是否显示次版本缩略胶片条 */
+    var showFilmstrip: Boolean
+        get() = sp.getBoolean("show_filmstrip", true)
+        set(v) = sp.edit().putBoolean("show_filmstrip", v).apply()
+
+    /** 展示长图：列数（2 / 3 / 4），默认 2 列 */
+    var posterColumns: Int
+        get() = sp.getInt("poster_columns", 2).coerceIn(2, 4)
+        set(v) = sp.edit().putInt("poster_columns", v.coerceIn(2, 4)).apply()
+
+    /** 展示长图：主题枚举名，默认 FOLLOW_APP（使用当前主题） */
+    var posterTheme: String
+        get() = sp.getString("poster_theme", "FollowApp") ?: "FollowApp"
+        set(v) = sp.edit().putString("poster_theme", v).apply()
+
+    /** 展示长图：是否按月分隔，默认不按月分隔 */
+    var posterGroupByMonth: Boolean
+        get() = sp.getBoolean("poster_group_by_month", false)
+        set(v) = sp.edit().putBoolean("poster_group_by_month", v).apply()
+
+    /** 展示长图：是否显示底部水印，默认有水印 */
+    var posterShowWatermark: Boolean
+        get() = sp.getBoolean("poster_show_watermark", true)
+        set(v) = sp.edit().putBoolean("poster_show_watermark", v).apply()
+
+    /** 展示海报：排版模板（Editorial / Polaroid / Museum），默认独立杂志 */
+    var posterStyle: String
+        get() = sp.getString("poster_style", "Editorial") ?: "Editorial"
+        set(v) = sp.edit().putString("poster_style", v).apply()
+
+    /** 展示海报：是否显示角色头像（支持单人/多人头像栈），默认开启 */
+    var posterShowAvatars: Boolean
+        get() = sp.getBoolean("poster_show_avatars", true)
+        set(v) = sp.edit().putBoolean("poster_show_avatars", v).apply()
+
+    /** 展示海报：是否显示角色名列表，默认关闭 */
+    var posterShowRoleNames: Boolean
+        get() = sp.getBoolean("poster_show_role_names", false)
+        set(v) = sp.edit().putBoolean("poster_show_role_names", v).apply()
+
+    /** 展示海报：角色头像与名字是否包含附属角色，默认不包含 */
+    var posterIncludePets: Boolean
+        get() = sp.getBoolean("poster_include_pets", false)
+        set(v) = sp.edit().putBoolean("poster_include_pets", v).apply()
+
+    /** 展示海报：双人头像时是否互换左右顺序，默认 false */
+    var posterSwapDualRoles: Boolean
+        get() = sp.getBoolean("poster_swap_dual_roles", false)
+        set(v) = sp.edit().putBoolean("poster_swap_dual_roles", v).apply()
+
     /** 屏幕取字未能识别时，是否将当前屏原始节点写入 <库>/.debug/ 供排查适配；公开发布默认关闭以保护隐私 */
     var senseDebugDump: Boolean
         get() = sp.getBoolean("sense_debug_dump", false)
@@ -130,4 +195,39 @@ class Prefs(ctx: Context) {
     var visionTaggerThreshold: Float
         get() = sp.getFloat("vision_tagger_threshold", 0.35f).coerceIn(0.20f, 0.70f)
         set(v) = sp.edit().putFloat("vision_tagger_threshold", v.coerceIn(0.20f, 0.70f)).apply()
+
+    /** 选标签时是否根据当前出场角色自动折叠不相关角色的专属分组（true = 联动折叠，false = 始终同权展开） */
+    var autoFoldRoleTagGroups: Boolean
+        get() = sp.getBoolean("auto_fold_role_tag_groups", true)
+        set(v) = sp.edit().putBoolean("auto_fold_role_tag_groups", v).apply()
+
+    /** 是否在启动稿仓时通过 Shizuku 自动拉起「屏幕取字」无障碍服务 */
+    var shizukuAutoSense: Boolean
+        get() = sp.getBoolean("shizuku_auto_sense", false)
+        set(v) = sp.edit().putBoolean("shizuku_auto_sense", v).apply()
+
+    /** 相册导出：按文件夹的三态策略覆盖表（folderKey -> ALL_VERSIONS / PRIMARY_ONLY / EXCLUDE） */
+    var mirrorFolderPolicies: Map<String, MirrorFolderPolicy>
+        get() {
+            val raw = sp.getString("mirror_folder_policies", null)?.takeIf { it.isNotBlank() } ?: return emptyMap()
+            return runCatching {
+                val o = org.json.JSONObject(raw)
+                val out = LinkedHashMap<String, MirrorFolderPolicy>()
+                o.keys().forEach { k ->
+                    val v = o.optString(k)
+                    MirrorFolderPolicy.entries.firstOrNull { it.name == v }?.let { out[k] = it }
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+        set(v) {
+            val o = org.json.JSONObject()
+            v.forEach { (k, p) -> o.put(k, p.name) }
+            sp.edit().putString("mirror_folder_policies", o.toString()).apply()
+        }
+
+    /** 相册同步时是否自动删除「相册/」下不在本次导出计划内的多余文件（直接 File.delete，不进系统最近删除） */
+    var mirrorAutoCleanExtra: Boolean
+        get() = sp.getBoolean("mirror_auto_clean_extra", false)
+        set(v) = sp.edit().putBoolean("mirror_auto_clean_extra", v).apply()
 }

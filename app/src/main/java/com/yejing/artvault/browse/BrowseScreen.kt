@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,10 +54,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.yejing.artvault.Space
 import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
@@ -66,6 +69,7 @@ import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
+import com.yejing.artvault.CheckerBoard
 import com.yejing.artvault.Dates
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.Outline
@@ -111,6 +115,7 @@ fun BrowseScreen(
     shown: List<Art>,
     lib: Library,
     tax: Taxonomy,
+    tags: com.yejing.artvault.TagBook? = null,
     demo: Boolean,
     hasPerm: Boolean,
     filter: Filter,
@@ -146,6 +151,12 @@ fun BrowseScreen(
     isActiveTab: Boolean = true,
     /** 空库快速建库入口：打开本地文件夹批量扫描 */
     onOpenFolderScan: (() -> Unit)? = null,
+    /** 点击多版本卡片底部胶片条：原地弹出全屏灰底多版本展开浮层 */
+    onExpandVersions: ((Art) -> Unit)? = null,
+    /** 摊开版本模式下点击指定版本：打开详情页并定位到该版本 id */
+    onOpenVersion: ((String, String) -> Unit)? = null,
+    /** 是否全局摊开多版本槽位（由「我的」页面控制） */
+    expandVersions: Boolean = false,
 ) {
     // 滑动多选的状态归库管：网格必须用它的 gridState，否则库算命中/自动滚时用的是另一份滚动位置。
     // compareSelector 用 id：Art 是 data class，但每次重载都是新实例，靠 equals 也能过；
@@ -211,32 +222,32 @@ fun BrowseScreen(
     // 同时清空选择，否则会选中一堆看不见的稿子。
     var searchBarExpanded by remember { mutableStateOf(false) }
     var pendingJumpId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(expandVersions) { if (expandVersions) sel.clear() }
     val months = remember(shown) { buildMonths(shown) }
+    val browseRows = remember(months, expandVersions) { buildBrowseRows(months, expandVersions) }
     val allRows = remember(months) { months.flatMap { m -> m.arts.chunked(3) } }
     // 每行是否是当月第一行：第一行自身带 MonthTitleSlot（高度 = MonthHeaderH），无需额外偏移；
     // 非首行跳转时要往下留出 MonthHeaderH + 8dp，避免卡片顶部被冻结月标头遮挡。
-    val rowIsMonthFirst = remember(months) {
-        months.flatMap { m -> List((m.arts.size + 2) / 3) { it == 0 } }
-    }
+    val rowIsMonthFirst = remember(browseRows) { browseRows.map { it.isMonthFirst } }
     val density0 = androidx.compose.ui.platform.LocalDensity.current
     val jumpOffsetPx = remember(density0) { with(density0) { -(MonthHeaderH + 8.dp).roundToPx() } }
     val hasCleaned = remember(lastCleanedId, arts) { lastCleanedId != null && arts.any { it.id == lastCleanedId } }
-    val cleanedRowIdx = remember(lastCleanedId, allRows) {
-        lastCleanedId?.let { id -> allRows.indexOfFirst { row -> row.any { it.id == id } } }?.takeIf { it >= 0 }
+    val cleanedRowIdx = remember(lastCleanedId, browseRows) {
+        lastCleanedId?.let { id -> browseRows.indexOfFirst { it.containsArt(id) } }?.takeIf { it >= 0 }
     }
     val hasStarred = remember(lastStarredId, arts) {
         lastStarredId != null && arts.any { it.id == lastStarredId && it.starred }
     }
-    val starredRowIdx = remember(lastStarredId, allRows) {
-        lastStarredId?.let { id -> allRows.indexOfFirst { row -> row.any { it.id == id } } }?.takeIf { it >= 0 }
+    val starredRowIdx = remember(lastStarredId, browseRows) {
+        lastStarredId?.let { id -> browseRows.indexOfFirst { it.containsArt(id) } }?.takeIf { it >= 0 }
     }
     LaunchedEffect(filter) {
         if (pendingJumpId == null) listState.scrollToItem(0)
         sel.clear()
     }
-    LaunchedEffect(pendingJumpId, allRows) {
+    LaunchedEffect(pendingJumpId, browseRows) {
         val target = pendingJumpId ?: return@LaunchedEffect
-        val idx = allRows.indexOfFirst { row -> row.any { it.id == target } }
+        val idx = browseRows.indexOfFirst { it.containsArt(target) }
         if (idx >= 0) {
             val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
             listState.scrollToItem(idx, offset)
@@ -410,11 +421,7 @@ fun BrowseScreen(
 
             // 每行属于哪个月。列表里**不再有标头 item**（冻结标头改成浮层原地替换），
             // 所以列表下标 = 行号，这张表的长度就等于行数，气泡与冻结标头都查它。
-            val rowMonth = remember(months) {
-                val out = ArrayList<MonthBlock>(months.size * 4)
-                months.forEach { m -> repeat((m.arts.size + 2) / 3) { out += m } }
-                out
-            }
+            val rowMonth = remember(browseRows) { browseRows.map { it.month } }
             val rowMonthIdx by remember(rowMonth) {
                 androidx.compose.runtime.derivedStateOf {
                     val last = rowMonth.size - 1
@@ -429,6 +436,30 @@ fun BrowseScreen(
             val cellWidthPx = with(density) { ((screenW - 32.dp - 24.dp) / 3f).toPx() }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                val dragMod = if (!expandVersions) {
+                    Modifier.listDragSelect(
+                        state = listState,
+                        cellCount = 3,
+                        isRowKey = { k -> (k as? String)?.startsWith("r:") == true },
+                        rowOfKey = { k -> rowKeyToIndex[k as? String] },
+                        rowCountOf = { allRows.size },
+                        padLeftPx = padLeftPx,
+                        cellWidthPx = cellWidthPx,
+                        onStart = { flat ->
+                            dragActive.value = true
+                            android.util.Log.d("GaoCangGesture", "dragStart")
+                            sel.beginDrag(flat) { artAtFlat(it) }
+                        },
+                        onUpdate = { flat -> sel.dragTo(flat, { artAtFlat(it) }, { id -> idToFlat[id] }) },
+                        onStop = {
+                            dragActive.value = false
+                            android.util.Log.d("GaoCangGesture", "dragStop")
+                            sel.endDrag()
+                        },
+                    )
+                } else {
+                    Modifier
+                }
                 LazyColumn(
                     state = listState,
                     // 顶部不再留白：每个月的标题是真实 item，第一个月那份就压在浮层底下
@@ -441,77 +472,72 @@ fun BrowseScreen(
                     ),
                     modifier = Modifier
                         .fillMaxSize()
-                        .listDragSelect(
-                            state = listState,
-                            cellCount = 3,
-                            isRowKey = { k -> (k as? String)?.startsWith("r:") == true },
-                            rowOfKey = { k -> rowKeyToIndex[k as? String] },
-                            rowCountOf = { allRows.size },
-                            padLeftPx = padLeftPx,
-                            cellWidthPx = cellWidthPx,
-                            onStart = { flat ->
-                                dragActive.value = true
-                                android.util.Log.d("GaoCangGesture", "dragStart")
-                                sel.beginDrag(flat) { artAtFlat(it) }
-                            },
-                            onUpdate = { flat -> sel.dragTo(flat, { artAtFlat(it) }, { id -> idToFlat[id] }) },
-                            onStop = {
-                                dragActive.value = false
-                                android.util.Log.d("GaoCangGesture", "dragStop")
-                                sel.endDrag()
-                            },
-                        ),
+                        .then(dragMod),
                 ) {
-                    months.forEach { m ->
-                        itemsIndexed(
-                            m.arts.chunked(3),
-                            key = { _, row -> "r:${row.first().id}" },
-                        ) { ci, row ->
-                          Column {
+                    itemsIndexed(
+                        browseRows,
+                        key = { _, item -> item.key },
+                    ) { _, item ->
+                        Column {
                             // 每月开头一条真实标题（自带分割线）。
-                            // 之前只有一条细线、月份文字全靠顶部浮层，滚到月中就完全看不到自己在哪个月。
-                            // 现在标题跟着内容一起滚，滚进顶部 44dp 区时被浮层整块盖住——
-                            // 位置与字号一致，所以看上去仍是「文字原地替换」，不会出现两个月份。
-                            if (ci == 0) MonthTitleSlot(m.label, m.count, m.spend)
-                            Row(
-                                Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                row.forEach { a ->
-                                    Box(Modifier.weight(1f)) {
-                                        ArtCard(
-                                            art = a,
-                                            lib = lib,
-                                            selecting = selecting,
-                                            selected = sel.selectedFlag(a.id).value,
-                                            backlinkCount = backlinkCounts[a.id] ?: 0,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            // 长按交给 listDragSelect（它用 detectDragGesturesAfterLongPress 独占），
-                                            // 这里必须 null，否则两边抢 500ms 超时。
-                                            onLongClick = null,
-                                            onClick = {
-                                                if (selecting) sel.toggle(a) else indexById[a.id]?.let(onOpen)
-                                            },
-                                        )
-                                        if (a.id == lastCleanedId && !selecting) {
-                                            Text(
-                                                "上次修改",
-                                                style = T.micro,
-                                                color = OnAccent,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .padding(5.dp)
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(Accent.copy(alpha = 0.92f))
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
+                            if (item.isMonthFirst) MonthTitleSlot(item.month.label, item.month.count, item.month.spend)
+                            when (item) {
+                                is BrowseRow.ArtGridRow -> {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        item.arts.forEach { a ->
+                                            Box(Modifier.weight(1f)) {
+                                                ArtCard(
+                                                    art = a,
+                                                    lib = lib,
+                                                    selecting = selecting,
+                                                    selected = sel.selectedFlag(a.id).value,
+                                                    backlinkCount = backlinkCounts[a.id] ?: 0,
+                                                    onExpandVersions = onExpandVersions?.let { cb -> { cb(a) } },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    // 长按交给 listDragSelect（它用 detectDragGesturesAfterLongPress 独占），
+                                                    // 这里必须 null，否则两边抢 500ms 超时。
+                                                    onLongClick = null,
+                                                    onClick = {
+                                                        if (selecting) sel.toggle(a) else indexById[a.id]?.let(onOpen)
+                                                    },
+                                                )
+                                                if (a.id == lastCleanedId && !selecting) {
+                                                    Text(
+                                                        "上次修改",
+                                                        style = T.micro,
+                                                        color = OnAccent,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .padding(5.dp)
+                                                            .clip(RoundedCornerShape(50))
+                                                            .background(Accent.copy(alpha = 0.92f))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
                                         }
+                                        repeat(3 - item.arts.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
-                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                is BrowseRow.ExpandedArtGroup -> {
+                                    ExpandedVersionGroupCard(
+                                        art = item.art,
+                                        lib = lib,
+                                        isLastCleaned = item.art.id == lastCleanedId,
+                                        onOpenDetail = { indexById[item.art.id]?.let(onOpen) },
+                                        onOpenVersion = { verId ->
+                                            if (onOpenVersion != null) onOpenVersion(item.art.id, verId)
+                                            else indexById[item.art.id]?.let(onOpen)
+                                        },
+                                    )
+                                }
                             }
-                          }
                         }
                     }
                 }
@@ -537,7 +563,7 @@ fun BrowseScreen(
                     onClick = { scope.launch { listState.scrollToItem(0) } },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 20.dp, bottom = 108.dp + navBottom),
+                        .padding(end = 20.dp, bottom = 84.dp + navBottom),
                 )
             }
         }
@@ -563,6 +589,7 @@ fun BrowseScreen(
 
     // 多选时底部换成动作条，替代被隐藏的底部导航 + FAB（浮层，不参与列布局）
     if (selecting) {
+        val openPoster = com.yejing.artvault.LocalOpenPoster.current
         SelectionActions(
             count = sel.count,
             onAssign = { onAssign(sel.items) },
@@ -570,6 +597,7 @@ fun BrowseScreen(
             onDelete = { onDelete(sel.items) },
             onExport = { if (demo) toast(ctx, "演示库不能导出") else confirmExport = true },
             onLink = onBatchLink?.let { cb -> { cb(sel.items) } },
+            onPoster = openPoster?.let { cb -> { cb(sel.items, filter) } },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -585,6 +613,7 @@ internal fun SelectionActions(
     /** 为空则不显示「导出」（文件夹页没有导出这一项） */
     onExport: (() -> Unit)? = null,
     onLink: (() -> Unit)? = null,
+    onPoster: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 和底部导航共用同一块底板（BottomNav.kt 的 BarShell），所以进出多选时网格不跳。
@@ -596,6 +625,7 @@ internal fun SelectionActions(
         onExport = onExport,
         onDelete = onDelete,
         onLink = onLink,
+        onPoster = onPoster,
         modifier = modifier,
     )
 }
@@ -1194,6 +1224,7 @@ private val MonthHeaderH = 34.dp
 
 @Composable
 private fun MonthHeader(label: String, count: Int, spend: Long?) {
+    val hidePrices = com.yejing.artvault.LocalHidePrices.current
     Column(
         Modifier.fillMaxWidth().height(MonthHeaderH),
         verticalArrangement = Arrangement.Bottom,
@@ -1210,7 +1241,7 @@ private fun MonthHeader(label: String, count: Int, spend: Long?) {
             // 月度支出（R6）：和底栏「账本」同一套心智 —— 翻到哪个月就知道那个月花了多少。
             // 该月一件都没记价时 spend 为 null，只留件数，不印 ¥0。
             Text(
-                if (spend != null) "$count 件 · ¥$spend" else "$count 件",
+                if (spend != null) "$count 件 · ${if (hidePrices) "¥****" else "¥$spend"}" else "$count 件",
                 style = T.micro,
                 color = if (spend != null) Amber else Muted,
                 maxLines = 1,
@@ -1257,4 +1288,258 @@ private fun buildMonths(arts: List<Art>): List<MonthBlock> {
         i = j
     }
     return out
+}
+
+/** 稿库列表行：普通 3 列网格行，或「摊开版本」模式下独占一组的完整多版本圆角框。 */
+private sealed interface BrowseRow {
+    val key: String
+    val month: MonthBlock
+    val isMonthFirst: Boolean
+    fun containsArt(id: String): Boolean
+
+    data class ArtGridRow(
+        override val key: String,
+        override val month: MonthBlock,
+        override val isMonthFirst: Boolean,
+        val arts: List<Art>,
+    ) : BrowseRow {
+        override fun containsArt(id: String): Boolean = arts.any { it.id == id }
+    }
+
+    data class ExpandedArtGroup(
+        override val key: String,
+        override val month: MonthBlock,
+        override val isMonthFirst: Boolean,
+        val art: Art,
+    ) : BrowseRow {
+        override fun containsArt(id: String): Boolean = art.id == id
+    }
+}
+
+private fun buildBrowseRows(months: List<MonthBlock>, expandVersions: Boolean): List<BrowseRow> {
+    val out = ArrayList<BrowseRow>(months.size * 4)
+    if (!expandVersions) {
+        months.forEach { m ->
+            m.arts.chunked(3).forEachIndexed { idx, chunk ->
+                out += BrowseRow.ArtGridRow(
+                    key = "r:${chunk.first().id}",
+                    month = m,
+                    isMonthFirst = idx == 0,
+                    arts = chunk,
+                )
+            }
+        }
+        return out
+    }
+    months.forEach { m ->
+        var isFirst = true
+        val pendingSingles = ArrayList<Art>(3)
+        fun flushSingles() {
+            if (pendingSingles.isEmpty()) return
+            val chunk = pendingSingles.toList()
+            pendingSingles.clear()
+            out += BrowseRow.ArtGridRow(
+                key = "r:${chunk.first().id}",
+                month = m,
+                isMonthFirst = isFirst,
+                arts = chunk,
+            )
+            isFirst = false
+        }
+        m.arts.forEach { a ->
+            if (a.versions.size > 1) {
+                flushSingles()
+                out += BrowseRow.ExpandedArtGroup(
+                    key = "g:${a.id}",
+                    month = m,
+                    isMonthFirst = isFirst,
+                    art = a,
+                )
+                isFirst = false
+            } else {
+                pendingSingles += a
+                if (pendingSingles.size == 3) flushSingles()
+            }
+        }
+        flushSingles()
+    }
+    return out
+}
+
+/**
+ * 「摊开版本」模式下的多版本分组框：同槽全部版本平铺在同一个圆角暖色容器内，
+ * 四周留足内边距避免边框切到文字，标题与价格单行防挤压换行。
+ */
+@Composable
+private fun ExpandedVersionGroupCard(
+    art: Art,
+    lib: Library,
+    isLastCleaned: Boolean,
+    onOpenDetail: () -> Unit,
+    onOpenVersion: (String) -> Unit,
+) {
+    val primaryId = art.primary?.id
+    val ordered = remember(art.versions, primaryId) {
+        val pri = art.versions.firstOrNull { it.id == primaryId }
+        val rest = art.versions.filter { it.id != primaryId }
+        if (pri != null) listOf(pri) + rest else art.versions
+    }
+    val rows = remember(ordered) { ordered.chunked(3) }
+    val hidePrices = com.yejing.artvault.LocalHidePrices.current
+    val title = art.title.ifBlank { "未命名" }
+    val price = art.priceTotal
+    val groupShape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp)
+            .clip(groupShape)
+            .background(AccentC.copy(alpha = 0.45f))
+            .border(1.dp, AccentC2, groupShape)
+            .padding(10.dp),
+    ) {
+        // 顶部标题栏：左标题（省略号）+ 右价格/版本数（不换行），点击进入详情
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onOpenDetail)
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = title,
+                style = T.label,
+                fontWeight = FontWeight.SemiBold,
+                color = Paper,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isLastCleaned) {
+                Text(
+                    text = "上次修改",
+                    style = T.micro,
+                    color = OnAccent,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Accent.copy(alpha = 0.92f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+            if (price != null) {
+                if (hidePrices) {
+                    Text("¥****", style = T.num, color = Muted, maxLines = 1, softWrap = false)
+                } else if (price == 0L) {
+                    Text("无偿", style = T.micro, color = Mint, maxLines = 1, softWrap = false)
+                } else {
+                    Text("¥$price", style = T.num, color = Amber, maxLines = 1, softWrap = false)
+                }
+            }
+            Text(
+                text = "${ordered.size} 版",
+                style = T.micro,
+                color = Accent,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CardBg)
+                    .border(0.8.dp, AccentC2, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // 3 列平铺该槽全部版本
+        rows.forEachIndexed { rIdx, rowVers ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (rIdx < rows.lastIndex) 10.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowVers.forEachIndexed { cIdx, ver ->
+                    val globalIdx = rIdx * 3 + cIdx
+                    val isPri = ver.id == primaryId
+                    val verLabel = ver.label.ifBlank { if (isPri) "主图" else "版本 ${globalIdx + 1}" }
+                    val tileShape = RoundedCornerShape(10.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenVersion(ver.id) },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(3f / 4f)
+                                .clip(tileShape)
+                                .background(Brush.linearGradient(listOf(CHigh, CardBg)))
+                                .border(
+                                    width = if (isPri) 1.5.dp else 0.8.dp,
+                                    color = if (isPri) Accent else Outline,
+                                    shape = tileShape,
+                                ),
+                        ) {
+                            if (ver.hasAlpha) CheckerBoard(cell = 8.dp)
+                            AsyncImage(
+                                model = lib.thumb(ver),
+                                contentDescription = verLabel,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (isPri) {
+                                Text(
+                                    text = "主图",
+                                    style = T.micro,
+                                    color = OnAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(5.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Accent.copy(alpha = 0.92f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "${globalIdx + 1}",
+                                    style = T.micro,
+                                    color = Paper,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(5.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(CardBg.copy(alpha = 0.88f))
+                                        .border(0.6.dp, Outline, RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = verLabel,
+                            style = T.micro,
+                            color = OnMid,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                }
+                repeat(3 - rowVers.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
 }

@@ -28,8 +28,8 @@ android {
         applicationId = "com.yejing.artvault"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.0"
+        versionCode = 6
+        versionName = "0.3.0"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -122,6 +122,9 @@ dependencies {
     implementation("com.dragselectcompose:core:3.3.0")
     // 离线中英日 OCR（Bundled 版内置模型，不依赖 GMS 联网下载）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // Shizuku（可选）：免进系统设置一键拉起 / 启动时自动保活「屏幕取字」无障碍服务
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     debugImplementation(libs.androidx.compose.ui.tooling)
