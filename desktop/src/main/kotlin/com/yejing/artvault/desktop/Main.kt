@@ -80,6 +80,7 @@ fun main() = application {
             state.showVersionManagerFor != null ||
             state.showMergeDialog ||
             state.showLinkDialogFor != null ||
+            state.showLinkPairFor != null ||
             state.showDeleteConfirmFor != null ||
             state.activeRoleDetailId != null ||
             state.showCommandPalette ||
@@ -178,6 +179,7 @@ fun main() = application {
                         state.showDeleteConfirmFor != null -> { state.showDeleteConfirmFor = null; true }
                         state.showVersionManagerFor != null -> { state.showVersionManagerFor = null; true }
                         state.showMergeDialog -> { state.showMergeDialog = false; true }
+                        state.showLinkPairFor != null -> { state.showLinkPairFor = null; true }
                         state.showLinkDialogFor != null -> { state.showLinkDialogFor = null; true }
                         state.showAdvancedFilterDialog -> { state.showAdvancedFilterDialog = false; true }
                         state.scopingTagGroupId != null -> { state.scopingTagGroupId = null; true }
@@ -517,6 +519,9 @@ private fun DesktopRootContent(
         }
         state.showLinkDialogFor?.let { ids ->
             DesktopLinkPickerDialog(state, ids) { state.showLinkDialogFor = null }
+        }
+        state.showLinkPairFor?.let { (idA, idB) ->
+            DesktopLinkPairDialog(state, idA, idB) { state.showLinkPairFor = null }
         }
         state.showDeleteConfirmFor?.let { ids ->
             DesktopDeleteConfirmDialog(

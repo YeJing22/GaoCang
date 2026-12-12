@@ -458,11 +458,12 @@ private val DESKTOP_CHECK_ITEMS = listOf(
     ),
     DesktopCheckItemSpec(
         title = "类型 · 归档 · 关系",
-        sub = "一槽一文件 · 角色关系两端都在",
+        sub = "一槽一文件 · 角色关系与双向关联完整",
         isError = false,
         kinds = setOf(
             "稿件文件数与解析数不一致", "文件名与 id 不一致",
             "未知 kind", "系统归档标记未知", "归档与类型不符", "角色关系悬空",
+            "单向关联待补齐",
         ),
     ),
 )
@@ -576,6 +577,19 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                             color = Muted,
                             fontSize = 11.5.sp,
                         )
+                    }
+                    if (r.hasOneWayLinks) {
+                        DButton("一键补齐双向关联", onClick = {
+                            scope.launch {
+                                VaultWatcher.markLocalWrite()
+                                val n = com.yejing.artvault.OperationJournal.run(root, "link", "体检补齐双向关联") {
+                                    com.yejing.artvault.repairOneWayLinks(root, state.arts, state.folders, state.tax)
+                                }
+                                state.reloadAfterLocalWrite()
+                                state.showToast("已补齐 $n 件条目的双向关联")
+                                runCheck()
+                            }
+                        })
                     }
                     if (r.hasDimMismatch) {
                         DButton("一键校正版本尺寸", onClick = {

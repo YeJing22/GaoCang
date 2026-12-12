@@ -3,6 +3,8 @@
 面向约稿收藏与整理场景的**跨端离线稿件管理工具**（Android 原生 Kotlin + Jetpack Compose & Windows Compose Desktop）。  
 所有元数据与原图均以开放的本地文件格式保存在用户自选目录，**零联网、无账号、无云端绑定**，天然适配 Syncthing 等跨设备同步方案。
 
+👉 **安装包下载页（支持国内免翻墙加速直连）**：<https://yejing22.github.io/GaoCang/>（打开即可一键下载最新版 Android `.apk` 与 Windows 绿色便携版 `.zip`）
+
 ## 仓库结构（Monorepo）
 
 ```text
@@ -11,6 +13,7 @@ GaoCang/
 ├── app/                     # Android 原生应用（Kotlin + Jetpack Compose）
 ├── desktop/                 # Windows 桌面端（Compose Multiplatform / Desktop）
 ├── tools/mihuashi-bridge/   # 配套本地浏览器扩展（米画师约稿记录提取助手，Manifest V3）
+├── docs/                    # 官方一键下载落地页（GitHub Pages 自动同步最新 Release）
 └── scripts/                 # Windows 绿色便携版打包脚本（package-desktop.ps1）
 ```
 

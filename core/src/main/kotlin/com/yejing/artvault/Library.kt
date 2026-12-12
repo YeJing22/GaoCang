@@ -30,10 +30,104 @@ data class ArtLink(
     val label: String = "",
 )
 
+/** 成对双向关联预设：[leftLabel] 是左图身份（写在右图指向左图的 link 上），[rightLabel] 是右图身份（写在左图指向右图的 link 上） */
+data class LinkPairPreset(
+    val leftLabel: String,
+    val rightLabel: String,
+    val chipText: String = if (leftLabel == rightLabel) leftLabel else "$leftLabel ⇄ $rightLabel",
+) {
+    val isSymmetric: Boolean get() = leftLabel == rightLabel
+}
+
+fun linkPairPresets(leftKind: ArtKind, rightKind: ArtKind): List<LinkPairPreset> = when {
+    leftKind == ArtKind.Artwork && rightKind == ArtKind.Artwork -> listOf(
+        LinkPairPreset("正稿", "草稿"),
+        LinkPairPreset("正稿", "设定图"),
+        LinkPairPreset("正稿", "公式立绘"),
+        LinkPairPreset("立绘", "服设"),
+        LinkPairPreset("正稿", "赠图"),
+        LinkPairPreset("原图", "色稿"),
+        LinkPairPreset("对图", "对图"),
+        LinkPairPreset("同批次", "同批次"),
+    )
+    leftKind == ArtKind.Artwork && rightKind == ArtKind.NonArt -> listOf(
+        LinkPairPreset("原图", "制品"),
+        LinkPairPreset("正稿", "设定图"),
+        LinkPairPreset("原图", "二创"),
+        LinkPairPreset("原图", "表格"),
+        LinkPairPreset("原图", "捏人"),
+        LinkPairPreset("同批次", "同批次"),
+    )
+    leftKind == ArtKind.NonArt && rightKind == ArtKind.Artwork ->
+        linkPairPresets(ArtKind.Artwork, ArtKind.NonArt).map { p ->
+            LinkPairPreset(p.rightLabel, p.leftLabel)
+        }
+    else -> listOf(
+        LinkPairPreset("原设", "二创"),
+        LinkPairPreset("对图", "对图"),
+        LinkPairPreset("同批次", "同批次"),
+    )
+}
+
+fun singleSideLinkLabels(targetKind: ArtKind, viewerKind: ArtKind): List<String> = when {
+    viewerKind == ArtKind.Artwork && targetKind == ArtKind.Artwork ->
+        listOf("正稿", "草稿", "设定图", "公式立绘", "立绘", "服设", "赠图", "原图", "色稿", "对图", "同批次")
+    targetKind == ArtKind.NonArt ->
+        listOf("制品", "设定图", "二创", "表格", "捏人", "同批次")
+    else ->
+        listOf("原图", "正稿", "立绘", "原设", "二创", "同批次")
+}
+
 fun defaultLinkLabels(fromKind: ArtKind, toKind: ArtKind): List<String> = when {
     fromKind == ArtKind.Artwork && toKind == ArtKind.Artwork -> listOf("设定图", "公式立绘")
     fromKind == ArtKind.NonArt && toKind == ArtKind.NonArt -> emptyList()
     else -> listOf("制品", "表格", "捏人")
+}
+
+private val SYMMETRIC_LINK_LABELS = setOf("对图", "同批次", "同画师", "同系列", "拆分", "差分")
+
+/**
+ * 已知 [otherArt] 单向指向当前条目且标当前条目为 [otherToSelfLabel]（即「当前条目 是 对方 的 [otherToSelfLabel]」），
+ * 反推「对方 是 当前条目 的什么身份」。无法唯一确定时返回 `null`（如对方标我为「正稿」，对方可能是草稿/设定图/赠图）。
+ */
+fun inferInverseLinkLabel(
+    otherToSelfLabel: String,
+    otherArt: Art? = null,
+    folders: FolderBook? = null,
+): String? {
+    val lbl = otherToSelfLabel.trim()
+    if (lbl.isEmpty()) return ""
+    if (lbl in SYMMETRIC_LINK_LABELS) return lbl
+    return when (lbl) {
+        "草稿", "线稿", "设定图", "公式立绘", "赠图", "服设" -> "正稿"
+        "制品", "表格", "捏人", "二创", "色稿" -> "原图"
+        "原图", "原稿" -> {
+            if (otherArt?.rawKind == "derived") "制品"
+            else {
+                val fld = otherArt?.folderId?.let { folders?.byId(it) }
+                when {
+                    fld == null -> null
+                    fld.system == SYS_NON_ART_DERIVED || fld.name == "制品" -> "制品"
+                    fld.system == SYS_NON_ART_SHEET || fld.name == "表格" -> "表格"
+                    fld.system == SYS_NON_ART_PICREW || fld.name == "捏人" -> "捏人"
+                    else -> null
+                }
+            }
+        }
+        else -> null
+    }
+}
+
+/** 未补齐双向前的旧单向反链角标展示文案：能唯一反推则展示反推词，未知词带 `← ` 前缀明确方向。 */
+fun formatBacklinkDisplayLabel(
+    otherToSelfLabel: String,
+    otherArt: Art? = null,
+    folders: FolderBook? = null,
+): String {
+    val inferred = inferInverseLinkLabel(otherToSelfLabel, otherArt, folders)
+    if (inferred != null) return inferred
+    val raw = otherToSelfLabel.trim()
+    return if (raw.isEmpty()) "" else "← $raw"
 }
 
 /** 一个槽位 */
@@ -179,7 +273,7 @@ fun parseArt(text: String): Art? {
         }
         val legacySrc = o.strOrNull("source_art_id")
         if (legacySrc != null && seen.add(legacySrc)) {
-            add(ArtLink(legacySrc, "制品"))
+            add(ArtLink(legacySrc, "原图"))
         }
     }
     val selfMade = o.optBoolean("self_made")

@@ -143,11 +143,12 @@ private val CHECK_ITEMS = listOf(
     ),
     CheckItemSpec(
         title = "类型 · 归档 · 关系",
-        sub = "一槽一文件 · 角色关系两端都在",
+        sub = "一槽一文件 · 角色关系与双向关联完整",
         isError = false,
         kinds = setOf(
             "稿件文件数与解析数不一致", "文件名与 id 不一致",
             "未知 kind", "系统归档标记未知", "归档与类型不符", "角色关系悬空",
+            "单向关联待补齐",
         ),
     ),
 )
@@ -183,8 +184,9 @@ fun DoctorScreen(
     var confirmPurge by remember { mutableStateOf(false) }
     var purging by remember { mutableStateOf(false) }
     var fixingDims by remember { mutableStateOf(false) }
+    var fixingLinks by remember { mutableStateOf(false) }
 
-    BackHandler { if (!purging && !fixingDims) onClose() }
+    BackHandler { if (!purging && !fixingDims && !fixingLinks) onClose() }
 
     LaunchedEffect(root, scanTrigger) {
         running = true
@@ -225,7 +227,7 @@ fun DoctorScreen(
                     .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundIconButton(GI.Back, onClick = { if (!purging && !fixingDims) onClose() }, background = Color.Transparent)
+                RoundIconButton(GI.Back, onClick = { if (!purging && !fixingDims && !fixingLinks) onClose() }, background = Color.Transparent)
                 Spacer(Modifier.width(Space.xxs))
                 Column(Modifier.weight(1f)) {
                     Text("一致性检查", style = T.titleSm, color = Paper)
@@ -463,12 +465,39 @@ fun DoctorScreen(
                     .padding(top = 10.dp, bottom = 20.dp + navBottom),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (r != null && r.hasOneWayLinks) {
+                    DoctorActionButton(
+                        text = if (fixingLinks) "补齐中…" else "补齐双向关联",
+                        fg = Accent,
+                        bg = AccentC,
+                        enabled = !fixingDims && !purging && !fixingLinks,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            fixingLinks = true
+                            scope.launch {
+                                val currentArts = Library(
+                                    artworksDir = File(root, "meta/artworks"),
+                                    thumbsDir = File(root, "thumbs"),
+                                    blobsDir = File(root, "blobs"),
+                                    demo = false,
+                                ).load()
+                                val n = OperationJournal.run(root, "link", "体检补齐双向关联") {
+                                    repairOneWayLinks(root, currentArts, folders, tax)
+                                }
+                                fixingLinks = false
+                                toast(ctx, if (n > 0) "已补齐 $n 件条目的双向关联" else "没有需要补齐的")
+                                if (n > 0) onChanged()
+                                scanTrigger++
+                            }
+                        },
+                    )
+                }
                 if (r != null && r.hasDimMismatch) {
                     DoctorActionButton(
                         text = if (fixingDims) "校正中…" else "校正尺寸",
                         fg = Accent,
                         bg = AccentC,
-                        enabled = !fixingDims && !purging,
+                        enabled = !fixingDims && !purging && !fixingLinks,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             fixingDims = true
@@ -487,17 +516,17 @@ fun DoctorScreen(
                         text = if (purging) "清理中…" else "清理悬空引用",
                         fg = Warn,
                         bg = WarnC,
-                        enabled = !purging && !fixingDims,
+                        enabled = !purging && !fixingDims && !fixingLinks,
                         modifier = Modifier.weight(1f),
                         onClick = { confirmPurge = true },
                     )
                 }
-                if (r == null || (!r.hasDimMismatch && !r.hasDangling)) {
+                if (r == null || (!r.hasDimMismatch && !r.hasDangling && !r.hasOneWayLinks)) {
                     DoctorActionButton(
                         text = "重新体检",
                         fg = OnAccent,
                         bg = Accent,
-                        enabled = !fixingDims && !purging,
+                        enabled = !fixingDims && !purging && !fixingLinks,
                         modifier = Modifier.weight(1f),
                         onClick = { scanTrigger++ },
                     )

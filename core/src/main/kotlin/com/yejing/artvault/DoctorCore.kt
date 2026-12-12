@@ -26,6 +26,7 @@ data class HealthReport(
     val ok: Boolean get() = issues.isEmpty()
     val hasDangling: Boolean get() = issues.any { it.kind.endsWith("引用悬空") }
     val hasDimMismatch: Boolean get() = issues.any { it.kind == "版本尺寸不符" }
+    val hasOneWayLinks: Boolean get() = issues.any { it.kind == "单向关联待补齐" }
 
     fun text(): String = buildString {
         appendLine("稿仓 · 一致性检查")
@@ -145,7 +146,8 @@ suspend fun inspectVaultCore(
         }
     }
 
-    val artIds = arts.mapTo(HashSet()) { it.id }
+    val artById = arts.associateBy { it.id }
+    val artIds = artById.keys
     val trashedArtIds = File(artworkDir, ".trash")
         .listFiles { f -> f.isFile && f.extension == "json" }
         ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
@@ -172,12 +174,23 @@ suspend fun inspectVaultCore(
             if (a.priceTotal != null) add("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
         }
         a.links.forEach { l ->
-            if (l.targetId !in artIds) {
+            val target = artById[l.targetId]
+            if (target == null) {
                 if (l.targetId in trashedArtIds) {
                     add("关联目标在回收站", "稿件 $label → target_id=${l.targetId}（恢复后自动生效）")
                 } else {
                     add("关联引用悬空", "稿件 $label → target_id=${l.targetId} 已永久不存在")
                 }
+            } else if (target.links.none { it.targetId == a.id }) {
+                val targetTitle = target.title.takeIf { it.isNotBlank() }?.take(14) ?: "未命名"
+                val fwdDesc = l.label.ifBlank { "无标签" }
+                val inferred = inferInverseLinkLabel(l.label, a, folders)
+                val revDesc = when {
+                    inferred == null -> "无标签（原向：$fwdDesc，补齐后可点角标微调）"
+                    inferred.isEmpty() -> "无标签"
+                    else -> "「$inferred」"
+                }
+                add("单向关联待补齐", "$label →「$targetTitle」($fwdDesc) 缺反向关联，可补齐为 $revDesc")
             }
         }
 
@@ -360,6 +373,47 @@ suspend fun fixVersionDimensionsCore(
         }
     }
     fixed
+}
+
+/**
+ * 一键将全库残缺的单向关联补齐为双向互链（同时顺手将旧 `source_art_id` 升级写入 `links[]`）：
+ * - 能由 [inferInverseLinkLabel] 唯一反推的关系词（如 草稿→正稿、设定图→正稿、制品→原图、对图→对图）自动填入对应反向词；
+ * - 无法唯一反推的词补为空标签 `""`（建立合法双向链接后可在详情页点「设标签」微调）。
+ * 返回实际写盘更新的文件数。
+ */
+suspend fun repairOneWayLinks(
+    root: File,
+    arts: List<Art>,
+    folders: FolderBook,
+    tax: Taxonomy? = null,
+): Int = withContext(Dispatchers.IO) {
+    val artById = arts.associateBy { it.id }
+    val artworkDir = File(root, "meta/artworks")
+    val additionsByArt = LinkedHashMap<String, MutableList<ArtLink>>()
+
+    arts.forEach { a ->
+        if (a.links.isEmpty()) return@forEach
+        val selfFile = File(artworkDir, "${a.id}.json")
+        val hasLegacySourceKey = runCatching {
+            selfFile.isFile && selfFile.readText(Charsets.UTF_8).contains("\"source_art_id\"")
+        }.getOrDefault(false)
+        if (hasLegacySourceKey) {
+            additionsByArt.getOrPut(a.id) { ArrayList() }.addAll(a.links)
+        }
+        a.links.forEach { l ->
+            val target = artById[l.targetId] ?: return@forEach
+            if (target.links.none { it.targetId == a.id }) {
+                val revLabel = inferInverseLinkLabel(l.label, a, folders).orEmpty()
+                additionsByArt.getOrPut(target.id) { ArrayList() }.add(ArtLink(a.id, revLabel))
+            }
+        }
+    }
+
+    var updated = 0
+    additionsByArt.forEach { (artId, linksToAdd) ->
+        if (ArtworkCommands.addLinks(root, artId, linksToAdd, tax)) updated++
+    }
+    updated
 }
 
 /** 账单明细 CSV 导出（UTF-8 BOM + RFC 4180 转义，走原子替换落盘） */

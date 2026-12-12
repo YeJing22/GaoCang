@@ -136,7 +136,8 @@ fun CaptureScreen(
     var selfMade by remember { mutableStateOf(false) }
     var showArtistPicker by remember { mutableStateOf(false) }
     var showLinkPicker by remember { mutableStateOf(false) }
-    var pendingLinks by remember { mutableStateOf<List<Pair<ArtLink, Boolean>>>(emptyList()) }
+    // Triple(targetId, labelForTarget, labelForSelf)
+    var pendingLinks by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var platform by remember { mutableStateOf(if (kind == ArtKind.Artwork) draft?.platform.orEmpty() else "") }
     var price by remember { mutableStateOf(if (kind == ArtKind.Artwork) (draft?.price?.toString() ?: "") else "") }
     val guessedDate = remember(items) { guessDate(items) }
@@ -173,18 +174,33 @@ fun CaptureScreen(
                 else arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
                 val res = if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
                 else importMedia(ctx, r0, items, form, artists, tags, known, tax)
-                val reversePending = pendingLinks.filter { it.second }.map { it.first }
-                if (res.createdIds.isNotEmpty() && reversePending.isNotEmpty()) {
+                if (res.createdIds.isNotEmpty() && (sourceArt != null || pendingLinks.isNotEmpty())) {
+                    val chosenFolder = if (curKind == ArtKind.Artwork) folderId else nonArtFolderId
+                    val selfRoleLabel = if (curKind == ArtKind.NonArt) {
+                        folders.byId(chosenFolder)?.name?.takeIf { it.isNotBlank() } ?: "制品"
+                    } else ""
                     runCatching {
-                        OperationJournal.run(r0, "link", "建档反向关联") {
-                            reversePending.forEach { l ->
-                                ArtworkCommands.addLinks(
-                                    r0,
-                                    l.targetId,
-                                    res.createdIds.map { ArtLink(it, l.label) },
-                                    tax,
-                                )
+                        OperationJournal.run(r0, "link", "建档双向关联") {
+                            var okCount = 0
+                            if (sourceArt != null) {
+                                if (ArtworkCommands.addLinks(
+                                        r0,
+                                        sourceArt.id,
+                                        res.createdIds.map { ArtLink(it, selfRoleLabel) },
+                                        tax,
+                                    )
+                                ) okCount++
                             }
+                            pendingLinks.forEach { (targetId, _, labelForSelf) ->
+                                if (ArtworkCommands.addLinks(
+                                        r0,
+                                        targetId,
+                                        res.createdIds.map { ArtLink(it, labelForSelf) },
+                                        tax,
+                                    )
+                                ) okCount++
+                            }
+                            okCount > 0
                         }
                     }
                 }
@@ -219,7 +235,6 @@ fun CaptureScreen(
     fun save(oneSlot: Boolean) {
         if (root == null) return
         val chosenFolder = if (isArtwork) folderId else nonArtFolderId
-        val linkLabel = if (isNonArt) folders.byId(chosenFolder)?.name.orEmpty() else ""
         busy = true
         err = null
         val curShareMap = if (isArtwork && !selfMade && artistList.size >= 2) {
@@ -243,8 +258,12 @@ fun CaptureScreen(
             tags = tagList(tagStr).distinct(),
             kind = curKind,
             links = buildList {
-                sourceArt?.let { add(ArtLink(it.id, linkLabel)) }
-                pendingLinks.filter { !it.second }.forEach { (l, _) -> add(l) }
+                sourceArt?.let { src ->
+                    add(ArtLink(src.id, if (src.kind == ArtKind.Artwork) "原图" else ""))
+                }
+                pendingLinks.forEach { (tid, lblForTarget, _) ->
+                    add(ArtLink(tid, lblForTarget))
+                }
             }.associateBy { it.targetId }.values.toList(),
         )
         scope.launch {
@@ -751,21 +770,14 @@ fun CaptureScreen(
             folders = folders,
             prefs = prefs,
             onClose = { showLinkPicker = false },
-            onConfirm = { links, reverse, revLbl ->
+            onConfirm = { targetIds, labelForTargets, labelForSources ->
                 showLinkPicker = false
-                val merged = LinkedHashMap<Pair<String, Boolean>, ArtLink>()
-                pendingLinks.forEach { (l, rev) -> merged[l.targetId to rev] = l }
-                if (revLbl != null) {
-                    links.forEach { l ->
-                        val fwdLbl = if (reverse) revLbl else l.label
-                        val backLbl = if (reverse) l.label else revLbl
-                        merged[l.targetId to false] = ArtLink(l.targetId, fwdLbl)
-                        merged[l.targetId to true] = ArtLink(l.targetId, backLbl)
-                    }
-                } else {
-                    links.forEach { l -> merged[l.targetId to reverse] = l }
+                val merged = LinkedHashMap<String, Triple<String, String, String>>()
+                pendingLinks.forEach { t -> merged[t.first] = t }
+                targetIds.forEach { tid ->
+                    merged[tid] = Triple(tid, labelForTargets, labelForSources)
                 }
-                pendingLinks = merged.entries.map { (k, v) -> v to k.second }
+                pendingLinks = merged.values.toList()
             },
         )
         if (showLinkPicker) {

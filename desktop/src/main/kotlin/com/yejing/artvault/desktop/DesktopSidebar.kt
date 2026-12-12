@@ -37,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import org.jetbrains.skia.Image as SkiaImage
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isAltPressed
@@ -134,6 +136,13 @@ fun DesktopSidebar(
     var prompt by remember { mutableStateOf<SidebarPrompt?>(null) }
     var showToolbox by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    val brandIconBmp = remember {
+        runCatching {
+            DesktopVaultState::class.java.getResourceAsStream("/gaocang.png")?.use { stream ->
+                SkiaImage.makeFromEncoded(stream.readBytes()).toComposeImageBitmap()
+            }
+        }.getOrNull()
+    }
 
     // ── 64dp 折叠图标轨模式 ──
     if (state.sidebarCollapsed) {
@@ -158,11 +167,15 @@ fun DesktopSidebar(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Accent)
+                    .background(if (brandIconBmp != null) Color.Transparent else Accent)
                     .clickable { state.toggleSidebarCollapsed() },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("稿", color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                if (brandIconBmp != null) {
+                    Image(brandIconBmp, "稿仓", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                } else {
+                    Text("稿", color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
             DIconButton(
                 icon = DI.Command,
@@ -242,10 +255,14 @@ fun DesktopSidebar(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Accent),
+                            .background(if (brandIconBmp != null) Color.Transparent else Accent),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("稿", color = OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        if (brandIconBmp != null) {
+                            Image(brandIconBmp, "稿仓", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Text("稿", color = OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {

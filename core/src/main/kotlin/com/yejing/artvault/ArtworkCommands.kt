@@ -860,7 +860,7 @@ object ArtworkCommands {
         }
         val legacy = o.strOrNull("source_art_id")
         if (legacy != null && seen.add(legacy)) {
-            add(ArtLink(legacy, "制品"))
+            add(ArtLink(legacy, "原图"))
         }
     }
 
@@ -947,6 +947,65 @@ object ArtworkCommands {
             writeLinksToJson(o, artId, next)
             commit(root, artId, o, tax)
         }.getOrDefault(false)
+    }
+
+    /**
+     * 强制双向建立或更新关联：
+     * - 对每个 `srcId` 写入指向所有 `dstIds` 的出链，标签为 [labelForDst]（即右图在左图眼里的身份）；
+     * - 对每个 `dstId` 写入指向所有 `srcIds` 的出链，标签为 [labelForSrc]（即左图在右图眼里的身份）。
+     * 返回实际写盘更新的文件数。
+     */
+    suspend fun linkBidirectional(
+        root: File,
+        srcIds: List<String>,
+        dstIds: List<String>,
+        labelForDst: String,
+        labelForSrc: String,
+        tax: Taxonomy? = null,
+    ): Int = withContext(Dispatchers.IO) {
+        val cleanSrc = srcIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanDst = dstIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanSrc.isEmpty() || cleanDst.isEmpty()) return@withContext 0
+        val dstLinks = cleanDst.map { ArtLink(it, labelForDst.trim()) }
+        val srcLinks = cleanSrc.map { ArtLink(it, labelForSrc.trim()) }
+        var changed = 0
+        changed += batchAddLinks(root, cleanSrc, dstLinks, tax)
+        changed += batchAddLinks(root, cleanDst, srcLinks, tax)
+        changed
+    }
+
+    /** 双向解除一对条目之间的正反向关联（两边任一存在即清除）。 */
+    suspend fun unlinkBidirectional(
+        root: File,
+        artAId: String,
+        artBId: String,
+        tax: Taxonomy? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val a = removeLink(root, artAId, artBId, tax)
+        val b = removeLink(root, artBId, artAId, tax)
+        a || b
+    }
+
+    /** 清空某条目与全库其他条目的所有双向关联（同时清除自身的 `links` 与其他条目指向它的反链）。 */
+    suspend fun clearAllLinksBidirectional(
+        root: File,
+        artId: String,
+        tax: Taxonomy? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (artId.isBlank()) return@withContext false
+        var anyChanged = setLinks(root, artId, emptyList(), tax)
+        val live = dir(root)
+        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext anyChanged
+        files.forEach { f ->
+            val selfId = f.nameWithoutExtension
+            if (selfId == artId) return@forEach
+            runCatching {
+                val raw = f.readText()
+                if (!raw.contains(artId)) return@runCatching
+                if (removeLink(root, selfId, artId, tax)) anyChanged = true
+            }
+        }
+        anyChanged
     }
 
     /** 把普通稿件转为非稿件（归入指定非稿件二级分类，保留世界观/角色/标签/备注/时间/关联，清画师与价格）。 */

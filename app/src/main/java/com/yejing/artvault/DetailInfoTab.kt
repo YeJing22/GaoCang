@@ -776,8 +776,8 @@ internal fun InfoTab(
         }
 
         // ── 关联条目卡片（按对方条目合并去重，消除「出链 / 反向链接」双重展示冗余） ──
-        val mergedLinks = remember(outgoingLinks, backlinks) {
-            mergeResolvedLinks(outgoingLinks, backlinks)
+        val mergedLinks = remember(outgoingLinks, backlinks, folders) {
+            mergeResolvedLinks(outgoingLinks, backlinks, folders)
         }
         val totalLinks = mergedLinks.size
         Spacer(Modifier.height(Space.l))
@@ -897,22 +897,23 @@ internal fun InfoTab(
     }
 
     editingLink?.let { link ->
-        val origFrom = if (link.outgoing) art else link.art
-        val origTo = if (link.outgoing) link.art else art
-        val existingRev = origTo.links.firstOrNull { it.targetId == origFrom.id }
-        LinkTwoArtsDialog(
-            artA = origFrom,
-            artB = origTo,
+        val (initLeft, initRight) = remember(art, link, folders) {
+            resolveEditInitialLabels(art, link, folders)
+        }
+        LinkRelationDialog(
+            sourceArts = listOf(art),
+            targetArts = listOf(link.art),
             lib = lib,
             allArts = allArts,
-            initialLabel = link.label,
-            initialReverseLabel = existingRev?.label,
-            title = "修改关系",
+            folders = folders,
+            initialLeftLabel = initLeft,
+            initialRightLabel = initRight,
+            title = "修改关联标签",
             confirmText = "保存",
             onDismiss = { editingLink = null },
-            onConfirm = { newFromId, _, newLabel, revLabel ->
+            onConfirm = { leftLabelForSelf, rightLabelForOther ->
                 editingLink = null
-                onEditLinkLabel(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id, revLabel)
+                onEditLinkLabel(art.id, link.art.id, rightLabelForOther, false, leftLabelForSelf)
             },
         )
     }

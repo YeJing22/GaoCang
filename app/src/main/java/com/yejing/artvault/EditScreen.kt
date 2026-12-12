@@ -454,12 +454,16 @@ fun EditScreen(
                 )
 
                 Spacer(Modifier.height(Space.l))
-                val backCount = remember(arts, art.id) {
-                    arts.count { other -> other.links.any { it.targetId == art.id } }
+                val totalLinkedCount = remember(arts, art.id, art.links) {
+                    val ids = art.links.mapTo(HashSet()) { it.targetId }
+                    arts.forEach { other ->
+                        if (other.id != art.id && other.links.any { it.targetId == art.id }) ids += other.id
+                    }
+                    ids.size
                 }
                 val linkSummary = when {
-                    art.links.isEmpty() && backCount == 0 -> "顺手关联设定图、公式立绘或制品（不丢当前编辑）"
-                    else -> "已关联 ${art.links.size + backCount} 条，点击继续关联"
+                    totalLinkedCount == 0 -> "顺手关联草稿、设定图、公式立绘或制品（不丢当前编辑）"
+                    else -> "已双向关联 $totalLinkedCount 条，点击继续关联"
                 }
                 Row(
                     Modifier
@@ -726,55 +730,27 @@ fun EditScreen(
             folders = folders,
             prefs = prefs,
             onClose = { showLinkPicker = false },
-            onConfirm = { links, reverse, revLbl ->
+            onConfirm = { targetIds, labelForTargets, labelForSources ->
                 showLinkPicker = false
                 scope.launch {
                     withContext(kotlinx.coroutines.NonCancellable) {
                         val done = withContext(Dispatchers.IO) {
                             runCatching {
-                                val opTitle = when {
-                                    revLbl != null -> "双向关联 ${links.size} 项"
-                                    reverse -> "反向关联 ${links.size} 项"
-                                    else -> "添加 ${links.size} 条关联"
-                                }
-                                OperationJournal.run(root, "link", opTitle) {
-                                    if (revLbl != null) {
-                                        var okCount = 0
-                                        val fwdLinks = links.map { l ->
-                                            ArtLink(l.targetId, if (reverse) revLbl else l.label)
-                                        }
-                                        if (ArtworkCommands.addLinks(root, art.id, fwdLinks, tax)) okCount++
-                                        links.forEach { l ->
-                                            val backLbl = if (reverse) l.label else revLbl
-                                            if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, backLbl)), tax)) {
-                                                okCount++
-                                            }
-                                        }
-                                        okCount
-                                    } else if (reverse) {
-                                        var okCount = 0
-                                        links.forEach { l ->
-                                            if (ArtworkCommands.addLinks(root, l.targetId, listOf(ArtLink(art.id, l.label)), tax)) {
-                                                okCount++
-                                            }
-                                        }
-                                        okCount
-                                    } else {
-                                        ArtworkCommands.batchAddLinks(root, listOf(art.id), links, tax)
-                                    }
+                                OperationJournal.run(root, "link", "双向关联 ${targetIds.size} 项") {
+                                    ArtworkCommands.linkBidirectional(
+                                        root = root,
+                                        srcIds = listOf(art.id),
+                                        dstIds = targetIds,
+                                        labelForDst = labelForTargets,
+                                        labelForSrc = labelForSources,
+                                        tax = tax,
+                                    )
                                 }
                             }.getOrDefault(0)
                         }
                         withContext(Dispatchers.Main.immediate) {
                             if (done > 0) {
-                                toast(
-                                    ctx,
-                                    when {
-                                        revLbl != null -> "已双向关联 ${links.size} 项"
-                                        reverse -> "已反向关联 $done 项到本稿"
-                                        else -> "已关联 ${links.size} 项"
-                                    },
-                                )
+                                toast(ctx, "已双向关联 ${targetIds.size} 项")
                                 onLinksChanged()
                             } else {
                                 toast(ctx, "关联失败")

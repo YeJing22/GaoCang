@@ -922,8 +922,23 @@ fun DesktopGridPane(
                                     onClick = { dockMore = false; state.selectAllVisible() },
                                 )
                                 if (selList.isNotEmpty()) {
+                                    if (selList.size == 2) {
+                                        DropdownMenuItem(
+                                            text = { Text("互相关联这 2 件…", color = Accent, fontSize = 12.sp) },
+                                            onClick = {
+                                                dockMore = false
+                                                state.showLinkPairFor = selList[0] to selList[1]
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
-                                        text = { Text("批量建立双向关联…", color = Paper, fontSize = 12.sp) },
+                                        text = {
+                                            Text(
+                                                if (selList.size == 2) "关联到其他条目…" else "批量建立双向关联…",
+                                                color = Paper,
+                                                fontSize = 12.sp,
+                                            )
+                                        },
                                         onClick = { dockMore = false; state.showLinkDialogFor = selList },
                                     )
                                     if (hasArtwork && state.folders.nonArtFolders.isNotEmpty()) {
@@ -1338,6 +1353,16 @@ private fun DesktopArtCard(
                     state.showVersionManagerFor = art.id
                 },
             )
+            if (art.id in state.selectedIds && state.selectedIds.size == 2) {
+                DropdownMenuItem(
+                    text = { Text("互相关联这 2 件…", color = Accent, fontSize = 12.5.sp) },
+                    onClick = {
+                        contextMenuOpen = false
+                        val two = state.selectedIds.toList()
+                        if (two.size == 2) state.showLinkPairFor = two[0] to two[1]
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("添加关联…", color = Paper, fontSize = 12.5.sp) },
                 onClick = {

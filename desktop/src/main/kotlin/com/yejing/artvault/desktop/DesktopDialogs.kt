@@ -49,18 +49,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
-import com.yejing.artvault.ArtLink
 import com.yejing.artvault.Dates
+import com.yejing.artvault.FolderBook
 import com.yejing.artvault.FolderImportOptions
 import com.yejing.artvault.FolderScanSummary
 import com.yejing.artvault.ImportForm
 import com.yejing.artvault.KindFilter
+import com.yejing.artvault.SYS_NON_ART_DERIVED
+import com.yejing.artvault.SYS_NON_ART_PICREW
+import com.yejing.artvault.SYS_NON_ART_SHEET
 import com.yejing.artvault.VerEdit
 import com.yejing.artvault.artistPool
-import com.yejing.artvault.defaultLinkLabels
 import com.yejing.artvault.formatFileSize
+import com.yejing.artvault.inferInverseLinkLabel
+import com.yejing.artvault.linkPairPresets
 import com.yejing.artvault.preScanLocalFolder
+import com.yejing.artvault.singleSideLinkLabels
 import com.yejing.artvault.tagPool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -667,7 +673,7 @@ fun DesktopFolderScanDialog(
     }
 }
 
-// ── 3. 版本管理弹窗 ──────────────────────────────────────────────────────
+// ── 3. 版本管理弹窗（含追加 / 拆出为独立新稿 / 并入其他已有稿件） ──────────────
 
 @Composable
 fun DesktopVersionManagerDialog(
@@ -684,21 +690,48 @@ fun DesktopVersionManagerDialog(
         }
     }
     var splitPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pickingMoveTarget by remember { mutableStateOf(false) }
+
+    if (pickingMoveTarget && splitPicks.isNotEmpty() && splitPicks.size < art.versions.size) {
+        DesktopMoveVersionsTargetModal(
+            state = state,
+            srcArt = art,
+            verIds = splitPicks.toList(),
+            onBack = { pickingMoveTarget = false },
+            onConfirmTarget = { dstArtId ->
+                state.moveVersionsToExistingArt(art.id, dstArtId, splitPicks.toList())
+                onDismiss()
+            },
+        )
+        return
+    }
 
     DModalCard(
         title = "版本管理 · ${art.title.ifBlank { "未命名" }}",
-        subtitle = "调整版本名称、排序、主图，或拆出版本 / 追加新版本",
+        subtitle = "调整版本名称、排序、主图，或勾选部分版本拆出为新稿 / 并入其他已有稿件",
         onDismiss = onDismiss,
-        widthDp = 640,
+        widthDp = 680,
     ) {
         LazyColumn(
-            modifier = Modifier.heightIn(max = 380.dp),
+            modifier = Modifier.heightIn(max = 390.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(edits, key = { _, e -> e.uid }) { idx, e ->
                 val ver = art.versions.firstOrNull { it.id == e.id || it.blob == e.blob }
-                val thumb = ver?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
+                val blobFile = ver?.let { state.lib?.blob(it) }
+                val thumb = ver?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: blobFile }
                 val bmp = rememberThumbBitmap(thumb)
+                val metaLine = remember(ver, blobFile) {
+                    if (ver == null) ""
+                    else buildList {
+                        if (ver.w > 0 && ver.h > 0) add("${ver.w}×${ver.h}")
+                        if (ver.ext.isNotBlank()) add(ver.ext.uppercase())
+                        if (ver.hasAlpha) add("透明底")
+                        blobFile?.takeIf { it.isFile }?.length()?.let { len ->
+                            formatFileSize(len).takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }.joinToString(" · ")
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -711,12 +744,17 @@ fun DesktopVersionManagerDialog(
                     Box(Modifier.size(54.dp).clip(RoundedCornerShape(6.dp)).background(CardBg)) {
                         if (bmp != null) Image(bmp, e.label, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
-                    DTextField(
-                        value = e.label,
-                        onValueChange = { edits[idx] = e.copy(label = it) },
-                        placeholder = "版本名",
-                        modifier = Modifier.weight(1f),
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        DTextField(
+                            value = e.label,
+                            onValueChange = { edits[idx] = e.copy(label = it) },
+                            placeholder = "版本名（如：带背景 / 透明底 / 无字）",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (metaLine.isNotEmpty()) {
+                            Text(metaLine, color = Muted, fontSize = 10.5.sp, maxLines = 1)
+                        }
+                    }
                     DChip(if (idx == 0) "主图★" else "设主图", idx == 0) {
                         if (idx > 0) {
                             val item = edits.removeAt(idx)
@@ -733,7 +771,7 @@ fun DesktopVersionManagerDialog(
                     })
                     if (edits.size > 1 && e.id.isNotBlank()) {
                         val picked = e.id in splitPicks
-                        DChip(if (picked) "已勾拆" else "拆出", picked) {
+                        DChip(if (picked) "已勾选" else "勾选", picked) {
                             splitPicks = if (picked) splitPicks - e.id else splitPicks + e.id
                         }
                     }
@@ -742,6 +780,7 @@ fun DesktopVersionManagerDialog(
                         tint = if (edits.size > 1) Warn else Muted,
                         onClick = {
                             if (edits.size > 1) {
+                                splitPicks = splitPicks - e.id
                                 edits.removeAt(idx)
                             }
                         },
@@ -751,6 +790,7 @@ fun DesktopVersionManagerDialog(
         }
 
         Spacer(Modifier.height(14.dp))
+        val canMoveOrSplit = splitPicks.isNotEmpty() && splitPicks.size < art.versions.size && splitPicks.size < edits.size
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DButton("+ 追加新版本", onClick = {
                 val picked = DesktopOsActions.pickImageFiles("选择要追加的版本图片")
@@ -761,10 +801,13 @@ fun DesktopVersionManagerDialog(
                     onDismiss()
                 }
             })
-            if (splitPicks.isNotEmpty() && splitPicks.size < art.versions.size) {
-                DButton("拆出已勾 (${splitPicks.size})", onClick = {
+            if (canMoveOrSplit) {
+                DButton("拆出为新稿 (${splitPicks.size})", onClick = {
                     state.splitVersionsOut(art.id, splitPicks.toList())
                     onDismiss()
+                })
+                DButton("并入其他稿件 (${splitPicks.size})…", onClick = {
+                    pickingMoveTarget = true
                 })
             }
             Spacer(Modifier.weight(1f))
@@ -774,6 +817,151 @@ fun DesktopVersionManagerDialog(
                 state.saveVersions(art.id, edits.toList(), 0, hasDeletion)
                 onDismiss()
             })
+        }
+    }
+}
+
+@Composable
+private fun DesktopMoveVersionsTargetModal(
+    state: DesktopVaultState,
+    srcArt: Art,
+    verIds: List<String>,
+    onBack: () -> Unit,
+    onConfirmTarget: (dstArtId: String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var kindFilter by remember { mutableStateOf(KindFilter.All) }
+    var sameRoleOnly by remember { mutableStateOf(false) }
+    var targetArtId by remember { mutableStateOf<String?>(null) }
+
+    val srcRoles = remember(srcArt.roleIds) { srcArt.roleIds.toHashSet() }
+    val poolWithoutSelf = remember(state.arts, srcArt.id) { state.arts.filter { it.id != srcArt.id } }
+    val sameRoleCount = remember(poolWithoutSelf, srcRoles) {
+        if (srcRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in srcRoles } }
+    }
+
+    val candidates = remember(poolWithoutSelf, query, kindFilter, sameRoleOnly, srcRoles) {
+        val q = query.trim().lowercase()
+        poolWithoutSelf.asSequence()
+            .filter { a ->
+                (kindFilter == KindFilter.All ||
+                    (kindFilter == KindFilter.Artwork && a.kind == ArtKind.Artwork) ||
+                    (kindFilter == KindFilter.NonArt && a.kind == ArtKind.NonArt)) &&
+                    (!sameRoleOnly || srcRoles.isEmpty() || a.roleIds.any { it in srcRoles }) &&
+                    (q.isEmpty() || state.names.searchText(a, state.tax).contains(q))
+            }
+            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+            .take(160)
+            .toList()
+    }
+
+    val selectedTarget = remember(targetArtId, state.arts) {
+        targetArtId?.let { id -> state.arts.firstOrNull { it.id == id } }
+    }
+    val srcName = srcArt.title.ifBlank { "未命名" }
+
+    DModalCard(
+        title = "将 ${verIds.size} 个版本并入其他稿件",
+        subtitle = if (selectedTarget != null) {
+            "即将从「$srcName」移入「${selectedTarget.title.ifBlank { "未命名" }}」（源稿保留剩余 ${srcArt.versions.size - verIds.size} 版，可按 Ctrl+Z 撤销）"
+        } else {
+            "选择要接收这 ${verIds.size} 个版本的目标条目（源稿「$srcName」仍保留其余 ${srcArt.versions.size - verIds.size} 个版本）"
+        },
+        onDismiss = onBack,
+        widthDp = 700,
+    ) {
+        DTextField(query, { query = it }, "搜索目标标题、角色、画师、标签…", modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            KindFilter.entries.forEach { k ->
+                DChip(k.label, kindFilter == k) { kindFilter = k }
+            }
+            if (sameRoleCount > 0) {
+                DChip("同角色 ($sameRoleCount)", sameRoleOnly) { sameRoleOnly = !sameRoleOnly }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            modifier = Modifier.fillMaxWidth().height(350.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 8.dp),
+        ) {
+            items(candidates, key = { it.id }) { a ->
+                val sel = a.id == targetArtId
+                val sameRole = srcRoles.isNotEmpty() && a.roleIds.any { it in srcRoles }
+                val pv = a.primary
+                val tf = pv?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
+                val bmp = rememberThumbBitmap(tf)
+                val badgeText = when {
+                    a.kind == ArtKind.NonArt -> state.folders.byId(a.folderId)?.name ?: "非稿件"
+                    !sameRoleOnly && sameRole -> "同角色"
+                    else -> null
+                }
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (sel) AccentC else CHigh)
+                        .border(if (sel) 2.dp else 1.dp, if (sel) Accent else OutlineSoft, RoundedCornerShape(10.dp))
+                        .clickable { targetArtId = if (sel) null else a.id }
+                        .padding(6.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Ink)) {
+                        if (bmp != null) Image(bmp, a.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        if (badgeText != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Ink60)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    badgeText,
+                                    color = if (badgeText == "同角色") Amber else Paper,
+                                    fontSize = 9.5.sp,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Ink60)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text("${a.versions.size}版", color = Paper, fontSize = 9.5.sp)
+                        }
+                        if (sel) {
+                            DCheckCircle(
+                                checked = true,
+                                onClick = { targetArtId = null },
+                                size = 18.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(a.title.ifBlank { "未命名" }, color = Paper, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Dates.datePart(a.receivedAt), color = Muted, fontSize = 10.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+            DButton("← 返回版本列表", onClick = onBack)
+            Spacer(Modifier.width(8.dp))
+            DButton(
+                text = if (selectedTarget == null) "请选择目标条目" else "确认并入「${selectedTarget.title.ifBlank { "未命名" }}」",
+                primary = true,
+                enabled = selectedTarget != null,
+                onClick = { selectedTarget?.let { onConfirmTarget(it.id) } },
+            )
         }
     }
 }
@@ -842,9 +1030,50 @@ fun DesktopMergeDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
     }
 }
 
-// ── 5. 缩略图多选双向关联工作台（统一无箭头「A 是 B 的…」主从预览） ──────────
+// ── 5. 两步式双向关联工作台 + 双卡片实时角标预览与成对关系弹窗 ──────────────────
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun desktopInferCreatePairLabels(
+    sources: List<Art>,
+    targets: List<Art>,
+    folders: FolderBook,
+): Pair<String, String> {
+    if (sources.isEmpty() || targets.isEmpty()) return "" to ""
+    val srcAllArtwork = sources.all { it.kind == ArtKind.Artwork }
+    val srcAllNonArt = sources.all { it.kind == ArtKind.NonArt }
+    val dstAllArtwork = targets.all { it.kind == ArtKind.Artwork }
+    val dstAllNonArt = targets.all { it.kind == ArtKind.NonArt }
+
+    fun nonArtRole(items: List<Art>): String? {
+        val flds = items.mapNotNull { it.folderId?.let(folders::byId) }.distinctBy { it.id }
+        val f = flds.singleOrNull() ?: return null
+        return when {
+            f.system == SYS_NON_ART_DERIVED || f.name == "制品" -> "制品"
+            f.system == SYS_NON_ART_SHEET || f.name == "表格" -> "表格"
+            f.system == SYS_NON_ART_PICREW || f.name == "捏人" -> "捏人"
+            else -> null
+        }
+    }
+
+    if (srcAllArtwork && dstAllNonArt) {
+        nonArtRole(targets)?.let { role -> return "原图" to role }
+    } else if (srcAllNonArt && dstAllArtwork) {
+        nonArtRole(sources)?.let { role -> return role to "原图" }
+    }
+    return "" to ""
+}
+
+private fun desktopCustomLinkPool(arts: List<Art>, exclude: Set<String>): List<String> =
+    arts.asSequence()
+        .flatMap { it.links.asSequence() }
+        .map { it.label.trim() }
+        .filter { it.isNotEmpty() && it !in exclude }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedByDescending { it.value }
+        .map { it.key }
+        .take(12)
+
 @Composable
 fun DesktopLinkPickerDialog(
     state: DesktopVaultState,
@@ -853,120 +1082,140 @@ fun DesktopLinkPickerDialog(
 ) {
     var query by remember { mutableStateOf("") }
     var kindFilter by remember { mutableStateOf(KindFilter.All) }
-    var label by remember { mutableStateOf("设定图") }
-    var reverseDirection by remember { mutableStateOf(false) }
-    var bidirectional by remember { mutableStateOf(false) }
-    var reverseLabel by remember { mutableStateOf("正稿") }
+    var sameRoleOnly by remember { mutableStateOf(false) }
+    var refOnly by remember { mutableStateOf(false) }
     var pickedTargetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var step by remember { mutableIntStateOf(0) }
 
     val srcSet = remember(srcIds) { srcIds.toSet() }
     val srcArts = remember(srcIds, state.arts) { state.arts.filter { it.id in srcSet } }
     val srcRoles = remember(srcArts) { srcArts.flatMapTo(HashSet()) { it.roleIds } }
 
-    val candidates = remember(state.arts, query, kindFilter, srcSet, srcRoles) {
+    val existingLinkedIds = remember(srcArts, state.arts) {
+        if (srcArts.size == 1) {
+            val sid = srcArts.first().id
+            val out = srcArts.first().links.mapTo(HashSet()) { it.targetId }
+            state.arts.forEach { a ->
+                if (a.links.any { it.targetId == sid }) out += a.id
+            }
+            out
+        } else emptySet()
+    }
+
+    val refSheetIds = remember(state.arts) {
+        val refLabels = setOf("设定图", "公式立绘", "服设")
+        val set = HashSet<String>()
+        state.arts.forEach { a ->
+            a.links.forEach { l -> if (l.label in refLabels) set.add(l.targetId) }
+        }
+        set
+    }
+
+    val poolWithoutSelf = remember(state.arts, srcSet) { state.arts.filter { it.id !in srcSet } }
+    val sameRoleCount = remember(poolWithoutSelf, srcRoles) {
+        if (srcRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in srcRoles } }
+    }
+
+    val candidates = remember(poolWithoutSelf, query, kindFilter, sameRoleOnly, refOnly, srcRoles, refSheetIds) {
         val q = query.trim().lowercase()
-        state.arts.asSequence()
+        poolWithoutSelf.asSequence()
             .filter { a ->
-                a.id !in srcSet &&
-                    (kindFilter == KindFilter.All ||
-                        (kindFilter == KindFilter.Artwork && a.kind == ArtKind.Artwork) ||
-                        (kindFilter == KindFilter.NonArt && a.kind == ArtKind.NonArt)) &&
+                (kindFilter == KindFilter.All ||
+                    (kindFilter == KindFilter.Artwork && a.kind == ArtKind.Artwork) ||
+                    (kindFilter == KindFilter.NonArt && a.kind == ArtKind.NonArt)) &&
+                    (!sameRoleOnly || srcRoles.isEmpty() || a.roleIds.any { it in srcRoles }) &&
+                    (!refOnly || a.id in refSheetIds) &&
                     (q.isEmpty() || state.names.searchText(a, state.tax).contains(q))
             }
-            // 同角色智能置顶
-            .sortedWith(
-                compareByDescending<com.yejing.artvault.Art> { a -> a.roleIds.any { it in srcRoles } }
-                    .thenByDescending { Dates.sortKey(it.receivedAt) }
-            )
-            .take(80)
+            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+            .take(160)
             .toList()
     }
 
-    val fromKind = if (srcArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
-    val firstTarget = state.arts.firstOrNull { it.id == pickedTargetIds.firstOrNull() }
-    val toKind = firstTarget?.kind ?: ArtKind.Artwork
-    val presetLabels = remember(fromKind, toKind, reverseDirection) {
-        val a = if (reverseDirection) toKind else fromKind
-        val b = if (reverseDirection) fromKind else toKind
-        defaultLinkLabels(a, b).ifEmpty { listOf("设定图", "公式立绘", "制品", "表格", "捏人") }
-    }
-    val revPresetLabels = remember(fromKind, toKind, reverseDirection, label) {
-        val a = if (reverseDirection) fromKind else toKind
-        val b = if (reverseDirection) toKind else fromKind
-        val base = defaultLinkLabels(a, b)
-        if (label.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
-        else base.ifEmpty { listOf("正稿", "设定图", "制品", "衍生") }
+    val pickedArts = remember(pickedTargetIds, state.arts) {
+        state.arts.filter { it.id in pickedTargetIds }
     }
 
-    val srcPreviewName = if (srcArts.size == 1) srcArts.first().title.ifBlank { "当前条目" } else "已选 ${srcArts.size} 件"
-    val dstPreviewName = when (pickedTargetIds.size) {
-        0 -> "目标条目"
-        1 -> state.arts.firstOrNull { it.id == pickedTargetIds.first() }?.title?.ifBlank { "未命名" } ?: "目标条目"
-        else -> "所选 ${pickedTargetIds.size} 件目标"
+    if (step == 1 && srcArts.isNotEmpty() && pickedArts.isNotEmpty()) {
+        val (initLeft, initRight) = remember(srcArts, pickedArts, state.folders) {
+            desktopInferCreatePairLabels(srcArts, pickedArts, state.folders)
+        }
+        DesktopLinkRelationModal(
+            state = state,
+            sourceArts = srcArts,
+            targetArts = pickedArts,
+            initialLeftLabel = initLeft,
+            initialRightLabel = initRight,
+            title = "设置双向关联标签",
+            confirmText = "建立双向关联",
+            dismissText = "← 返回选图",
+            onDismiss = { step = 0 },
+            onConfirm = { leftLabelForSrc, rightLabelForDst ->
+                state.linkBidirectionalArts(
+                    srcIds = srcIds,
+                    dstIds = pickedArts.map { it.id },
+                    labelForDst = rightLabelForDst,
+                    labelForSrc = leftLabelForSrc,
+                )
+                onDismiss()
+            },
+        )
+        return
     }
-    val fwdPreview = if (!reverseDirection) {
-        "「$dstPreviewName」是「$srcPreviewName」的「${label.ifBlank { "普通关联" }}」"
-    } else {
-        "「$srcPreviewName」是「$dstPreviewName」的「${label.ifBlank { "普通关联" }}」"
-    }
-    val revPreview = if (!reverseDirection) {
-        "「$srcPreviewName」是「$dstPreviewName」的「${reverseLabel.ifBlank { "普通关联" }}」"
-    } else {
-        "「$dstPreviewName」是「$srcPreviewName」的「${reverseLabel.ifBlank { "普通关联" }}」"
+
+    val srcTitle = if (srcArts.size == 1) "「${srcArts.first().title.ifBlank { "未命名" }}」" else "已选 ${srcArts.size} 件条目"
+    val allVisiblePicked = remember(candidates, pickedTargetIds) {
+        candidates.isNotEmpty() && candidates.all { it.id in pickedTargetIds }
     }
 
     DModalCard(
-        title = "建立关联",
-        subtitle = if (bidirectional) "$fwdPreview\n双向：$revPreview" else fwdPreview,
+        title = "选择关联目标",
+        subtitle = "为 $srcTitle 挑选要建立双向关联的槽位，选好后下一步设置两边身份标签",
         onDismiss = onDismiss,
-        widthDp = 680,
+        widthDp = 720,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             DTextField(query, { query = it }, "搜索目标标题、角色、画师、标签…", modifier = Modifier.weight(1f))
-            KindFilter.entries.forEach { k ->
-                DChip(k.label, kindFilter == k) { kindFilter = k }
+            if (candidates.isNotEmpty()) {
+                DChip(if (allVisiblePicked) "取消全选" else "全选当前", allVisiblePicked) {
+                    val visIds = candidates.mapTo(HashSet()) { it.id }
+                    pickedTargetIds = if (allVisiblePicked) pickedTargetIds - visIds else pickedTargetIds + visIds
+                }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        // 方向切换 + 双向标签开关（与手机端 LinksScreen 完全对齐）
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            DChip("所选是本稿的…", selected = !reverseDirection) { reverseDirection = false }
-            DChip("本稿是所选的…", selected = reverseDirection) { reverseDirection = true }
-            DChip("双向标签", selected = bidirectional, accentColor = Mint) { bidirectional = !bidirectional }
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (reverseDirection) "本稿是所选的：" else "所选是本稿的：", color = Muted, fontSize = 11.5.sp)
-            DTextField(label, { label = it.take(16) }, "留空为普通关联", modifier = Modifier.width(135.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                presetLabels.forEach { p -> DChip(p, label == p) { label = p } }
+            KindFilter.entries.forEach { k ->
+                DChip(k.label, kindFilter == k) { kindFilter = k }
             }
-        }
-        if (bidirectional) {
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (reverseDirection) "所选是本稿的：" else "本稿是所选的：", color = Mint, fontSize = 11.5.sp)
-                DTextField(reverseLabel, { reverseLabel = it.take(16) }, "反向标签（可留空）", modifier = Modifier.width(135.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    revPresetLabels.forEach { p -> DChip(p, reverseLabel == p, accentColor = Mint) { reverseLabel = p } }
-                }
+            if (sameRoleCount > 0) {
+                DChip("同角色 ($sameRoleCount)", sameRoleOnly) { sameRoleOnly = !sameRoleOnly }
+            }
+            if (refSheetIds.isNotEmpty()) {
+                DChip("设定图", refOnly) { refOnly = !refOnly }
             }
         }
 
         Spacer(Modifier.height(10.dp))
         LazyVerticalGrid(
             columns = GridCells.Fixed(4),
-            modifier = Modifier.fillMaxWidth().height(280.dp),
+            modifier = Modifier.fillMaxWidth().height(360.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
             items(candidates, key = { it.id }) { a ->
                 val sel = a.id in pickedTargetIds
-                val sameRole = a.roleIds.any { it in srcRoles }
+                val already = a.id in existingLinkedIds
+                val sameRole = srcRoles.isNotEmpty() && a.roleIds.any { it in srcRoles }
                 val pv = a.primary
                 val tf = pv?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
                 val bmp = rememberThumbBitmap(tf)
+                val badgeText = when {
+                    a.kind == ArtKind.NonArt -> state.folders.byId(a.folderId)?.name ?: "非稿件"
+                    !sameRoleOnly && sameRole -> "同角色"
+                    else -> null
+                }
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -979,20 +1228,41 @@ fun DesktopLinkPickerDialog(
                 ) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Ink)) {
                         if (bmp != null) Image(bmp, a.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        if (sameRole) {
+                        if (badgeText != null) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(4.dp)
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(Ink60)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
                             ) {
-                                Text("同角色", color = Amber, fontSize = 9.5.sp)
+                                Text(
+                                    badgeText,
+                                    color = if (badgeText == "同角色") Amber else Paper,
+                                    fontSize = 9.5.sp,
+                                )
                             }
                         }
                         if (sel) {
-                            DCheckCircle(checked = true, onClick = { pickedTargetIds = pickedTargetIds - a.id }, size = 18.dp, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp))
+                            DCheckCircle(
+                                checked = true,
+                                onClick = { pickedTargetIds = pickedTargetIds - a.id },
+                                size = 18.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                            )
+                        } else if (already) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MintC)
+                                    .border(0.8.dp, Mint, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text("已关联", color = Mint, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1003,26 +1273,327 @@ fun DesktopLinkPickerDialog(
         }
 
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                if (pickedTargetIds.isEmpty()) "点击卡片勾选一个或多个目标条目"
+                else "已选 ${pickedTargetIds.size} 件目标",
+                color = if (pickedTargetIds.isEmpty()) Muted else Accent,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f),
+            )
             DButton("取消", onClick = onDismiss)
             Spacer(Modifier.width(8.dp))
             DButton(
-                text = if (pickedTargetIds.isEmpty()) "请选择目标条目" else if (bidirectional) "建立双向关联 (${pickedTargetIds.size})" else "建立关联 (${pickedTargetIds.size})",
+                text = if (pickedTargetIds.isEmpty()) "下一步" else "下一步：设关系标签 (${pickedTargetIds.size}) ›",
                 primary = true,
                 enabled = pickedTargetIds.isNotEmpty(),
-                onClick = {
-                    val additions = pickedTargetIds.map { ArtLink(it, label.trim()) }
-                    state.addLinksToArts(
-                        srcIds = srcIds,
-                        additions = additions,
-                        reverseDirection = reverseDirection,
-                        bidirectional = bidirectional,
-                        reverseLabel = if (bidirectional) reverseLabel.trim() else null,
-                    )
-                    onDismiss()
-                },
+                onClick = { step = 1 },
             )
         }
+    }
+}
+
+/** 桌面端双槽直连 / 编辑已有双向关联标签弹窗 */
+@Composable
+fun DesktopLinkPairDialog(
+    state: DesktopVaultState,
+    artAId: String,
+    artBId: String,
+    onDismiss: () -> Unit,
+) {
+    val artA = remember(artAId, state.arts) { state.arts.firstOrNull { it.id == artAId } }
+    val artB = remember(artBId, state.arts) { state.arts.firstOrNull { it.id == artBId } }
+    if (artA == null || artB == null) {
+        LaunchedEffect(artAId, artBId) { onDismiss() }
+        return
+    }
+    val existingBInA = artA.links.firstOrNull { it.targetId == artB.id }?.label
+    val existingAInB = artB.links.firstOrNull { it.targetId == artA.id }?.label
+    val isEditing = existingBInA != null || existingAInB != null
+    val (initLeft, initRight) = remember(artA, artB, state.folders) {
+        if (isEditing) {
+            val left = existingAInB ?: inferInverseLinkLabel(existingBInA.orEmpty(), artA, state.folders).orEmpty()
+            val right = existingBInA ?: inferInverseLinkLabel(existingAInB.orEmpty(), artB, state.folders).orEmpty()
+            left to right
+        } else {
+            desktopInferCreatePairLabels(listOf(artA), listOf(artB), state.folders)
+        }
+    }
+    DesktopLinkRelationModal(
+        state = state,
+        sourceArts = listOf(artA),
+        targetArts = listOf(artB),
+        initialLeftLabel = initLeft,
+        initialRightLabel = initRight,
+        title = if (isEditing) "修改双向关联标签" else "关联这两件条目",
+        confirmText = if (isEditing) "保存标签" else "建立双向关联",
+        dismissText = "取消",
+        onDismiss = onDismiss,
+        onConfirm = { leftLabelForA, rightLabelForB ->
+            state.linkBidirectionalArts(
+                srcIds = listOf(artA.id),
+                dstIds = listOf(artB.id),
+                labelForDst = rightLabelForB,
+                labelForSrc = leftLabelForA,
+            )
+            onDismiss()
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopLinkRelationModal(
+    state: DesktopVaultState,
+    sourceArts: List<Art>,
+    targetArts: List<Art>,
+    initialLeftLabel: String,
+    initialRightLabel: String,
+    title: String,
+    confirmText: String,
+    dismissText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (leftLabelForSources: String, rightLabelForTargets: String) -> Unit,
+) {
+    if (sourceArts.isEmpty() || targetArts.isEmpty()) return
+    val firstLeft = sourceArts.first()
+    val firstRight = targetArts.first()
+    val leftKind = remember(sourceArts) {
+        if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
+    }
+    val rightKind = remember(targetArts) {
+        if (targetArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
+    }
+
+    var leftLabel by remember(firstLeft.id, firstRight.id, initialLeftLabel) { mutableStateOf(initialLeftLabel) }
+    var rightLabel by remember(firstLeft.id, firstRight.id, initialRightLabel) { mutableStateOf(initialRightLabel) }
+    var activeSide by remember(firstLeft.id, firstRight.id) { mutableIntStateOf(1) }
+
+    val pairPresets = remember(leftKind, rightKind) { linkPairPresets(leftKind, rightKind) }
+    val singleBuiltins = remember(leftKind, rightKind, activeSide) {
+        if (activeSide == 0) singleSideLinkLabels(targetKind = leftKind, viewerKind = rightKind)
+        else singleSideLinkLabels(targetKind = rightKind, viewerKind = leftKind)
+    }
+    val singleCustom = remember(state.arts, singleBuiltins) {
+        desktopCustomLinkPool(state.arts, singleBuiltins.toSet())
+    }
+
+    val leftTitle = if (sourceArts.size == 1) firstLeft.title.ifBlank { "未命名" } else "当前源 ${sourceArts.size} 件"
+    val rightTitle = if (targetArts.size == 1) firstRight.title.ifBlank { "未命名" } else "所选目标 ${targetArts.size} 件"
+    val leftKindText = if (sourceArts.size == 1 && firstLeft.kind == ArtKind.NonArt) {
+        state.folders.byId(firstLeft.folderId)?.name ?: "非稿件"
+    } else if (leftKind == ArtKind.NonArt) "非稿件" else "稿件"
+    val rightKindText = if (targetArts.size == 1 && firstRight.kind == ArtKind.NonArt) {
+        state.folders.byId(firstRight.folderId)?.name ?: "非稿件"
+    } else if (rightKind == ArtKind.NonArt) "非稿件" else "稿件"
+
+    val lTrim = leftLabel.trim()
+    val rTrim = rightLabel.trim()
+    val summaryText = when {
+        lTrim.isEmpty() && rTrim.isEmpty() -> "双向普通关联（两边均不挂角标文字，可互相点击跳转与双图对照）"
+        lTrim == rTrim -> "双向对等关联：两边互相显示「$rTrim」"
+        else -> "在左图看右图显示「${rTrim.ifEmpty { "无标签" }}」 · 在右图看左图显示「${lTrim.ifEmpty { "无标签" }}」"
+    }
+
+    DModalCard(
+        title = title,
+        subtitle = summaryText,
+        onDismiss = onDismiss,
+        widthDp = 620,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            DesktopLinkSideCard(
+                state = state,
+                art = firstLeft,
+                count = sourceArts.size,
+                titleText = leftTitle,
+                subText = leftKindText,
+                inputValue = leftLabel,
+                placeholder = "左图身份（可留空）",
+                active = activeSide == 0,
+                onSelectSide = { activeSide = 0 },
+                onLabelChange = {
+                    activeSide = 0
+                    leftLabel = it.take(16)
+                },
+                modifier = Modifier.weight(1f),
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("⇄", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                DChip("互换标签", false) {
+                    val tmp = leftLabel
+                    leftLabel = rightLabel
+                    rightLabel = tmp
+                }
+            }
+
+            DesktopLinkSideCard(
+                state = state,
+                art = firstRight,
+                count = targetArts.size,
+                titleText = rightTitle,
+                subText = rightKindText,
+                inputValue = rightLabel,
+                placeholder = "右图身份（可留空）",
+                active = activeSide == 1,
+                onSelectSide = { activeSide = 1 },
+                onLabelChange = {
+                    activeSide = 1
+                    rightLabel = it.take(16)
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("成对快捷预设（再点一次已选预设可对调左右身份）：", color = Muted, fontSize = 11.5.sp)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            pairPresets.forEach { preset ->
+                val exactMatch = lTrim == preset.leftLabel && rTrim == preset.rightLabel
+                val flippedMatch = !preset.isSymmetric && lTrim == preset.rightLabel && rTrim == preset.leftLabel
+                val sel = exactMatch || flippedMatch
+                val chipText = if (flippedMatch) "${preset.rightLabel} ⇄ ${preset.leftLabel}" else preset.chipText
+                DChip(chipText, selected = sel) {
+                    when {
+                        exactMatch && !preset.isSymmetric -> {
+                            leftLabel = preset.rightLabel
+                            rightLabel = preset.leftLabel
+                        }
+                        exactMatch && preset.isSymmetric -> {
+                            leftLabel = ""
+                            rightLabel = ""
+                        }
+                        else -> {
+                            leftLabel = preset.leftLabel
+                            rightLabel = preset.rightLabel
+                        }
+                    }
+                }
+            }
+            DChip("无标签", selected = lTrim.isEmpty() && rTrim.isEmpty()) {
+                leftLabel = ""
+                rightLabel = ""
+            }
+        }
+
+        val singleChips = singleBuiltins + singleCustom
+        if (singleChips.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "单侧微调词 → 填入${if (activeSide == 0) "左框（$leftTitle）" else "右框（$rightTitle）"}：",
+                color = Muted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val curVal = if (activeSide == 0) lTrim else rTrim
+                singleChips.forEach { tag ->
+                    val sel = curVal == tag
+                    DChip(tag, selected = sel, accentColor = Mint) {
+                        val next = if (sel) "" else tag
+                        if (activeSide == 0) leftLabel = next else rightLabel = next
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+            DButton(dismissText, onClick = onDismiss)
+            Spacer(Modifier.width(8.dp))
+            DButton(
+                text = confirmText,
+                primary = true,
+                onClick = { onConfirm(leftLabel.trim(), rightLabel.trim()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopLinkSideCard(
+    state: DesktopVaultState,
+    art: Art,
+    count: Int,
+    titleText: String,
+    subText: String,
+    inputValue: String,
+    placeholder: String,
+    active: Boolean,
+    onSelectSide: () -> Unit,
+    onLabelChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badgeTrim = inputValue.trim()
+    val pv = art.primary
+    val tf = pv?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
+    val bmp = rememberThumbBitmap(tf)
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(CHigh)
+            .border(1.5.dp, if (active) Accent else OutlineSoft, RoundedCornerShape(12.dp))
+            .clickable { onSelectSide() }
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 92.dp, height = 112.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Ink)
+                .border(1.dp, OutlineSoft, RoundedCornerShape(8.dp)),
+        ) {
+            if (bmp != null) {
+                Image(bmp, titleText, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            if (badgeTrim.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Ink60)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(badgeTrim, color = Accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+            if (count > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Ink60)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text("${count}件", color = Paper, fontSize = 10.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(titleText, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subText, color = Muted, fontSize = 10.5.sp, maxLines = 1)
+        Spacer(Modifier.height(8.dp))
+        DTextField(
+            value = inputValue,
+            onValueChange = onLabelChange,
+            placeholder = placeholder,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

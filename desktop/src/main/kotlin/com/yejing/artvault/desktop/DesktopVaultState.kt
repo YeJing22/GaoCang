@@ -283,6 +283,7 @@ class DesktopVaultState(
     var showVersionManagerFor by mutableStateOf<String?>(null)
     var showMergeDialog by mutableStateOf(false)
     var showLinkDialogFor by mutableStateOf<List<String>?>(null)
+    var showLinkPairFor by mutableStateOf<Pair<String, String>?>(null)
     var showDeleteConfirmFor by mutableStateOf<List<String>?>(null)
     var activeRoleDetailId by mutableStateOf<String?>(null)
     var showCommandPalette by mutableStateOf(false)
@@ -1320,41 +1321,44 @@ class DesktopVaultState(
         }
     }
 
-    fun addLinksToArts(
+    fun moveVersionsToExistingArt(srcArtId: String, dstArtId: String, verIds: List<String>) {
+        val dir = root ?: return
+        if (verIds.isEmpty() || srcArtId == dstArtId) return
+        val dstTitle = arts.firstOrNull { it.id == dstArtId }?.title?.ifBlank { "未命名" } ?: "未命名"
+        scope.launch {
+            VaultWatcher.markLocalWrite()
+            val moved = OperationJournal.run(dir, "art", "将 ${verIds.size} 个版本并入「$dstTitle」") {
+                ArtworkCommands.moveVersionsToArt(dir, srcArtId, dstArtId, verIds, tax)
+            }
+            reloadAfterLocalWrite()
+            showToast(
+                if (moved > 0) "已将 $moved 个版本并入「$dstTitle」"
+                else "并入失败（源稿至少需保留 1 个版本）"
+            )
+        }
+    }
+
+    fun linkBidirectionalArts(
         srcIds: List<String>,
-        additions: List<ArtLink>,
-        reverseDirection: Boolean = false,
-        bidirectional: Boolean = false,
-        reverseLabel: String? = null,
+        dstIds: List<String>,
+        labelForDst: String,
+        labelForSrc: String,
     ) {
         val dir = root ?: return
         scope.launch {
             VaultWatcher.markLocalWrite()
-            val n = OperationJournal.run(dir, "link", if (bidirectional) "添加双向关联" else "添加关联") {
-                val targetIds = additions.map { it.targetId }.distinct()
-                val mainLabel = additions.firstOrNull()?.label.orEmpty()
-                val revLbl = reverseLabel.orEmpty()
-                var changed = 0
-                if (!reverseDirection) {
-                    // 所选是本稿的…：src -> target
-                    changed += ArtworkCommands.batchAddLinks(dir, srcIds, additions, tax)
-                    if (bidirectional) {
-                        val backLinks = srcIds.map { ArtLink(it, revLbl) }
-                        changed += ArtworkCommands.batchAddLinks(dir, targetIds, backLinks, tax)
-                    }
-                } else {
-                    // 本稿是所选的…：target -> src
-                    val fwdLinks = srcIds.map { ArtLink(it, mainLabel) }
-                    changed += ArtworkCommands.batchAddLinks(dir, targetIds, fwdLinks, tax)
-                    if (bidirectional) {
-                        val backLinks = targetIds.map { ArtLink(it, revLbl) }
-                        changed += ArtworkCommands.batchAddLinks(dir, srcIds, backLinks, tax)
-                    }
-                }
-                changed
+            val n = OperationJournal.run(dir, "link", "建立双向关联") {
+                ArtworkCommands.linkBidirectional(
+                    root = dir,
+                    srcIds = srcIds,
+                    dstIds = dstIds,
+                    labelForDst = labelForDst,
+                    labelForSrc = labelForSrc,
+                    tax = tax,
+                )
             }
             reloadAfterLocalWrite()
-            showToast(if (bidirectional) "已建立双向关联 ($n 处写入)" else "已建立关联 ($n 处写入)")
+            showToast(if (n > 0) "已保存双向关联 ($n 处更新)" else "关联未发生变化")
         }
     }
 
@@ -1363,9 +1367,7 @@ class DesktopVaultState(
         scope.launch {
             VaultWatcher.markLocalWrite()
             val ok = OperationJournal.run(dir, "link", "解除双向关联") {
-                val r1 = ArtworkCommands.removeLink(dir, artId, targetId, tax)
-                val r2 = ArtworkCommands.removeLink(dir, targetId, artId, tax)
-                r1 || r2
+                ArtworkCommands.unlinkBidirectional(dir, artId, targetId, tax)
             }
             reloadAfterLocalWrite()
             if (ok) showToast("已解除关联")

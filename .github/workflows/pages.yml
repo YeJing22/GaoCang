@@ -1,0 +1,109 @@
+name: Deploy Download Page to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/pages.yml'
+  release:
+    types: [ published, edited, released ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bake latest GitHub Release metadata into docs/release.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+
+          repo = os.environ.get("GH_REPO", "YeJing22/GaoCang")
+          token = os.environ.get("GH_TOKEN", "")
+          api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+
+          req = urllib.request.Request(api_url, headers={
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "GaoCang-Pages-Builder",
+              **({"Authorization": f"Bearer {token}"} if token else {})
+          })
+
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              print(f"[Notice] Latest release API returned HTTP {e.code}; keeping fallback docs/release.json")
+              raise SystemExit(0)
+          except Exception as e:
+              print(f"[Notice] Failed to query latest release ({e}); keeping fallback docs/release.json")
+              raise SystemExit(0)
+
+          assets = data.get("assets") or []
+          apks = [a for a in assets if a.get("name", "").lower().endswith(".apk")]
+          release_apk = next((a for a in apks if "debug" not in a.get("name", "").lower()), apks[0] if apks else None)
+
+          zips = [a for a in assets if a.get("name", "").lower().endswith(".zip")]
+          win_zip = next(
+              (a for a in zips if re.search(r"(windows|portable|win)", a.get("name", ""), re.I)),
+              zips[0] if zips else None
+          )
+
+          def pack_asset(a):
+              if not a:
+                  return None
+              digest = a.get("digest") or ""
+              sha256 = digest.split("sha256:", 1)[1] if digest.startswith("sha256:") else ""
+              return {
+                  "name": a.get("name", ""),
+                  "size": a.get("size", 0),
+                  "url": a.get("browser_download_url", ""),
+                  "sha256": sha256,
+              }
+
+          out = {
+              "repo": repo,
+              "tag_name": data.get("tag_name", ""),
+              "name": data.get("name") or data.get("tag_name", ""),
+              "published_at": data.get("published_at", ""),
+              "html_url": data.get("html_url") or f"https://github.com/{repo}/releases/latest",
+              "apk": pack_asset(release_apk),
+              "windows_zip": pack_asset(win_zip),
+              "body": data.get("body") or "",
+          }
+
+          os.makedirs("docs", exist_ok=True)
+          with open("docs/release.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, ensure_ascii=False, indent=2)
+          print(f"Updated docs/release.json -> {out['tag_name']} (apk={bool(release_apk)}, zip={bool(win_zip)})")
+          PY
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'docs'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

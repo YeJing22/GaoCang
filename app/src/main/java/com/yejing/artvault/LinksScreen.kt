@@ -1,7 +1,6 @@
 package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,10 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputChange
-import com.dragselectcompose.core.gridDragSelect
-import com.dragselectcompose.core.rememberDragSelectState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.dragselectcompose.core.gridDragSelect
+import com.dragselectcompose.core.rememberDragSelectState
 import com.yejing.artvault.browse.FilterSheet
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
@@ -81,23 +80,85 @@ import java.io.File
 /** 一条解析后的双向关联展示项（用于详情页与关联视图） */
 data class ResolvedLink(
     val art: Art,
+    /** 当前页缩略图角标实际展示的文案（若是未补齐的旧单向反链，已自动转换为反推身份词或 `← 原词`） */
     val label: String,
-    /** true = 当前条目主动指向它（出链）；false = 它主动指向当前条目（单向反链） */
+    /** true = 当前条目已存有指向对方的出链；false = 仅对方单向指向当前条目（历史遗留待补齐） */
     val outgoing: Boolean,
+    /** 盘上原始记录的 label（编辑旧单向反链时用于精准还原对方视角标签） */
+    val rawLabel: String = label,
 )
 
 /**
  * 站在当前条目视角，按对方 id 合并去重所有关联条目（每张对方稿件永远只出现 1 次）：
- * - 若当前条目已主动指向对方（出链），优先展示出链标签，不再因双向链接重复显示；
- * - 否则展示对方指向当前条目的单向标签。
+ * - 若当前条目已有出链，直接展示出链标签；
+ * - 若为尚未补齐双向的历史单向反链，自动反推对方身份（如 草稿→正稿、制品→原图，未知词标 `← 标签`），杜绝主从倒置。
  */
 internal fun mergeResolvedLinks(
     outgoing: List<ResolvedLink>,
     backlinks: List<ResolvedLink>,
+    folders: FolderBook? = null,
 ): List<ResolvedLink> {
     val outIds = outgoing.mapTo(HashSet()) { it.art.id }
-    val uniqueBack = backlinks.filter { it.art.id !in outIds }
+    val uniqueBack = backlinks
+        .filter { it.art.id !in outIds }
+        .map { b ->
+            b.copy(
+                label = formatBacklinkDisplayLabel(b.rawLabel, b.art, folders),
+                rawLabel = b.rawLabel,
+            )
+        }
     return (outgoing + uniqueBack).sortedByDescending { Dates.sortKey(it.art.receivedAt) }
+}
+
+/** 编辑已有双向/历史单向关联时，还原左图（[self]）与右图（`link.art`）各自的身份标签。 */
+internal fun resolveEditInitialLabels(
+    self: Art,
+    link: ResolvedLink,
+    folders: FolderBook? = null,
+): Pair<String, String> {
+    val other = link.art
+    return if (link.outgoing) {
+        val rightLbl = link.rawLabel
+        val existingBack = other.links.firstOrNull { it.targetId == self.id }?.label
+        val leftLbl = existingBack ?: inferInverseLinkLabel(rightLbl, self, folders).orEmpty()
+        leftLbl to rightLbl
+    } else {
+        // 历史单向反链：other 指向 self 且标 self 为 rawLabel → self 的身份就是 rawLabel
+        val leftLbl = link.rawLabel
+        val rightLbl = inferInverseLinkLabel(leftLbl, other, folders).orEmpty()
+        leftLbl to rightLbl
+    }
+}
+
+/** 新建关联弹窗的智能默认标签：仅在「稿件 ↔ 明确分类的非稿件（制品/表格/捏人）」时自动预填，其余留空由用户点选成对胶囊。 */
+internal fun inferCreateInitialLabels(
+    sources: List<Art>,
+    targets: List<Art>,
+    folders: FolderBook? = null,
+): Pair<String, String> {
+    if (sources.isEmpty() || targets.isEmpty() || folders == null) return "" to ""
+    val srcAllArtwork = sources.all { it.kind == ArtKind.Artwork }
+    val srcAllNonArt = sources.all { it.kind == ArtKind.NonArt }
+    val dstAllArtwork = targets.all { it.kind == ArtKind.Artwork }
+    val dstAllNonArt = targets.all { it.kind == ArtKind.NonArt }
+
+    fun nonArtRole(items: List<Art>): String? {
+        val flds = items.mapNotNull { it.folderId?.let(folders::byId) }.distinctBy { it.id }
+        val f = flds.singleOrNull() ?: return null
+        return when {
+            f.system == SYS_NON_ART_DERIVED || f.name == "制品" -> "制品"
+            f.system == SYS_NON_ART_SHEET || f.name == "表格" -> "表格"
+            f.system == SYS_NON_ART_PICREW || f.name == "捏人" -> "捏人"
+            else -> null
+        }
+    }
+
+    if (srcAllArtwork && dstAllNonArt) {
+        nonArtRole(targets)?.let { role -> return "原图" to role }
+    } else if (srcAllNonArt && dstAllArtwork) {
+        nonArtRole(sources)?.let { role -> return role to "原图" }
+    }
+    return "" to ""
 }
 
 /** 从全库汇总历史用过的自定义关系标签（按频次倒序，排除默认内置词） */
@@ -114,13 +175,11 @@ internal fun customLinkLabelPool(arts: List<Art>, exclude: Set<String>): List<St
         .take(12)
 
 /**
- * 全屏「快速关联选择器」（参考 Eagle / Pixcall / Obsidian Quick Switcher）：
- * - 智能推荐行：同角色条目自动置顶，0 打字 1 秒点选；
- * - 顶部实时多关键词搜索 + 类型切换（全部 / 稿件 / 非稿件）+ 完整筛选抽屉（世界观 / 文件夹 / 角色 / 标签 / 时间 / 星标 / 排序）；
- * - 关系标签栏：按两端类型自动切换预置胶囊（稿件↔稿件：设定图/公式立绘；稿件↔非稿件：制品/表格/捏人；非稿件↔非稿件：无内置）+ 自定义输入；
- * - 3 列多选网格 + 底部已选队列，同时支持单条关联与批量关联。
+ * 全屏「两步式关联选择器」：
+ * - 第一步（纯粹选图）：紧凑搜索框 + 单行轻胶囊（全部 / 稿件 / 非稿件 / 同角色 / 设定图 / 筛选）+ 全屏 3 列多选网格；
+ * - 第二步（弹窗定身份）：点「下一步 (N)」弹出 [LinkRelationDialog]，并排预览左右缩略图角标并一键套用成对预设，
+ *   彻底解决顶栏拥挤与收起后漏填标签的问题，且所有关联统一强制双向写入。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArtLinkPicker(
     sourceArts: List<Art>,
@@ -132,44 +191,45 @@ fun ArtLinkPicker(
     folders: FolderBook,
     prefs: Prefs,
     onClose: () -> Unit,
-    onConfirm: (links: List<ArtLink>, reverse: Boolean, reverseLabel: String?) -> Unit,
+    /**
+     * [targetIds] 为所选目标槽位 id；
+     * [labelForTargets] 为目标槽位在源槽位眼里的身份（写入 `source.links`）；
+     * [labelForSources] 为源槽位在目标槽位眼里的身份（写入 `target.links`）。
+     */
+    onConfirm: (targetIds: List<String>, labelForTargets: String, labelForSources: String) -> Unit,
 ) {
-    BackHandler { onClose() }
+    var showRelationStep by remember { mutableStateOf(false) }
+    BackHandler {
+        if (showRelationStep) showRelationStep = false else onClose()
+    }
     val ctx = LocalContext.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val sourceIds = remember(sourceArts) { sourceArts.mapTo(HashSet()) { it.id } }
     val sourceRoles = remember(sourceArts) { sourceArts.flatMapTo(HashSet()) { it.roleIds } }
-    val primarySourceKind = remember(sourceArts) {
-        if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
-    }
-    var reverseDirection by remember(sourceArts) { mutableStateOf(false) }
-    var bidirectional by remember(sourceArts) { mutableStateOf(false) }
-    // 已有出链/反链（单条模式时标出「已关联」，随方向切换同步刷新）
-    val existingTargetIds = remember(sourceArts, allArts, reverseDirection) {
+
+    // 已与当前源条目建立关联的条目（单条模式时标出薄荷绿「已关联」对勾）
+    val existingLinkedIds = remember(sourceArts, allArts) {
         if (sourceArts.size == 1) {
             val sid = sourceArts.first().id
-            if (!reverseDirection) {
-                sourceArts.first().links.mapTo(HashSet()) { it.targetId }
-            } else {
-                allArts.filter { a -> a.links.any { it.targetId == sid } }.mapTo(HashSet()) { it.id }
+            val out = sourceArts.first().links.mapTo(HashSet()) { it.targetId }
+            allArts.forEach { a ->
+                if (a.links.any { it.targetId == sid }) out += a.id
             }
+            out
         } else emptySet()
     }
 
     var pickerFilter by remember { mutableStateOf(Filter(kind = KindFilter.All)) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var headerCollapsed by remember { mutableStateOf(false) }
+    var sameRoleOnly by remember { mutableStateOf(false) }
     var refOnly by remember { mutableStateOf(false) }
     val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
     val pickedArts = drag.selected
     val pickedIds = remember(pickedArts) { pickedArts.mapTo(HashSet()) { it.id } }
-    var labelInput by remember { mutableStateOf("") }
-    var reverseLabelInput by remember { mutableStateOf("") }
 
     val query = pickerFilter.query
     val kindTab = pickerFilter.kind
-    // 除关键词与类型外的额外筛选条件数（用于「筛选」胶囊徽标）
     val extraFilterCount = remember(pickerFilter) {
         listOf(
             pickerFilter.worldId != null,
@@ -184,70 +244,32 @@ fun ArtLinkPicker(
     }
 
     val poolWithoutSelf = remember(allArts, sourceIds) { allArts.filter { it.id !in sourceIds } }
-    // 全库已被当作「设定图 / 公式立绘」关联指向的母图集合，用于推荐置顶与「仅设定图」一键筛选
     val refSheetIds = remember(allArts) {
-        val refLabels = setOf("设定图", "公式立绘")
+        val refLabels = setOf("设定图", "公式立绘", "服设")
         val set = HashSet<String>()
         allArts.forEach { a ->
             a.links.forEach { l -> if (l.label in refLabels) set.add(l.targetId) }
         }
         set
     }
+    val sameRoleCount = remember(poolWithoutSelf, sourceRoles) {
+        if (sourceRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in sourceRoles } }
+    }
 
-    // 按两端类型决定预置默认关系标签（严格遵循用户规则）：
-    // - 稿件 ↔ 稿件：设定图 / 公式立绘
-    // - 稿件 ↔ 非稿件：制品 / 表格 / 捏人
-    // - 非稿件 ↔ 非稿件：不内置任何默认字段
-    val inferredTargetKind = remember(pickedArts, kindTab, primarySourceKind) {
-        when {
-            pickedArts.isNotEmpty() -> {
-                val allNonArt = pickedArts.all { it.kind == ArtKind.NonArt }
-                val allArtwork = pickedArts.all { it.kind == ArtKind.Artwork }
-                when {
-                    allArtwork -> ArtKind.Artwork
-                    allNonArt -> ArtKind.NonArt
-                    else -> if (primarySourceKind == ArtKind.Artwork) ArtKind.NonArt else ArtKind.Artwork
-                }
-            }
-            kindTab == KindFilter.Artwork -> ArtKind.Artwork
-            kindTab == KindFilter.NonArt -> ArtKind.NonArt
-            else -> primarySourceKind
+    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, sameRoleOnly, sourceRoles, refOnly, refSheetIds) {
+        var list = pickerFilter.apply(poolWithoutSelf, names, tax)
+        if (sameRoleOnly && sourceRoles.isNotEmpty()) {
+            list = list.filter { a -> a.roleIds.any { it in sourceRoles } }
         }
-    }
-    val builtinLabels = remember(primarySourceKind, inferredTargetKind) {
-        defaultLinkLabels(primarySourceKind, inferredTargetKind)
-    }
-    val customHistory = remember(allArts, builtinLabels) {
-        customLinkLabelPool(allArts, builtinLabels.toSet())
-    }
-    val revBuiltinLabels = remember(inferredTargetKind, primarySourceKind, labelInput) {
-        val base = defaultLinkLabels(inferredTargetKind, primarySourceKind)
-        if (labelInput.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
-        else base
-    }
-    val revCustomHistory = remember(allArts, revBuiltinLabels) {
-        customLinkLabelPool(allArts, revBuiltinLabels.toSet())
-    }
-
-    // 候选列表：走统一的 Filter.apply（搜索 + 类型 + 筛选抽屉条件 + 排序），支持「仅设定图」快捷过滤
-    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, refOnly, refSheetIds) {
-        val base = pickerFilter.apply(poolWithoutSelf, names, tax)
-        if (refOnly) base.filter { it.id in refSheetIds } else base
-    }
-
-    // 同角色推荐行：搜索框为空且未启用额外筛选时，置顶同角色条目，其中已有设定图/立绘母图排最前
-    val suggested = remember(candidates, sourceRoles, query, extraFilterCount, refSheetIds) {
-        if (query.isNotBlank() || extraFilterCount > 0 || sourceRoles.isEmpty()) emptyList()
-        else candidates
-            .filter { a -> a.roleIds.any { it in sourceRoles } }
-            .sortedByDescending { if (it.id in refSheetIds) 1 else 0 }
-            .take(16)
+        if (refOnly) {
+            list = list.filter { it.id in refSheetIds }
+        }
+        list
     }
 
     val gridState = drag.gridState
     var initialLocated by remember { mutableStateOf(false) }
-    // 首次进入自动定位到当前稿件所在的时间位置（而不是从稿库顶部慢慢翻）；后续改筛选/搜索才回顶
-    LaunchedEffect(candidates, pickerFilter, refOnly) {
+    LaunchedEffect(candidates, pickerFilter, sameRoleOnly, refOnly) {
         if (!initialLocated) {
             initialLocated = true
             val anchor = sourceArts.firstOrNull()
@@ -271,6 +293,7 @@ fun ArtLinkPicker(
     val allCandidatesPicked = remember(candidates, pickedIds) {
         candidates.isNotEmpty() && candidates.all { it.id in pickedIds }
     }
+    val canNext = pickedArts.isNotEmpty()
 
     Column(
         Modifier
@@ -279,7 +302,7 @@ fun ArtLinkPicker(
             .pointerInput(Unit) { detectTapGestures {} }
             .imePadding(),
     ) {
-        // 顶栏
+        // 顶栏：关闭 + 标题 + 全选 + 下一步
         Row(
             Modifier
                 .fillMaxWidth()
@@ -290,7 +313,7 @@ fun ArtLinkPicker(
             RoundIconButton(GI.Close, onClick = onClose, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
             Text(
-                if (sourceArts.size > 1) "批量关联 · ${sourceArts.size} 件" else "关联条目",
+                if (sourceArts.size > 1) "批量关联 · 源 ${sourceArts.size} 件" else "选择关联目标",
                 style = T.titleSm,
                 color = Paper,
                 maxLines = 1,
@@ -311,7 +334,7 @@ fun ArtLinkPicker(
                                 drag.updateSelected((pickedArts + candidates).distinctBy { it.id })
                             }
                         }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
                         if (allCandidatesPicked) "取消全选" else "全选",
@@ -319,379 +342,105 @@ fun ArtLinkPicker(
                         color = if (allCandidatesPicked) Accent else OnMid,
                     )
                 }
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(6.dp))
             }
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(CardBg)
-                    .border(0.8.dp, Outline, RoundedCornerShape(50))
-                    .clickable { headerCollapsed = !headerCollapsed }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    if (headerCollapsed) "展开 ▼" else "收起 ▲",
-                    style = T.micro,
-                    color = OnMid,
-                )
-            }
-            Spacer(Modifier.width(5.dp))
-            val canConfirm = pickedArts.isNotEmpty()
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (canConfirm) Accent else CHigh)
-                    .clickable(enabled = canConfirm) {
-                        val lbl = labelInput.trim()
-                        val revLbl = if (bidirectional) reverseLabelInput.trim() else null
-                        onConfirm(pickedArts.map { ArtLink(it.id, lbl) }, reverseDirection, revLbl)
-                    }
+                    .background(if (canNext) Accent else CHigh)
+                    .clickable(enabled = canNext) { showRelationStep = true }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
-                    if (canConfirm) "确定 (${pickedArts.size})" else "确定",
+                    if (canNext) "下一步 (${pickedArts.size})" else "下一步",
                     style = T.label,
-                    color = if (canConfirm) OnAccent else Muted,
+                    color = if (canNext) OnAccent else Muted,
                     fontWeight = FontWeight.Medium,
                 )
             }
         }
 
-        // 可折叠顶部搜索 / 筛选 / 标签 / 同角色推荐窗格（收起后网格几乎占满全屏）
-        AnimatedVisibility(visible = !headerCollapsed) {
-        Column {
-        // 搜索栏 + 类型快速切换
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("⌕", style = T.titleSm, color = Muted)
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text("搜标题 / 角色 / 画师 / 标签（空格多词）", style = T.bodySm, color = Muted, maxLines = 1)
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { pickerFilter = pickerFilter.copy(query = it) },
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = SolidColor(Accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+        // 紧凑搜索框
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(CardBg)
+                .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("⌕", style = T.titleSm, color = Muted)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text("搜标题 / 角色 / 画师 / 标签（空格多词）", style = T.bodySm, color = Muted, maxLines = 1)
                 }
-                if (query.isNotEmpty()) {
-                    Text(
-                        "清空",
-                        style = T.micro,
-                        color = Muted,
-                        modifier = Modifier.clickable { pickerFilter = pickerFilter.copy(query = "") }.padding(horizontal = 4.dp),
-                    )
+                BasicTextField(
+                    value = query,
+                    onValueChange = { pickerFilter = pickerFilter.copy(query = it) },
+                    singleLine = true,
+                    textStyle = T.bodySm.copy(color = Paper),
+                    cursorBrush = SolidColor(Accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Text(
+                    "清空",
+                    style = T.micro,
+                    color = Muted,
+                    modifier = Modifier
+                        .clickable { pickerFilter = pickerFilter.copy(query = "") }
+                        .padding(horizontal = 4.dp),
+                )
+            }
+        }
+
+        // 单行轻筛选胶囊（不占纵向高度，把「同角色」融入主网格过滤）
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(KindFilter.entries, key = { it.name }) { kf ->
+                ChipPill(kf.label, selected = kindTab == kf) {
+                    pickerFilter = pickerFilter.copy(kind = kf)
                 }
             }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                KindFilter.entries.forEach { kf ->
-                    ChipPill(kf.label, selected = kindTab == kf) { pickerFilter = pickerFilter.copy(kind = kf) }
+            if (sameRoleCount > 0) {
+                item(key = "same_role") {
+                    ChipPill("同角色 $sameRoleCount", selected = sameRoleOnly) {
+                        sameRoleOnly = !sameRoleOnly
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                if (refSheetIds.isNotEmpty()) {
-                    ChipPill("设定图", selected = refOnly) { refOnly = !refOnly }
+            }
+            if (refSheetIds.isNotEmpty()) {
+                item(key = "ref_only") {
+                    ChipPill("设定图", selected = refOnly) {
+                        refOnly = !refOnly
+                    }
                 }
+            }
+            item(key = "filter_sheet") {
                 ChipPill(
                     text = if (extraFilterCount > 0) "筛选 · $extraFilterCount" else "筛选",
                     selected = extraFilterCount > 0,
                 ) { showFilterSheet = true }
             }
-
-            // 关系标签选择区（按两端类型动态切换内置胶囊 + 自定义输入）
-            Spacer(Modifier.height(8.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            ) {
-                if (sourceArts.size == 1) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        ChipPill("所选是本稿的…", selected = !reverseDirection) { reverseDirection = false }
-                        ChipPill("本稿是所选的…", selected = reverseDirection) { reverseDirection = true }
-                        Spacer(Modifier.weight(1f))
-                        ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
-                    }
-                    Spacer(Modifier.height(7.dp))
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("批量关联", style = T.micro, color = Muted, modifier = Modifier.weight(1f))
-                        ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
-                    }
-                    Spacer(Modifier.height(7.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        when {
-                            sourceArts.size > 1 -> "所选是这批稿的"
-                            reverseDirection -> "本稿是所选的"
-                            else -> "所选是本稿的"
-                        },
-                        style = T.micro,
-                        color = Accent,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Ink)
-                            .border(0.8.dp, Outline, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                    ) {
-                        if (labelInput.isEmpty()) {
-                            Text(
-                                if (builtinLabels.isEmpty()) "选填自定义标签（留空为普通关联）"
-                                else "点下方胶囊或自定义（留空为普通关联）",
-                                style = T.micro,
-                                color = Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = labelInput,
-                            onValueChange = { labelInput = it.take(16) },
-                            singleLine = true,
-                            textStyle = T.micro.copy(color = Paper),
-                            cursorBrush = SolidColor(Accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (labelInput.isNotEmpty()) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "清除",
-                            style = T.micro,
-                            color = Muted,
-                            modifier = Modifier.clickable { labelInput = "" },
-                        )
-                    }
-                }
-                val chips = builtinLabels + customHistory
-                if (chips.isNotEmpty()) {
-                    Spacer(Modifier.height(7.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        chips.forEach { tag ->
-                            val sel = labelInput.trim() == tag
-                            Text(
-                                tag,
-                                style = T.micro,
-                                color = if (sel) OnAccent else OnMid,
-                                fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (sel) Accent else CHigh)
-                                    .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
-                                    .clickable { labelInput = if (sel) "" else tag }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-                if (bidirectional) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            when {
-                                reverseDirection -> "所选是本稿的"
-                                sourceArts.size > 1 -> "这批稿是所选的"
-                                else -> "本稿是所选的"
-                            },
-                            style = T.micro,
-                            color = Mint,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Ink)
-                                .border(0.8.dp, Outline, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                        ) {
-                            if (reverseLabelInput.isEmpty()) {
-                                Text(
-                                    "选填（如：正稿）",
-                                    style = T.micro,
-                                    color = Muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicTextField(
-                                value = reverseLabelInput,
-                                onValueChange = { reverseLabelInput = it.take(16) },
-                                singleLine = true,
-                                textStyle = T.micro.copy(color = Paper),
-                                cursorBrush = SolidColor(Mint),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (reverseLabelInput.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "清除",
-                                style = T.micro,
-                                color = Muted,
-                                modifier = Modifier.clickable { reverseLabelInput = "" },
-                            )
-                        }
-                    }
-                    val revChips = revBuiltinLabels + revCustomHistory
-                    if (revChips.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            revChips.forEach { tag ->
-                                val sel = reverseLabelInput.trim() == tag
-                                Text(
-                                    tag,
-                                    style = T.micro,
-                                    color = if (sel) OnAccent else OnMid,
-                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) Mint else CHigh)
-                                        .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
-                                        .clickable { reverseLabelInput = if (sel) "" else tag }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        // 同角色推荐行
-        if (suggested.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "同角色推荐（点选即关联）",
-                style = T.micro,
-                color = Accent,
-                modifier = Modifier.padding(horizontal = 18.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(suggested, key = { "sug_${it.id}" }) { a ->
-                    val picked = a.id in pickedIds
-                    val already = a.id in existingTargetIds
-                    val pv = a.primary
-                    val badge = when {
-                        a.kind == ArtKind.NonArt -> folders.byId(a.folderId)?.name ?: "非稿件"
-                        a.id in refSheetIds -> "设定"
-                        else -> null
-                    }
-                    Box(
-                        Modifier
-                            .size(width = 74.dp, height = 92.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(CardBg)
-                            .border(
-                                width = if (picked) 2.dp else 0.8.dp,
-                                color = if (picked) Accent else Outline,
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            .clickable { togglePick(a) },
-                    ) {
-                        if (pv != null) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(220).build(),
-                                contentDescription = a.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        if (badge != null) {
-                            Text(
-                                badge,
-                                style = T.micro,
-                                color = Paper,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(4.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Ink60)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                        if (picked || already) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(if (picked) Accent else Mint),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                GIcon(GI.Check, OnAccent, size = 11.dp, strokeWidth = 2.4f)
-                            }
-                        }
-                        Text(
-                            a.title.ifBlank { "未命名" },
-                            style = T.micro,
-                            color = Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .background(Ink60)
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        }
-        }
         HairLine(color = OutlineSoft)
 
-        // 3 列候选网格
+        // 全屏 3 列候选网格
         if (candidates.isEmpty()) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                EmptyState(title = "没有匹配的条目", sub = "试试换个关键词或切换「全部 / 稿件 / 非稿件」")
+                EmptyState(
+                    title = "没有匹配的条目",
+                    sub = if (sameRoleOnly || refOnly) "试试关闭「同角色 / 设定图」快捷筛选或换个关键词"
+                    else "试试换个关键词或切换「全部 / 稿件 / 非稿件」",
+                )
             }
         } else {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -712,9 +461,14 @@ fun ArtLinkPicker(
                 ) {
                     items(candidates, key = { it.id }) { a ->
                         val picked = a.id in pickedIds
-                        val already = a.id in existingTargetIds
+                        val already = a.id in existingLinkedIds
+                        val isSameRole = sourceRoles.isNotEmpty() && a.roleIds.any { it in sourceRoles }
                         val pv = a.primary
-                        val badge = if (a.kind == ArtKind.NonArt) folders.byId(a.folderId)?.name ?: "非稿件" else null
+                        val badge = when {
+                            a.kind == ArtKind.NonArt -> folders.byId(a.folderId)?.name ?: "非稿件"
+                            !sameRoleOnly && isSameRole -> "同角色"
+                            else -> null
+                        }
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -765,7 +519,7 @@ fun ArtLinkPicker(
                                     Text(
                                         badge,
                                         style = T.micro,
-                                        color = Paper,
+                                        color = if (badge == "同角色") Amber else Paper,
                                         maxLines = 1,
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -815,7 +569,7 @@ fun ArtLinkPicker(
             }
         }
 
-        // 底部已选预览条
+        // 底部已选队列 + 下一步按钮（方便单手大拇指直接点进标签设置）
         if (pickedArts.isNotEmpty()) {
             HairLine(color = OutlineSoft)
             Row(
@@ -826,24 +580,10 @@ fun ArtLinkPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("已选 ${pickedArts.size}", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
-                    val lbl = labelInput.trim()
-                    val revLbl = reverseLabelInput.trim()
-                    val bottomSummary = when {
-                        bidirectional -> "双向：${lbl.ifBlank { "关联" }} / ${revLbl.ifBlank { "关联" }}"
-                        lbl.isNotBlank() && sourceArts.size == 1 ->
-                            if (reverseDirection) "本稿是所选的「$lbl」" else "所选是本稿的「$lbl」"
-                        lbl.isNotBlank() -> "所选是这批稿的「$lbl」"
-                        else -> "普通关联"
-                    }
-                    Text(
-                        bottomSummary,
-                        style = T.micro,
-                        color = Accent,
-                        maxLines = 1,
-                    )
+                    Text("已选 ${pickedArts.size} 件", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
+                    Text("下一步设关系标签", style = T.micro, color = Muted, maxLines = 1)
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 LazyRow(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -869,8 +609,45 @@ fun ArtLinkPicker(
                         }
                     }
                 }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Accent)
+                        .clickable { showRelationStep = true }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text("设标签 ›", style = T.label, color = OnAccent, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
+    }
+
+    if (showRelationStep && pickedArts.isNotEmpty()) {
+        val (initLeft, initRight) = remember(sourceArts, pickedArts, folders) {
+            inferCreateInitialLabels(sourceArts, pickedArts, folders)
+        }
+        LinkRelationDialog(
+            sourceArts = sourceArts,
+            targetArts = pickedArts,
+            lib = lib,
+            allArts = allArts,
+            folders = folders,
+            initialLeftLabel = initLeft,
+            initialRightLabel = initRight,
+            title = "设置双向关联标签",
+            confirmText = "建立关联",
+            dismissText = "返回选图",
+            onDismiss = { showRelationStep = false },
+            onConfirm = { leftLabelForSources, rightLabelForTargets ->
+                showRelationStep = false
+                onConfirm(
+                    pickedArts.map { it.id },
+                    rightLabelForTargets,
+                    leftLabelForSources,
+                )
+            },
+        )
     }
 
     AppModalSheetHost(
@@ -896,9 +673,7 @@ fun ArtLinkPicker(
 
 /**
  * 正式全屏「关联视图」二级页：
- * 从任意设定图 / 公式立绘 / 稿件 / 非稿件一键展开，查看所有出链与反向链接，
- * 支持按方向（全部 / 出链 / 反向链接）与关系标签筛选、3 列网格浏览、点击进详情连续翻看，
- * 以及直接添加新关联或解除出链。
+ * 查看当前条目的全部双向关联条目，支持按类型与关系标签筛选、3 列网格浏览、长按或点角标修改成对标签、点 × 双向解除。
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -935,11 +710,10 @@ fun LinksScreen(
             if (hit != null) ResolvedLink(a, hit.label, outgoing = false) else null
         }
     }
-    val mergedLinks = remember(outgoing, backlinks) {
-        mergeResolvedLinks(outgoing, backlinks)
+    val mergedLinks = remember(outgoing, backlinks, folders) {
+        mergeResolvedLinks(outgoing, backlinks, folders)
     }
 
-    // 类型筛选：全部 / 稿件 / 非稿件；排序：0 = 最新，1 = 最早，2 = 画师
     var kindTab by remember(anchorArt.id) { mutableStateOf(KindFilter.All) }
     var sortMode by remember(anchorArt.id) { mutableIntStateOf(0) }
     var selectedLabel by remember(anchorArt.id) { mutableStateOf<String?>(null) }
@@ -952,13 +726,13 @@ fun LinksScreen(
         }
     }
     val labelCounts = remember(kindFiltered) {
-        kindFiltered.groupingBy { it.label.ifBlank { "未标关系" } }.eachCount()
+        kindFiltered.groupingBy { it.label.ifBlank { "普通关联" } }.eachCount()
             .entries.sortedByDescending { it.value }
             .map { it.key to it.value }
     }
     val shown = remember(kindFiltered, selectedLabel, sortMode, names) {
         val base = selectedLabel?.let { lbl ->
-            kindFiltered.filter { it.label.ifBlank { "未标关系" } == lbl }
+            kindFiltered.filter { it.label.ifBlank { "普通关联" } == lbl }
         } ?: kindFiltered
         when (sortMode) {
             1 -> base.sortedBy { Dates.sortKey(it.art.receivedAt) }
@@ -979,7 +753,6 @@ fun LinksScreen(
             .background(Ink)
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        // 顶栏
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1015,7 +788,6 @@ fun LinksScreen(
             }
         }
 
-        // 中心锚点信息卡
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1058,14 +830,13 @@ fun LinksScreen(
                 } else "稿件"
                 val artworkCount = remember(mergedLinks) { mergedLinks.count { it.art.kind == ArtKind.Artwork } }
                 Text(
-                    "$kindTag · 共 ${mergedLinks.size} 条关联 · 正稿 $artworkCount",
+                    "$kindTag · 共 ${mergedLinks.size} 条关联 · 稿件 $artworkCount",
                     style = T.micro,
                     color = Muted,
                 )
             }
         }
 
-        // 类型过滤（全部 / 稿件 / 非稿件）+ 排序（最新 / 最早 / 画师）
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1090,7 +861,6 @@ fun LinksScreen(
             }
         }
 
-        // 关系标签筛选胶囊条
         if (labelCounts.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -1111,7 +881,7 @@ fun LinksScreen(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 EmptyState(
                     title = "暂无关联条目",
-                    sub = "点右上角「＋关联」把设定图、公式立绘、制品、捏人或表格连起来",
+                    sub = "点右上角「＋关联」把草稿、设定图、制品、捏人或表格连起来",
                 )
             }
         } else {
@@ -1217,22 +987,23 @@ fun LinksScreen(
     }
 
     editingLabelTarget?.let { link ->
-        val origFrom = if (link.outgoing) anchorArt else link.art
-        val origTo = if (link.outgoing) link.art else anchorArt
-        val existingRev = origTo.links.firstOrNull { it.targetId == origFrom.id }
-        LinkTwoArtsDialog(
-            artA = origFrom,
-            artB = origTo,
+        val (initLeft, initRight) = remember(anchorArt, link, folders) {
+            resolveEditInitialLabels(anchorArt, link, folders)
+        }
+        LinkRelationDialog(
+            sourceArts = listOf(anchorArt),
+            targetArts = listOf(link.art),
             lib = lib,
             allArts = allArts,
-            initialLabel = link.label,
-            initialReverseLabel = existingRev?.label,
-            title = "修改关系",
+            folders = folders,
+            initialLeftLabel = initLeft,
+            initialRightLabel = initRight,
+            title = "修改关联标签",
             confirmText = "保存",
             onDismiss = { editingLabelTarget = null },
-            onConfirm = { newFromId, _, newLabel, revLabel ->
+            onConfirm = { leftLabelForAnchor, rightLabelForOther ->
                 editingLabelTarget = null
-                onEditLink(origFrom.id, origTo.id, newLabel, newFromId != origFrom.id, revLabel)
+                onEditLink(anchorArt.id, link.art.id, rightLabelForOther, false, leftLabelForAnchor)
             },
         )
     }
@@ -1251,7 +1022,7 @@ fun LinksScreen(
     }
 }
 
-/** 取消关联二次确认弹窗（详情页出链卡与关联视图共用） */
+/** 取消关联二次确认弹窗（详情页与关联视图共用，双向一并解除） */
 @Composable
 fun ConfirmUnlinkDialog(
     fromArt: Art,
@@ -1264,14 +1035,14 @@ fun ConfirmUnlinkDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("取消关联？", style = T.titleSm, color = Paper) },
+        title = { Text("解除双向关联？", style = T.titleSm, color = Paper) },
         text = {
             val fromName = fromArt.title.ifBlank { "未命名" }
             val toName = toArt.title.ifBlank { "未命名" }
             val msg = if (label.isNotBlank()) {
-                "确定解除「$toName」是「$fromName」的「$label」这条关联吗？此操作可从操作历史撤销。"
+                "确定解除「$fromName」与「$toName」（$label）之间的双向关联吗？此操作可从操作历史撤销。"
             } else {
-                "确定解除「$toName」与「$fromName」的关联吗？此操作可从操作历史撤销。"
+                "确定解除「$fromName」与「$toName」之间的双向关联吗？此操作可从操作历史撤销。"
             }
             Text(
                 msg,
@@ -1281,7 +1052,7 @@ fun ConfirmUnlinkDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("取消关联", style = T.body, color = Warn)
+                Text("解除关联", style = T.body, color = Warn)
             }
         },
         dismissButton = {
@@ -1292,43 +1063,68 @@ fun ConfirmUnlinkDialog(
     )
 }
 
-/** 双缩略图 + 方向说明 + 双向不同标签弹窗（新建双稿互链 & 修改已有正/反向关联共用） */
+/**
+ * 并排双缩略图 + 实时角标预览 + 成对关系预设弹窗（新建关联 / 批量关联第二步 / 修改已有标签 三处共用）。
+ *
+ * 所见即所得：
+ * - 左卡片是 [sourceArts]（本稿 / 已选源），其角标与下方输入框为 [leftLabel]（即对方页面看左图显示的角标）；
+ * - 右卡片是 [targetArts]（关联目标），其角标与下方输入框为 [rightLabel]（即左图页面看右图显示的角标）；
+ * - 点成对预设胶囊一键同时填好两边；再点一次非对称预设或中间「⇄ 互换」一键对调左右身份。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LinkTwoArtsDialog(
-    artA: Art,
-    artB: Art,
+fun LinkRelationDialog(
+    sourceArts: List<Art>,
+    targetArts: List<Art>,
     lib: Library,
     allArts: List<Art>,
-    initialLabel: String = "",
-    /** 非 null 表示默认开启双向模式并回填反向（artB → artA）标签 */
-    initialReverseLabel: String? = null,
-    title: String = "关联这两件条目",
+    folders: FolderBook? = null,
+    initialLeftLabel: String = "",
+    initialRightLabel: String = "",
+    title: String = "设置双向关联标签",
     confirmText: String = "建立关联",
+    dismissText: String = "取消",
     onDismiss: () -> Unit,
-    onConfirm: (fromId: String, toId: String, label: String, reverseLabel: String?) -> Unit,
+    onConfirm: (leftLabelForSources: String, rightLabelForTargets: String) -> Unit,
 ) {
+    if (sourceArts.isEmpty() || targetArts.isEmpty()) return
     val ctx = LocalContext.current
-    var swapped by remember(artA.id, artB.id) { mutableStateOf(false) }
-    val from = if (swapped) artB else artA
-    val to = if (swapped) artA else artB
-    var label by remember(artA.id, artB.id, initialLabel) { mutableStateOf(initialLabel) }
-    var bidirectional by remember(artA.id, artB.id, initialReverseLabel) {
-        mutableStateOf(initialReverseLabel != null)
+    val firstLeft = sourceArts.first()
+    val firstRight = targetArts.first()
+
+    val leftKind = remember(sourceArts) {
+        if (sourceArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
     }
-    var reverseLabel by remember(artA.id, artB.id, initialReverseLabel) {
-        mutableStateOf(initialReverseLabel.orEmpty())
+    val rightKind = remember(targetArts) {
+        if (targetArts.all { it.kind == ArtKind.NonArt }) ArtKind.NonArt else ArtKind.Artwork
     }
-    val builtins = remember(from.kind, to.kind) { defaultLinkLabels(from.kind, to.kind) }
-    val customPool = remember(allArts, builtins) { customLinkLabelPool(allArts, builtins.toSet()) }
-    val revBuiltins = remember(to.kind, from.kind, label) {
-        val base = defaultLinkLabels(to.kind, from.kind)
-        if (label.trim() in setOf("设定图", "公式立绘") && "正稿" !in base) listOf("正稿") + base
-        else base
+
+    var leftLabel by remember(firstLeft.id, firstRight.id, initialLeftLabel) {
+        mutableStateOf(initialLeftLabel)
     }
-    val revCustomPool = remember(allArts, revBuiltins) { customLinkLabelPool(allArts, revBuiltins.toSet()) }
-    val fromName = from.title.ifBlank { "未命名" }
-    val toName = to.title.ifBlank { "未命名" }
+    var rightLabel by remember(firstLeft.id, firstRight.id, initialRightLabel) {
+        mutableStateOf(initialRightLabel)
+    }
+    // 0 = 左框激活，1 = 右框激活（默认激活右框，即「对方在本稿眼里的身份」）
+    var activeSide by remember(firstLeft.id, firstRight.id) { mutableIntStateOf(1) }
+
+    val pairPresets = remember(leftKind, rightKind) { linkPairPresets(leftKind, rightKind) }
+    val singleBuiltins = remember(leftKind, rightKind, activeSide) {
+        if (activeSide == 0) singleSideLinkLabels(targetKind = leftKind, viewerKind = rightKind)
+        else singleSideLinkLabels(targetKind = rightKind, viewerKind = leftKind)
+    }
+    val singleCustom = remember(allArts, singleBuiltins) {
+        customLinkLabelPool(allArts, singleBuiltins.toSet())
+    }
+
+    val leftTitle = if (sourceArts.size == 1) firstLeft.title.ifBlank { "未命名" } else "当前已选 ${sourceArts.size} 件"
+    val rightTitle = if (targetArts.size == 1) firstRight.title.ifBlank { "未命名" } else "所选目标 ${targetArts.size} 件"
+    val leftKindText = if (sourceArts.size == 1 && firstLeft.kind == ArtKind.NonArt) {
+        folders?.byId(firstLeft.folderId)?.name ?: "非稿件"
+    } else if (leftKind == ArtKind.NonArt) "非稿件" else "稿件"
+    val rightKindText = if (targetArts.size == 1 && firstRight.kind == ArtKind.NonArt) {
+        folders?.byId(firstRight.folderId)?.name ?: "非稿件"
+    } else if (rightKind == ArtKind.NonArt) "非稿件" else "稿件"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1340,36 +1136,35 @@ fun LinkTwoArtsDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 左侧显示主语（to），右侧显示所属（from），从左到右自然读作「左图 是 右图 的 …」
+                // 并排双缩略图 + 实时角标预览 + 中间一键互换
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(CHigh),
-                        ) {
-                            to.primary?.let { pv ->
-                                AsyncImage(
-                                    model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(200).build(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(toName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    LinkSidePreviewCard(
+                        art = firstLeft,
+                        count = sourceArts.size,
+                        titleText = leftTitle,
+                        subText = leftKindText,
+                        inputValue = leftLabel,
+                        placeholder = "左图身份（可空）",
+                        active = activeSide == 0,
+                        lib = lib,
+                        ctx = ctx,
+                        onSelectSide = { activeSide = 0 },
+                        onLabelChange = {
+                            activeSide = 0
+                            leftLabel = it.take(16)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(if (bidirectional) "互为" else "是…的", style = T.micro, color = Accent)
+                        Text("⇄", style = T.titleSm, color = Accent)
                         Text(
                             "互换",
                             style = T.micro,
@@ -1379,165 +1174,148 @@ fun LinkTwoArtsDialog(
                                 .background(CHigh)
                                 .border(0.8.dp, Outline, RoundedCornerShape(50))
                                 .clickable {
-                                    swapped = !swapped
-                                    if (bidirectional) {
-                                        val tmp = label
-                                        label = reverseLabel
-                                        reverseLabel = tmp
-                                    }
+                                    val tmp = leftLabel
+                                    leftLabel = rightLabel
+                                    rightLabel = tmp
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(CHigh),
-                        ) {
-                            from.primary?.let { pv ->
-                                AsyncImage(
-                                    model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(200).build(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(fromName, style = T.micro, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
 
-                // 方向含义明文说明，消除「谁是谁的设定图」歧义
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink)
-                        .border(0.8.dp, OutlineSoft, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    val fwdText = if (label.trim().isNotBlank()) {
-                        "「$toName」是「$fromName」的「${label.trim()}」"
-                    } else {
-                        "「$toName」是「$fromName」的关联条目"
-                    }
-                    Text(fwdText, style = T.micro, color = Accent)
-                    if (bidirectional) {
-                        val revText = if (reverseLabel.trim().isNotBlank()) {
-                            "「$fromName」是「$toName」的「${reverseLabel.trim()}」"
-                        } else {
-                            "「$fromName」是「$toName」的关联条目"
-                        }
-                        Text(revText, style = T.micro, color = Mint)
-                    }
-                }
-
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "「$toName」是「$fromName」的",
-                        style = T.micro,
-                        color = Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    LinkSidePreviewCard(
+                        art = firstRight,
+                        count = targetArts.size,
+                        titleText = rightTitle,
+                        subText = rightKindText,
+                        inputValue = rightLabel,
+                        placeholder = "右图身份（可空）",
+                        active = activeSide == 1,
+                        lib = lib,
+                        ctx = ctx,
+                        onSelectSide = { activeSide = 1 },
+                        onLabelChange = {
+                            activeSide = 1
+                            rightLabel = it.take(16)
+                        },
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    ChipPill("双向标签", selected = bidirectional) { bidirectional = !bidirectional }
+                }
+
+                // 一句话明文预览，彻底消除主从歧义
+                val lTrim = leftLabel.trim()
+                val rTrim = rightLabel.trim()
+                val summaryText = when {
+                    lTrim.isEmpty() && rTrim.isEmpty() -> "双向普通关联（两边缩略图不挂文字角标，可互相跳转）"
+                    lTrim == rTrim -> "双向对等关联：两边互相显示角标「$rTrim」"
+                    else -> {
+                        val rShow = rTrim.ifEmpty { "无角标" }
+                        val lShow = lTrim.ifEmpty { "无角标" }
+                        "看右图角标显示「$rShow」· 看左图角标显示「$lShow」"
+                    }
                 }
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(Ink)
-                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .border(0.8.dp, OutlineSoft, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
-                    if (label.isEmpty()) Text("点下方胶囊或自定义（留空为普通关联）", style = T.micro, color = Muted)
-                    BasicTextField(
-                        value = label,
-                        onValueChange = { label = it.take(16) },
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = SolidColor(Accent),
-                        modifier = Modifier.fillMaxWidth(),
+                    Text(summaryText, style = T.micro, color = Accent)
+                }
+
+                // 成对快捷预设（点一次同时填两边，再点一次对调左右）
+                Text("成对快捷预设（再点一次可对调左右）", style = T.micro, color = Muted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    pairPresets.forEach { preset ->
+                        val exactMatch = lTrim == preset.leftLabel && rTrim == preset.rightLabel
+                        val flippedMatch = !preset.isSymmetric && lTrim == preset.rightLabel && rTrim == preset.leftLabel
+                        val sel = exactMatch || flippedMatch
+                        val displayChip = if (flippedMatch) "${preset.rightLabel} ⇄ ${preset.leftLabel}" else preset.chipText
+                        Text(
+                            displayChip,
+                            style = T.micro,
+                            color = if (sel) OnAccent else OnMid,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (sel) Accent else CHigh)
+                                .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
+                                .clickable {
+                                    when {
+                                        exactMatch && !preset.isSymmetric -> {
+                                            leftLabel = preset.rightLabel
+                                            rightLabel = preset.leftLabel
+                                        }
+                                        exactMatch && preset.isSymmetric -> {
+                                            leftLabel = ""
+                                            rightLabel = ""
+                                        }
+                                        flippedMatch -> {
+                                            leftLabel = preset.leftLabel
+                                            rightLabel = preset.rightLabel
+                                        }
+                                        else -> {
+                                            leftLabel = preset.leftLabel
+                                            rightLabel = preset.rightLabel
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                    val noLabelSel = lTrim.isEmpty() && rTrim.isEmpty()
+                    Text(
+                        "无标签",
+                        style = T.micro,
+                        color = if (noLabelSel) OnAccent else OnMid,
+                        fontWeight = if (noLabelSel) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (noLabelSel) Accent else CHigh)
+                            .border(0.8.dp, if (noLabelSel) Accent else Outline, RoundedCornerShape(50))
+                            .clickable {
+                                leftLabel = ""
+                                rightLabel = ""
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
-                val chips = builtins + customPool
-                if (chips.isNotEmpty()) {
+
+                // 单侧微调词（填入当前选中的左框或右框）
+                val singleChips = singleBuiltins + singleCustom
+                if (singleChips.isNotEmpty()) {
+                    Text(
+                        "单侧选词 → 填入${if (activeSide == 0) "左框（$leftTitle）" else "右框（$rightTitle）"}",
+                        style = T.micro,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        chips.forEach { tag ->
-                            val sel = label.trim() == tag
+                        val curVal = if (activeSide == 0) lTrim else rTrim
+                        singleChips.forEach { tag ->
+                            val sel = curVal == tag
                             Text(
                                 tag,
                                 style = T.micro,
                                 color = if (sel) OnAccent else OnMid,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (sel) Accent else CHigh)
-                                    .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
-                                    .clickable { label = if (sel) "" else tag }
+                                    .background(if (sel) Mint else CHigh)
+                                    .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
+                                    .clickable {
+                                        val next = if (sel) "" else tag
+                                        if (activeSide == 0) leftLabel = next else rightLabel = next
+                                    }
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                             )
-                        }
-                    }
-                }
-
-                if (bidirectional) {
-                    Text(
-                        "「$fromName」是「$toName」的",
-                        style = T.micro,
-                        color = Mint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Ink)
-                            .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                    ) {
-                        if (reverseLabel.isEmpty()) Text("例如：正稿 / 衍生 / 对应立绘", style = T.micro, color = Muted)
-                        BasicTextField(
-                            value = reverseLabel,
-                            onValueChange = { reverseLabel = it.take(16) },
-                            singleLine = true,
-                            textStyle = T.bodySm.copy(color = Paper),
-                            cursorBrush = SolidColor(Mint),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    val revChips = revBuiltins + revCustomPool
-                    if (revChips.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            revChips.forEach { tag ->
-                                val sel = reverseLabel.trim() == tag
-                                Text(
-                                    tag,
-                                    style = T.micro,
-                                    color = if (sel) OnAccent else OnMid,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) Mint else CHigh)
-                                        .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
-                                        .clickable { reverseLabel = if (sel) "" else tag }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                )
-                            }
                         }
                     }
                 }
@@ -1545,22 +1323,123 @@ fun LinkTwoArtsDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    onConfirm(
-                        from.id,
-                        to.id,
-                        label.trim(),
-                        if (bidirectional) reverseLabel.trim() else null,
-                    )
-                },
+                onClick = { onConfirm(leftLabel.trim(), rightLabel.trim()) },
             ) {
-                Text(confirmText, style = T.body, color = Accent)
+                Text(confirmText, style = T.body, color = Accent, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消", style = T.body, color = Muted)
+                Text(dismissText, style = T.body, color = Muted)
             }
         },
     )
+}
+
+@Composable
+private fun LinkSidePreviewCard(
+    art: Art,
+    count: Int,
+    titleText: String,
+    subText: String,
+    inputValue: String,
+    placeholder: String,
+    active: Boolean,
+    lib: Library,
+    ctx: android.content.Context,
+    onSelectSide: () -> Unit,
+    onLabelChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badgeLabel = inputValue.trim()
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Ink)
+            .border(1.2.dp, if (active) Accent else OutlineSoft, RoundedCornerShape(12.dp))
+            .clickable { onSelectSide() }
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(width = 72.dp, height = 88.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(CHigh)
+                .border(0.8.dp, Outline, RoundedCornerShape(9.dp)),
+        ) {
+            art.primary?.let { pv ->
+                AsyncImage(
+                    model = ImageRequest.Builder(ctx).data(lib.thumb(pv)).size(220).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (badgeLabel.isNotEmpty()) {
+                Text(
+                    badgeLabel,
+                    style = T.micro,
+                    color = Accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.94f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+            if (count > 1) {
+                Text(
+                    "${count}件",
+                    style = T.micro,
+                    color = Paper,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Ink60)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            titleText,
+            style = T.micro,
+            color = Paper,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            subText,
+            style = T.micro,
+            color = Muted,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(CardBg)
+                .border(1.dp, if (active) Accent else Outline, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            if (inputValue.isEmpty()) {
+                Text(placeholder, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = inputValue,
+                onValueChange = onLabelChange,
+                singleLine = true,
+                textStyle = T.micro.copy(color = Paper, fontWeight = FontWeight.Medium),
+                cursorBrush = SolidColor(Accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }

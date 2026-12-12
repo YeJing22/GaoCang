@@ -100,6 +100,12 @@ if ($LASTEXITCODE -ne 0) { throw "编译 GaoCang.exe 启动器失败" }
 Remove-Item $csFile -Force -ErrorAction SilentlyContinue
 New-Item -ItemType File -Force -Path (Join-Path $outDir ".portable") | Out-Null
 
+# 通知 Windows Shell 刷新资源管理器与快捷方式图标缓存，避免旧图标残留
+try {
+    Add-Type -Namespace Win32 -Name ShellIconRefresh -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, int uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);' -ErrorAction SilentlyContinue
+    [Win32.ShellIconRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+} catch {}
+
 $bridgeSrc = Join-Path $root "tools\mihuashi-bridge"
 if (Test-Path $bridgeSrc) {
     $bridgeDst = Join-Path $outDir "tools\mihuashi-bridge"

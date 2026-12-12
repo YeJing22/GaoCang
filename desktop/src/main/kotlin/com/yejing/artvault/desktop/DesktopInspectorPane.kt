@@ -247,8 +247,8 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
         onDispose { latestFlush("切换自动保存") }
     }
 
-    // 双向关联（按对方 ID 合并去重，统一使用「A 是 B 的…」无箭头句式）
-    val mergedLinks = remember(art.id, art.links, state.arts) {
+    // 双向关联（按对方 ID 合并去重；历史未补齐单向反链自动反推身份，杜绝主从倒置）
+    val mergedLinks = remember(art.id, art.links, state.arts, state.folders) {
         val byId = state.arts.associateBy { it.id }
         val outList = art.links.mapNotNull { l ->
             byId[l.targetId]?.let { InspectorResolvedLink(it, l.label, outgoing = true) }
@@ -257,7 +257,8 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
         val backList = state.arts.mapNotNull { src ->
             if (src.id == art.id || src.id in outIds) null
             else src.links.firstOrNull { it.targetId == art.id }?.let { l ->
-                InspectorResolvedLink(src, l.label, outgoing = false)
+                val disp = com.yejing.artvault.formatBacklinkDisplayLabel(l.label, src, state.folders)
+                InspectorResolvedLink(src, disp, outgoing = false)
             }
         }
         outList + backList
@@ -708,18 +709,18 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 onCommit = { flushTextDraftsIfDirty("修改备注") },
             )
 
-            // ── 双向关联（统一无箭头「A 是 B 的…」文案） ──
+            // ── 双向关联（对方在当前条目眼里的身份角标 + 点击角标直接修改成对关系） ──
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DSectionLabel("双向关联 (${mergedLinks.size})", Modifier.weight(1f))
                 DChip("+ 添加关联", false) { state.showLinkDialogFor = listOf(art.id) }
             }
             mergedLinks.forEach { item ->
                 val otherTitle = item.other.title.ifBlank { "未命名" }
-                val relText = item.label.ifBlank { "关联条目" }
-                val sentence = if (item.outgoing) {
-                    "本稿 是「$otherTitle」的 $relText"
+                val badgeText = item.label.trim()
+                val subDesc = if (badgeText.isNotEmpty()) {
+                    "是本条目的「$badgeText」"
                 } else {
-                    "「$otherTitle」是 本稿 的 $relText"
+                    "双向普通关联（点击右侧「设标签」补充身份）"
                 }
                 val otherThumb = item.other.primary?.let { v -> state.lib?.thumb(v)?.takeIf { it.isFile } ?: state.lib?.blob(v) }
                 val otherBmp = rememberThumbBitmap(otherThumb)
@@ -740,32 +741,44 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(5.dp)).background(Ink)) {
+                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(5.dp)).background(Ink)) {
                         if (otherBmp != null) {
                             Image(otherBmp, otherTitle, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
                     }
-                    Text(
-                        sentence,
-                        color = Paper,
-                        fontSize = 11.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            otherTitle,
+                            color = Paper,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            subDesc,
+                            color = Muted,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    DChip(
+                        badgeText.ifEmpty { "设标签" },
+                        selected = badgeText.isNotEmpty(),
+                        accentColor = if (item.outgoing) Accent else Mint,
+                    ) {
+                        state.showLinkPairFor = art.id to item.other.id
+                    }
                     DChip("对照", false) { state.openDualCompare(item.other.id, art.id) }
                     DIconButton(DI.Close, size = 20.dp, iconSize = 11.dp, onClick = {
                         state.requestConfirm(
                             title = "解除双向关联",
-                            message = "确认解除「$sentence」这条关联吗？（可按 Ctrl+Z 撤销）",
+                            message = "确认解除「${art.title.ifBlank { "未命名" }}」与「$otherTitle」之间的双向关联吗？（可按 Ctrl+Z 撤销）",
                             confirmLabel = "确认解除",
                             danger = true,
                         ) {
-                            if (item.outgoing) {
-                                state.removeLinkFromArt(art.id, item.other.id)
-                            } else {
-                                state.removeLinkFromArt(item.other.id, art.id)
-                            }
+                            state.removeLinkFromArt(art.id, item.other.id)
                         }
                     })
                 }

@@ -1,0 +1,20 @@
+{
+  "repo": "YeJing22/GaoCang",
+  "tag_name": "v0.3.0",
+  "name": "稿仓 GaoCang v0.3.0",
+  "published_at": "2026-12-09T09:00:00Z",
+  "html_url": "https://github.com/YeJing22/GaoCang/releases/latest",
+  "apk": {
+    "name": "GaoCang-v0.3.0.apk",
+    "size": 19230880,
+    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.3.0/GaoCang-v0.3.0.apk",
+    "sha256": ""
+  },
+  "windows_zip": {
+    "name": "GaoCang-0.3.0-windows-portable.zip",
+    "size": 115406438,
+    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.3.0/GaoCang-0.3.0-windows-portable.zip",
+    "sha256": ""
+  },
+  "body": "- 多版本稿件胶片条与原地展开浮层（手机端 + 电脑端同步）\n- 晒稿海报生成器：三套模板、多角色头像堆叠、超长图自动均衡分页\n- 相册三态导出策略（全部版本 / 仅主图 / 不导出）与同步前变更预览\n- 画师主名与历史别名可视化管理、跨世界观选角色\n- 6 项结构化库一致性体检、手机端 Shizuku 免手动恢复屏幕取字"
+}

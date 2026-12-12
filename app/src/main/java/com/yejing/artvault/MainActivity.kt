@@ -1039,28 +1039,15 @@ private fun Root(
                     editId = pickedId
                 }
                 PickArt.Mode.Link -> {
-                    val r = sc.root
-                    if (r == null) {
-                        toast(ctx, "演示库不能改")
+                    if (pickedId == p.artId) {
+                        toast(ctx, "不能关联自己")
                         return
                     }
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            runCatching {
-                                OperationJournal.run(r, "link", "添加关联") {
-                                    ArtworkCommands.addLinks(r, p.artId, listOf(ArtLink(pickedId, "")), sc.tax)
-                                }
-                            }.getOrElse { false }
-                        }
-                        if (ok) {
-                            pickArt = null
-                            searchOpen = false
-                            toast(ctx, "已添加关联")
-                            tick++
-                        } else {
-                            toast(ctx, "关联失败")
-                        }
-                    }
+                    val srcArt = sc.arts.firstOrNull { it.id == p.artId } ?: return
+                    val dstArt = sc.arts.firstOrNull { it.id == pickedId } ?: return
+                    pickArt = null
+                    searchOpen = false
+                    linkTwoTargets = srcArt to dstArt
                 }
                 PickArt.Mode.AdoptDerived -> {
                     if (pickedId == p.artId) {
@@ -1122,37 +1109,25 @@ private fun Root(
                 return
             }
             scope.launch {
+                val finalFrom = if (swapDirection) origToId else origFromId
+                val finalTo = if (swapDirection) origFromId else origToId
+                val finalRev = reverseLabel.orEmpty()
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        val opTitle = when {
-                            reverseLabel != null -> "修改双向关联标签"
-                            swapDirection -> "修改关联方向与标签"
-                            else -> "修改关系标签"
-                        }
-                        val finalFrom = if (swapDirection) origToId else origFromId
-                        val finalTo = if (swapDirection) origFromId else origToId
-                        OperationJournal.run(r, "link", opTitle) {
-                            if (reverseLabel != null) {
-                                val a = ArtworkCommands.addLinks(r, finalFrom, listOf(ArtLink(finalTo, newLabel)), sc.tax)
-                                val b = ArtworkCommands.addLinks(r, finalTo, listOf(ArtLink(finalFrom, reverseLabel)), sc.tax)
-                                a || b
-                            } else {
-                                val removedRev = ArtworkCommands.removeLink(r, finalTo, finalFrom, sc.tax)
-                                val added = ArtworkCommands.addLinks(r, finalFrom, listOf(ArtLink(finalTo, newLabel)), sc.tax)
-                                removedRev || added
-                            }
+                        OperationJournal.run(r, "link", "修改双向关联标签") {
+                            ArtworkCommands.linkBidirectional(
+                                root = r,
+                                srcIds = listOf(finalFrom),
+                                dstIds = listOf(finalTo),
+                                labelForDst = newLabel,
+                                labelForSrc = finalRev,
+                                tax = sc.tax,
+                            ) > 0
                         }
                     }.getOrElse { false }
                 }
                 if (ok) {
-                    val msg = when {
-                        reverseLabel != null -> "已更新双向关系标签"
-                        swapDirection && newLabel.isBlank() -> "已互换方向并清除标签"
-                        swapDirection -> "已互换方向并改为「$newLabel」"
-                        newLabel.isBlank() -> "已清除关系标签"
-                        else -> "已改为「$newLabel」"
-                    }
-                    toast(ctx, msg)
+                    toast(ctx, "已更新双向关联标签")
                     tick++
                 } else {
                     toast(ctx, "修改失败")
@@ -1169,11 +1144,8 @@ private fun Root(
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        OperationJournal.run(r, "link", "解除关联") {
-                            // 双向一并清除，避免删了一边另一边还残留幽灵卡片
-                            val a = ArtworkCommands.removeLink(r, artId, targetId, sc.tax)
-                            val b = ArtworkCommands.removeLink(r, targetId, artId, sc.tax)
-                            a || b
+                        OperationJournal.run(r, "link", "解除双向关联") {
+                            ArtworkCommands.unlinkBidirectional(r, artId, targetId, sc.tax)
                         }
                     }.getOrElse { false }
                 }
@@ -1195,8 +1167,8 @@ private fun Root(
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        OperationJournal.run(r, "unlink", "解除关联") {
-                            ArtworkCommands.setLinks(r, artId, emptyList(), sc.tax)
+                        OperationJournal.run(r, "unlink", "清空关联") {
+                            ArtworkCommands.clearAllLinksBidirectional(r, artId, sc.tax)
                         }
                     }.getOrElse { false }
                 }
@@ -1672,7 +1644,7 @@ private fun Root(
                         folders = sc.folders,
                         prefs = prefs,
                         onClose = { linkPickerSources = null },
-                        onConfirm = { links, reverse, revLbl ->
+                        onConfirm = { targetIds, labelForTargets, labelForSources ->
                             val r = sc.root
                             if (r == null) {
                                 toast(ctx, "演示库不能改")
@@ -1682,52 +1654,28 @@ private fun Root(
                             scope.launch {
                                 val done = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val opTitle = when {
-                                            revLbl != null -> "双向关联 ${links.size} 项"
-                                            reverse && srcIds.size == 1 -> "反向关联 ${links.size} 项"
-                                            sources.size > 1 -> "批量关联 ${sources.size} 件"
-                                            else -> "添加 ${links.size} 条关联"
+                                        val opTitle = if (sources.size > 1) {
+                                            "批量双向关联 ${sources.size}×${targetIds.size} 项"
+                                        } else {
+                                            "双向关联 ${targetIds.size} 项"
                                         }
                                         OperationJournal.run(r, "link", opTitle) {
-                                            if (revLbl != null) {
-                                                var okCount = 0
-                                                srcIds.forEach { srcId ->
-                                                    val fwdLinks = links.map { l ->
-                                                        ArtLink(l.targetId, if (reverse) revLbl else l.label)
-                                                    }
-                                                    if (ArtworkCommands.addLinks(r, srcId, fwdLinks, s.tax)) okCount++
-                                                    links.forEach { l ->
-                                                        val backLbl = if (reverse) l.label else revLbl
-                                                        if (ArtworkCommands.addLinks(r, l.targetId, listOf(ArtLink(srcId, backLbl)), s.tax)) {
-                                                            okCount++
-                                                        }
-                                                    }
-                                                }
-                                                okCount
-                                            } else if (reverse && srcIds.size == 1) {
-                                                val anchorId = srcIds.first()
-                                                var okCount = 0
-                                                links.forEach { l ->
-                                                    if (ArtworkCommands.addLinks(r, l.targetId, listOf(ArtLink(anchorId, l.label)), s.tax)) {
-                                                        okCount++
-                                                    }
-                                                }
-                                                okCount
-                                            } else {
-                                                ArtworkCommands.batchAddLinks(r, srcIds, links, s.tax)
-                                            }
+                                            ArtworkCommands.linkBidirectional(
+                                                root = r,
+                                                srcIds = srcIds,
+                                                dstIds = targetIds,
+                                                labelForDst = labelForTargets,
+                                                labelForSrc = labelForSources,
+                                                tax = s.tax,
+                                            )
                                         }
                                     }.getOrDefault(0)
                                 }
                                 if (done > 0) {
                                     toast(
                                         ctx,
-                                        when {
-                                            revLbl != null -> "已双向关联 ${links.size} 项"
-                                            reverse -> "已反向关联 $done 项到本稿"
-                                            sources.size > 1 -> "已为 $done 件关联 ${links.size} 项"
-                                            else -> "已关联 ${links.size} 项"
-                                        },
+                                        if (sources.size > 1) "已为 ${sources.size} 件双向关联 ${targetIds.size} 项"
+                                        else "已双向关联 ${targetIds.size} 项",
                                     )
                                     tick++
                                 } else {
@@ -3028,40 +2976,51 @@ private fun Root(
             if (sc == null) {
                 linkTwoTargets = null
             } else {
-                LinkTwoArtsDialog(
-                    artA = a,
-                    artB = b,
+                val existingBInA = a.links.firstOrNull { it.targetId == b.id }?.label
+                val existingAInB = b.links.firstOrNull { it.targetId == a.id }?.label
+                val (initLeft, initRight) = remember(a, b, sc.folders) {
+                    if (existingAInB != null || existingBInA != null) {
+                        (existingAInB ?: inferInverseLinkLabel(existingBInA.orEmpty(), a, sc.folders).orEmpty()) to
+                            (existingBInA ?: inferInverseLinkLabel(existingAInB.orEmpty(), b, sc.folders).orEmpty())
+                    } else {
+                        inferCreateInitialLabels(listOf(a), listOf(b), sc.folders)
+                    }
+                }
+                LinkRelationDialog(
+                    sourceArts = listOf(a),
+                    targetArts = listOf(b),
                     lib = sc.lib,
                     allArts = sc.arts,
+                    folders = sc.folders,
+                    initialLeftLabel = initLeft,
+                    initialRightLabel = initRight,
+                    title = "关联这两件条目",
+                    confirmText = "建立关联",
                     onDismiss = { linkTwoTargets = null },
-                    onConfirm = { fromId, toId, lbl, revLbl ->
+                    onConfirm = { leftLabelForA, rightLabelForB ->
                         linkTwoTargets = null
                         val r = sc.root
                         if (r == null) {
                             toast(ctx, "演示库不能改")
-                            return@LinkTwoArtsDialog
+                            return@LinkRelationDialog
                         }
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    OperationJournal.run(r, "link", if (revLbl != null) "建立双向关联" else "互相关联") {
-                                        val ok1 = ArtworkCommands.addLinks(r, fromId, listOf(ArtLink(toId, lbl)), sc.tax)
-                                        val ok2 = if (revLbl != null) {
-                                            ArtworkCommands.addLinks(r, toId, listOf(ArtLink(fromId, revLbl)), sc.tax)
-                                        } else true
-                                        ok1 && ok2
+                                    OperationJournal.run(r, "link", "建立双向关联") {
+                                        ArtworkCommands.linkBidirectional(
+                                            root = r,
+                                            srcIds = listOf(a.id),
+                                            dstIds = listOf(b.id),
+                                            labelForDst = rightLabelForB,
+                                            labelForSrc = leftLabelForA,
+                                            tax = sc.tax,
+                                        ) > 0
                                     }
                                 }.getOrElse { false }
                             }
                             if (ok) {
-                                toast(
-                                    ctx,
-                                    when {
-                                        revLbl != null -> "已建立双向关联"
-                                        lbl.isBlank() -> "已建立关联"
-                                        else -> "已建立「$lbl」关联"
-                                    },
-                                )
+                                toast(ctx, "已建立双向关联")
                                 tick++
                             } else {
                                 toast(ctx, "关联失败")
@@ -3156,7 +3115,14 @@ private fun Root(
                                                 "转为制品：${target.title.ifBlank { "未命名" }}",
                                             ) {
                                                 ArtworkCommands.convertToNonArt(r, pickedId, derivedFolderId, sc.tax) &&
-                                                    ArtworkCommands.addLinks(r, pickedId, listOf(ArtLink(srcId, "制品")), sc.tax)
+                                                    ArtworkCommands.linkBidirectional(
+                                                        root = r,
+                                                        srcIds = listOf(srcId),
+                                                        dstIds = listOf(pickedId),
+                                                        labelForDst = "制品",
+                                                        labelForSrc = "原图",
+                                                        tax = sc.tax,
+                                                    ) > 0
                                             }
                                         }.getOrElse { false }
                                     }
