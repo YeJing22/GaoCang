@@ -3,62 +3,58 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>稿仓 GaoCang · 官方下载（国内加速直连）</title>
-  <meta name="description" content="稿仓 GaoCang 最新版 Android 手机安装包（APK）与 Windows 电脑绿色便携版（ZIP）一键国内加速下载，零联网纯本地约稿收藏与账单整理工具。" />
+  <title>稿仓 GaoCang · 跨端离线约稿收藏与整理工具</title>
+  <meta name="description" content="稿仓 GaoCang 最新版 Android 安装包与 Windows 绿色便携版一键加速下载。纯离线零联网，多版本胶片条、晒稿海报、OC 世界观与画师账本。" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
       --bg: #FAF7F2;
-      --bg-soft: #F2ECE2;
+      --bg-subtle: #F3EDE3;
       --card: #FFFFFF;
-      --ink: #201D1A;
+      --ink: #1F1C19;
       --mid: #575049;
-      --muted: #8A8178;
-      --line: #E6DFD3;
-      --line-strong: #D5CBBBA8;
+      --muted: #8C8379;
+      --line: #E7E0D5;
       --brand: #2E6B6B;
-      --brand-hover: #245757;
-      --brand-soft: #E5F0EF;
-      --brand-border: #BBD7D5;
+      --brand-hover: #235555;
+      --brand-soft: #E6F1F0;
+      --brand-line: #BDD8D6;
       --accent: #C25E3E;
       --accent-soft: #FAECE7;
       --mint: #2D7A58;
       --mint-soft: #E6F4EC;
       --amber: #B07219;
       --amber-soft: #FDF3E1;
-      --shadow: 0 10px 30px rgba(38, 30, 20, 0.06);
-      --radius-lg: 20px;
-      --radius-md: 14px;
-      --radius-sm: 10px;
+      --shadow-sm: 0 4px 16px rgba(34, 28, 20, 0.045);
+      --shadow-lg: 0 20px 50px rgba(24, 20, 14, 0.16);
+      --r-lg: 20px;
+      --r-md: 14px;
+      --r-sm: 10px;
     }
 
     [data-theme="dark"] {
-      --bg: #151619;
-      --bg-soft: #1E2025;
-      --card: #1C1E23;
+      --bg: #141518;
+      --bg-subtle: #1D1F24;
+      --card: #1B1D22;
       --ink: #F2EFE9;
-      --mid: #C2BCB2;
-      --muted: #88837B;
-      --line: #2C2F37;
-      --line-strong: #3B3F4A;
-      --brand: #489999;
-      --brand-hover: #58ACAC;
-      --brand-soft: rgba(72, 153, 153, 0.16);
-      --brand-border: rgba(72, 153, 153, 0.36);
+      --mid: #C1BBB1;
+      --muted: #86817A;
+      --line: #2B2E36;
+      --brand: #489B9B;
+      --brand-hover: #57AEAE;
+      --brand-soft: rgba(72, 155, 155, 0.16);
+      --brand-line: rgba(72, 155, 155, 0.36);
       --accent: #E07A59;
       --accent-soft: rgba(224, 122, 89, 0.16);
       --mint: #52B788;
       --mint-soft: rgba(82, 183, 136, 0.15);
       --amber: #E4A444;
       --amber-soft: rgba(228, 164, 68, 0.15);
-      --shadow: 0 12px 34px rgba(0, 0, 0, 0.34);
+      --shadow-sm: 0 6px 22px rgba(0, 0, 0, 0.28);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
     }
 
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -69,52 +65,48 @@
       transition: background-color 0.2s ease, color 0.2s ease;
     }
 
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
 
     .webview-alert {
       display: none;
       background: var(--amber-soft);
-      border-bottom: 1px solid rgba(176, 114, 25, 0.3);
+      border-bottom: 1px solid rgba(176, 114, 25, 0.28);
       color: var(--amber);
-      padding: 11px 16px;
-      font-size: 13.5px;
+      padding: 10px 16px;
+      font-size: 13px;
       font-weight: 600;
       text-align: center;
     }
-
-    .webview-alert.show {
-      display: block;
-    }
+    .webview-alert.show { display: block; }
 
     .wrap {
       max-width: 960px;
       margin: 0 auto;
-      padding: 28px 18px 64px;
+      padding: 20px 20px 68px;
     }
 
-    /* ── 顶栏与主视觉 ── */
+    /* ── 顶栏 ── */
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 26px;
+      margin-bottom: 44px;
     }
 
     .brand-mini {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       font-weight: 700;
-      font-size: 16px;
+      font-size: 15.5px;
+      letter-spacing: -0.01em;
     }
 
     .brand-mini img {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
     }
 
     .top-actions {
@@ -126,527 +118,522 @@
     .ghost-btn {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 7px 13px;
+      gap: 5px;
+      padding: 6px 12px;
       border-radius: 999px;
       border: 1px solid var(--line);
       background: var(--card);
       color: var(--mid);
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 500;
       cursor: pointer;
-      transition: all 0.16s ease;
+      transition: border-color 0.15s ease, color 0.15s ease;
     }
 
     .ghost-btn:hover {
-      border-color: var(--brand-border);
+      border-color: var(--brand-line);
       color: var(--brand);
     }
 
+    /* ── 首屏 Hero ── */
     .hero {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 28px 26px;
-      box-shadow: var(--shadow);
-      display: flex;
-      align-items: center;
-      gap: 22px;
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 60px;
+    }
+
+    .hero-logo {
+      width: 76px;
+      height: 76px;
+      border-radius: 20px;
       margin-bottom: 18px;
+      box-shadow: 0 12px 28px rgba(46, 107, 107, 0.24);
     }
 
-    .hero-icon {
-      width: 78px;
-      height: 78px;
-      border-radius: 18px;
-      flex-shrink: 0;
-      box-shadow: 0 8px 20px rgba(46, 107, 107, 0.24);
-    }
-
-    .hero-main {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .hero-title-row {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 6px;
-    }
-
-    .hero-title {
-      font-size: 26px;
-      font-weight: 800;
-      letter-spacing: -0.01em;
-    }
-
-    .ver-pill {
+    .hero-ver-row {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 3px 11px;
-      border-radius: 999px;
-      background: var(--brand-soft);
-      border: 1px solid var(--brand-border);
-      color: var(--brand);
-      font-size: 13px;
-      font-weight: 700;
-    }
-
-    .date-text {
-      font-size: 13px;
-      color: var(--muted);
-    }
-
-    .hero-desc {
-      color: var(--mid);
-      font-size: 14.5px;
-      margin-bottom: 10px;
-    }
-
-    .hero-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-    }
-
-    .tag-chip {
-      font-size: 12px;
-      padding: 3px 10px;
-      border-radius: 8px;
-      background: var(--bg-soft);
-      color: var(--mid);
-      font-weight: 500;
-    }
-
-    /* ── 镜像节点选择栏 ── */
-    .mirror-bar {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-md);
-      padding: 15px 18px;
-      margin-bottom: 18px;
-      box-shadow: var(--shadow);
-    }
-
-    .mirror-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 10px;
-    }
-
-    .mirror-title {
-      font-size: 13.5px;
-      font-weight: 700;
-      color: var(--ink);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .mirror-sub {
-      font-size: 12px;
-      color: var(--muted);
-      font-weight: 400;
-    }
-
-    .speed-btn {
-      padding: 5px 12px;
+      padding: 4px 12px;
       border-radius: 999px;
-      border: 1px solid var(--brand-border);
       background: var(--brand-soft);
+      border: 1px solid var(--brand-line);
       color: var(--brand);
       font-size: 12.5px;
       font-weight: 600;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .speed-btn:hover {
-      background: var(--brand);
-      color: #FFFFFF;
-    }
-
-    .speed-btn:disabled {
-      opacity: 0.6;
-      cursor: default;
-    }
-
-    .mirror-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .mirror-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 13px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--bg);
-      color: var(--mid);
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .mirror-pill:hover {
-      border-color: var(--brand-border);
-    }
-
-    .mirror-pill.active {
-      background: var(--brand);
-      border-color: var(--brand);
-      color: #FFFFFF;
-      font-weight: 600;
-    }
-
-    .ping-badge {
-      font-size: 11px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--mint-soft);
-      color: var(--mint);
-      font-weight: 600;
-    }
-
-    .mirror-pill.active .ping-badge {
-      background: rgba(255, 255, 255, 0.22);
-      color: #FFFFFF;
-    }
-
-    .ping-badge.slow {
-      background: var(--amber-soft);
-      color: var(--amber);
-    }
-
-    .ping-badge.fail {
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-
-    .custom-mirror-box {
-      display: none;
-      margin-top: 10px;
-      gap: 8px;
-    }
-
-    .custom-mirror-box.show {
-      display: flex;
-    }
-
-    .custom-mirror-input {
-      flex: 1;
-      padding: 7px 12px;
-      border-radius: 9px;
-      border: 1px solid var(--line);
-      background: var(--bg);
-      color: var(--ink);
-      font-size: 13px;
-      outline: none;
-    }
-
-    .custom-mirror-input:focus {
-      border-color: var(--brand);
-    }
-
-    /* ── 双端下载大卡片 ── */
-    .cards-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 18px;
-      margin-bottom: 22px;
-    }
-
-    .dl-card {
-      background: var(--card);
-      border: 1.5px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 24px 22px;
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      position: relative;
-      transition: border-color 0.2s ease, transform 0.2s ease;
-    }
-
-    .dl-card.recommended {
-      border-color: var(--brand);
-    }
-
-    .rec-ribbon {
-      display: none;
-      position: absolute;
-      top: 16px;
-      right: 18px;
-      font-size: 11.5px;
-      font-weight: 700;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: var(--mint-soft);
-      color: var(--mint);
-    }
-
-    .dl-card.recommended .rec-ribbon {
-      display: inline-block;
-    }
-
-    .platform-head {
-      display: flex;
-      align-items: center;
-      gap: 12px;
       margin-bottom: 14px;
     }
 
-    .platform-icon {
-      width: 44px;
-      height: 44px;
-      border-radius: 12px;
-      background: var(--brand-soft);
-      color: var(--brand);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .platform-icon.win {
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-
-    .platform-name {
-      font-size: 19px;
-      font-weight: 800;
-    }
-
-    .platform-req {
-      font-size: 12.5px;
-      color: var(--muted);
-    }
-
-    .file-meta {
-      background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      padding: 10px 13px;
-      margin-bottom: 16px;
-      font-size: 12.5px;
-      color: var(--mid);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .file-name {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-weight: 600;
-      color: var(--ink);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .file-size {
-      flex-shrink: 0;
-      font-weight: 700;
-      color: var(--brand);
-    }
-
-    .primary-dl-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 9px;
-      width: 100%;
-      padding: 14px 18px;
-      border-radius: 13px;
-      border: none;
+    .hero-ver-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
       background: var(--brand);
-      color: #FFFFFF;
-      font-size: 15.5px;
+    }
+
+    .hero h1 {
+      font-size: 38px;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      margin-bottom: 12px;
+    }
+
+    .hero-sub {
+      font-size: 16px;
+      color: var(--mid);
+      max-width: 520px;
+      margin: 0 auto 28px;
+    }
+
+    .cta-row {
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .dl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-width: 240px;
+      padding: 14px 22px;
+      border-radius: 14px;
+      font-size: 15px;
       font-weight: 700;
       cursor: pointer;
-      transition: background-color 0.16s ease, transform 0.1s ease;
-      text-align: center;
+      border: 1.5px solid var(--line);
+      background: var(--card);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.12s ease, background-color 0.16s ease, border-color 0.16s ease;
     }
 
-    .primary-dl-btn:hover {
+    .dl-btn:hover {
+      border-color: var(--brand-line);
+      transform: translateY(-1px);
+    }
+
+    .dl-btn.primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFFFF;
+      box-shadow: 0 10px 24px rgba(46, 107, 107, 0.24);
+    }
+
+    .dl-btn.primary:hover {
       background: var(--brand-hover);
+      border-color: var(--brand-hover);
     }
 
-    .primary-dl-btn:active {
-      transform: scale(0.99);
-    }
-
-    .primary-dl-btn.win-btn {
-      background: var(--ink);
-      color: var(--bg);
-    }
-
-    .primary-dl-btn.win-btn:hover {
-      opacity: 0.9;
-    }
-
-    .primary-dl-btn.disabled {
-      opacity: 0.5;
+    .dl-btn.disabled {
+      opacity: 0.45;
       pointer-events: none;
     }
 
-    .sub-actions {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-top: 10px;
-      padding-bottom: 14px;
-      border-bottom: 1px dashed var(--line);
+    .dl-btn-meta {
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0.78;
     }
 
-    .text-link-btn {
+    .hero-util {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .util-btn {
       background: none;
       border: none;
       color: var(--mid);
-      font-size: 12.5px;
+      font-size: 13px;
+      font-weight: 500;
       cursor: pointer;
-      padding: 3px 4px;
+      padding: 2px 4px;
       border-radius: 6px;
       transition: color 0.15s ease;
     }
 
-    .text-link-btn:hover {
-      color: var(--brand);
-      text-decoration: underline;
+    .util-btn:hover { color: var(--brand); }
+    .util-sep { opacity: 0.45; user-select: none; }
+
+    /* ── 第二屏：6 宫格特色功能 Bento ── */
+    .section {
+      margin-bottom: 52px;
     }
 
-    .guide-list {
-      margin-top: 13px;
-      list-style: none;
+    .section-head {
       display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 12.8px;
-      color: var(--mid);
-    }
-
-    .guide-list li {
-      padding-left: 15px;
-      position: relative;
-    }
-
-    .guide-list li::before {
-      content: "•";
-      position: absolute;
-      left: 2px;
-      color: var(--brand);
-      font-weight: 800;
-    }
-
-    /* ── 更新日志与常见问题 ── */
-    .section-card {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 22px 24px;
-      box-shadow: var(--shadow);
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
       margin-bottom: 18px;
     }
 
-    .section-title {
-      font-size: 16.5px;
+    .section-head h2 {
+      font-size: 20px;
       font-weight: 800;
-      margin-bottom: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      letter-spacing: -0.015em;
     }
 
-    .changelog-box {
-      font-size: 14px;
-      color: var(--mid);
-      white-space: pre-wrap;
-      word-break: break-word;
-      line-height: 1.75;
-      background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      padding: 14px 16px;
-    }
-
-    .faq-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    details.faq-item {
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      background: var(--bg);
-      padding: 11px 15px;
-    }
-
-    details.faq-item summary {
-      font-size: 14px;
+    .section-head-link {
+      font-size: 13px;
+      color: var(--brand);
       font-weight: 600;
-      color: var(--ink);
-      cursor: pointer;
-      list-style: none;
+    }
+
+    .section-head-link:hover { text-decoration: underline; }
+
+    .bento-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .bento-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      padding: 20px 18px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .bento-card:hover {
+      border-color: var(--brand-line);
+      transform: translateY(-2px);
+    }
+
+    .bento-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--brand-soft);
+      color: var(--brand);
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
+      margin-bottom: 12px;
     }
 
-    details.faq-item summary::-webkit-details-marker {
+    .bento-card h3 {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 5px;
+    }
+
+    .bento-card p {
+      font-size: 13.2px;
+      color: var(--mid);
+      line-height: 1.55;
+    }
+
+    /* ── 第三屏：富文本更新日志 ── */
+    .changelog-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      padding: 24px 26px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .changelog-wrap {
+      position: relative;
+      overflow: hidden;
+      transition: max-height 0.25s ease;
+    }
+
+    .changelog-wrap.clamped {
+      max-height: 360px;
+    }
+
+    .changelog-fade {
       display: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 84px;
+      background: linear-gradient(to bottom, transparent, var(--card) 85%);
+      pointer-events: none;
     }
 
-    details.faq-item summary::after {
-      content: "+";
-      font-size: 17px;
-      color: var(--muted);
-      font-weight: 400;
+    .changelog-wrap.clamped .changelog-fade {
+      display: block;
     }
 
-    details.faq-item[open] summary::after {
-      content: "−";
+    .expand-btn {
+      display: none;
+      margin: 14px auto 0;
+      padding: 7px 18px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--mid);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
     }
 
-    .faq-body {
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px dashed var(--line);
-      font-size: 13.3px;
+    .expand-btn.show { display: inline-flex; align-items: center; gap: 5px; }
+    .expand-btn:hover { border-color: var(--brand-line); color: var(--brand); }
+
+    /* Markdown 富文本排版 */
+    .md-body {
+      font-size: 14.2px;
+      color: var(--mid);
+      line-height: 1.75;
+      word-break: break-word;
+    }
+
+    .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+      color: var(--ink);
+      font-weight: 800;
+      margin: 18px 0 8px;
+      line-height: 1.35;
+    }
+    .md-body h1:first-child, .md-body h2:first-child, .md-body h3:first-child { margin-top: 0; }
+    .md-body h1 { font-size: 19px; }
+    .md-body h2 { font-size: 16.5px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    .md-body h3 { font-size: 15px; }
+    .md-body h4 { font-size: 14px; color: var(--brand); }
+
+    .md-body p { margin: 8px 0; }
+    .md-body ul, .md-body ol { margin: 8px 0 12px 20px; }
+    .md-body li { margin: 4px 0; }
+    .md-body li::marker { color: var(--brand); }
+    .md-body strong { color: var(--ink); font-weight: 700; }
+    .md-body del { opacity: 0.65; }
+
+    .md-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.6px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--ink);
+    }
+
+    .md-body pre {
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      border-radius: var(--r-sm);
+      padding: 12px 14px;
+      overflow-x: auto;
+      margin: 10px 0;
+    }
+
+    .md-body pre code {
+      padding: 0;
+      background: transparent;
+      font-size: 12.5px;
+    }
+
+    .md-body blockquote {
+      margin: 10px 0;
+      padding: 8px 14px;
+      border-left: 3px solid var(--brand);
+      background: var(--bg);
+      border-radius: 0 8px 8px 0;
       color: var(--mid);
     }
 
+    .md-body a {
+      color: var(--brand);
+      font-weight: 500;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .md-body hr {
+      border: none;
+      border-top: 1px solid var(--line);
+      margin: 16px 0;
+    }
+
+    /* ── 页脚 ── */
     .footer {
       text-align: center;
       font-size: 12.5px;
       color: var(--muted);
-      margin-top: 26px;
+      padding-top: 8px;
+    }
+    .footer a { color: var(--brand); font-weight: 500; }
+
+    /* ── 通用轻弹窗（切换加速线路 / 下载帮助） ── */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 14, 12, 0.48);
+      backdrop-filter: blur(4px);
+      z-index: 80;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
     }
 
-    .footer a {
-      color: var(--brand);
+    .modal-backdrop.open { display: flex; }
+
+    .modal-card {
+      width: 100%;
+      max-width: 480px;
+      max-height: 86vh;
+      overflow-y: auto;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      padding: 22px 22px 20px;
+      box-shadow: var(--shadow-lg);
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .modal-head h3 {
+      font-size: 16.5px;
+      font-weight: 800;
+    }
+
+    .modal-close {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--mid);
+      font-size: 16px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-close:hover { color: var(--ink); border-color: var(--brand-line); }
+
+    .mirror-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .mirror-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 13px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13.5px;
       font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.14s ease;
+    }
+
+    .mirror-row:hover { border-color: var(--brand-line); }
+    .mirror-row.active {
+      background: var(--brand-soft);
+      border-color: var(--brand);
+      color: var(--brand);
+      font-weight: 700;
+    }
+
+    .ping-tag {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--mint-soft);
+      color: var(--mint);
+      font-weight: 600;
+    }
+    .ping-tag.slow { background: var(--amber-soft); color: var(--amber); }
+    .ping-tag.fail { background: var(--accent-soft); color: var(--accent); }
+
+    .custom-input {
+      display: none;
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      margin-bottom: 12px;
+      outline: none;
+    }
+    .custom-input.show { display: block; }
+    .custom-input:focus { border-color: var(--brand); }
+
+    .modal-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+    }
+
+    .mini-btn {
+      padding: 7px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--mid);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mini-btn:hover { border-color: var(--brand-line); color: var(--brand); }
+    .mini-btn.accent {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #FFFFFF;
+    }
+
+    .help-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13.5px;
+      color: var(--mid);
+    }
+
+    .help-item {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: var(--r-sm);
+      padding: 12px 14px;
+    }
+
+    .help-item strong {
+      display: block;
+      color: var(--ink);
+      font-size: 13.8px;
+      margin-bottom: 4px;
     }
 
     .toast {
       position: fixed;
       left: 50%;
       bottom: 26px;
-      transform: translateX(-50%) translateY(20px);
-      background: #201D1AEF;
+      transform: translateX(-50%) translateY(16px);
+      background: #201D1AF0;
       color: #FFFFFF;
       padding: 9px 18px;
       border-radius: 999px;
@@ -654,216 +641,233 @@
       font-weight: 500;
       opacity: 0;
       pointer-events: none;
-      transition: all 0.22s ease;
-      z-index: 99;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+      transition: all 0.2s ease;
+      z-index: 120;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 780px) {
+      .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
-    .toast.show {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-
-    @media (max-width: 720px) {
-      .hero {
-        flex-direction: column;
-        align-items: flex-start;
-        padding: 22px 18px;
-        gap: 14px;
-      }
-      .hero-icon {
-        width: 64px;
-        height: 64px;
-      }
-      .hero-title {
-        font-size: 22px;
-      }
-      .cards-grid {
-        grid-template-columns: 1fr;
-      }
+    @media (max-width: 560px) {
+      .topbar { margin-bottom: 28px; }
+      .hero { margin-bottom: 44px; }
+      .hero h1 { font-size: 30px; }
+      .hero-sub { font-size: 14.5px; }
+      .dl-btn { width: 100%; }
+      .bento-grid { grid-template-columns: 1fr; }
+      .changelog-card { padding: 18px 16px; }
     }
   </style>
 </head>
 <body>
   <div id="webviewAlert" class="webview-alert">
-    提示：当前在微信 / QQ 内置窗口打开，可能会拦截安装包下载。请点击右上角「⋯」选择「在浏览器中打开」。
+    当前在微信 / QQ 内置窗口打开，请点右上角「⋯ → 在浏览器中打开」以下载安装包
   </div>
 
   <div class="wrap">
     <header class="topbar">
       <div class="brand-mini">
-        <img src="./icon.svg" alt="稿仓图标" />
+        <img src="./icon.svg" alt="稿仓" />
         <span>稿仓 GaoCang</span>
       </div>
       <div class="top-actions">
-        <button id="themeBtn" class="ghost-btn" type="button" title="切换日间/夜间配色">
+        <button id="themeBtn" class="ghost-btn" type="button">
           <span id="themeIcon">☾</span>
           <span id="themeLabel">夜间</span>
         </button>
-        <a id="repoLink" class="ghost-btn" href="https://github.com/YeJing22/GaoCang" target="_blank" rel="noopener">
-          开源主页 ↗
-        </a>
+        <a class="ghost-btn" href="https://github.com/YeJing22/GaoCang" target="_blank" rel="noopener">GitHub ↗</a>
       </div>
     </header>
 
+    <!-- 第一屏：极简主视觉 + 双端直连大按钮 -->
     <section class="hero">
-      <img class="hero-icon" src="./icon.svg" alt="稿仓 GaoCang" />
-      <div class="hero-main">
-        <div class="hero-title-row">
-          <h1 class="hero-title">稿仓 GaoCang</h1>
-          <span id="verPill" class="ver-pill">v0.3.0</span>
-          <span id="dateText" class="date-text">最近更新：加载中…</span>
-        </div>
-        <p class="hero-desc">
-          专为约稿同好与 OC 企划打造的<strong>跨端纯本地稿件管理与账单统计工具</strong>。点击下方按钮即可通过国内加速镜像直接下载最新版，无需登录或翻找 GitHub。
-        </p>
-        <div class="hero-tags">
-          <span class="tag-chip">纯离线 · 零联网权限</span>
-          <span class="tag-chip">多版本胶片条</span>
-          <span class="tag-chip">晒稿长图海报</span>
-          <span class="tag-chip">OC 世界观 / 画师账本</span>
-          <span class="tag-chip">支持 Syncthing 双端同步</span>
-        </div>
+      <img class="hero-logo" src="./icon.svg" alt="稿仓 GaoCang" />
+      <div>
+        <span class="hero-ver-row">
+          <span class="hero-ver-dot"></span>
+          <span id="verText">v0.3.0</span>
+          <span id="dateText"></span>
+        </span>
       </div>
-    </section>
+      <h1>稿仓 GaoCang</h1>
+      <p class="hero-sub">纯离线、跨端的约稿收藏与账单整理工具，所有原图与记录完全归你本地所有。</p>
 
-    <section class="mirror-bar" aria-label="下载加速线路选择">
-      <div class="mirror-head">
-        <div class="mirror-title">
-          <span>下载加速线路</span>
-          <span class="mirror-sub">（若当前线路慢或打不开，点选另一条线路即可秒切）</span>
-        </div>
-        <button id="probeBtn" class="speed-btn" type="button">⚡ 自动测速选最快线路</button>
-      </div>
-      <div id="mirrorList" class="mirror-list"></div>
-      <div id="customMirrorBox" class="custom-mirror-box">
-        <input id="customMirrorInput" class="custom-mirror-input" type="url" placeholder="输入自定义 GitHub 加速前缀，例如 https://ghfast.top/" />
-      </div>
-    </section>
-
-    <section id="cardsGrid" class="cards-grid">
-      <!-- Android 卡片 -->
-      <article id="cardAndroid" class="dl-card">
-        <span class="rec-ribbon">当前设备推荐</span>
-        <div class="platform-head">
-          <div class="platform-icon" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="5" y="2" width="14" height="20" rx="3"></rect>
-              <line x1="12" y1="18" x2="12.01" y2="18"></line>
-            </svg>
-          </div>
-          <div>
-            <div class="platform-name">Android 手机版</div>
-            <div class="platform-req">Android 8.0 及以上 · 64 位 (arm64-v8a)</div>
-          </div>
-        </div>
-
-        <div class="file-meta">
-          <span id="apkName" class="file-name">GaoCang-v0.3.0.apk</span>
-          <span id="apkSize" class="file-size">18.3 MB</span>
-        </div>
-
-        <a id="apkDlBtn" class="primary-dl-btn" href="#" rel="noopener">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
+      <div id="ctaRow" class="cta-row">
+        <a id="apkBtn" class="dl-btn" href="#" rel="noopener">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="3"></rect>
+            <line x1="12" y1="18" x2="12.01" y2="18"></line>
           </svg>
-          <span id="apkBtnText">一键下载手机安装包 (.apk)</span>
+          <span>下载 Android 版</span>
+          <span id="apkSize" class="dl-btn-meta">18.3 MB</span>
         </a>
 
-        <div class="sub-actions">
-          <button class="text-link-btn" type="button" data-switch-dl="apk">下载慢？换备用线路重试</button>
-          <button class="text-link-btn" type="button" data-copy-dl="apk">复制下载链接</button>
-        </div>
+        <a id="winBtn" class="dl-btn" href="#" rel="noopener">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          <span>下载 Windows 便携版</span>
+          <span id="winSize" class="dl-btn-meta">110.1 MB</span>
+        </a>
+      </div>
 
-        <ul class="guide-list">
-          <li>下载完成后直接点击 `.apk` 安装，覆盖安装旧版<strong>不会丢失任何稿件与数据</strong>。</li>
-          <li>因个人开源且完全不申请联网权限，国产系统安装时若提示「未备案 / 未知来源」属正常现象，选「继续安装 / 了解风险」即可。</li>
-        </ul>
-      </article>
+      <div class="hero-util">
+        <button id="openMirrorBtn" class="util-btn" type="button">
+          当前线路：<span id="curMirrorLabel">国内加速 1</span> · 切换 ▾
+        </button>
+        <span class="util-sep">|</span>
+        <button id="openHelpBtn" class="util-btn" type="button">下载或安装遇到问题？</button>
+      </div>
+    </section>
 
-      <!-- Windows 卡片 -->
-      <article id="cardWindows" class="dl-card">
-        <span class="rec-ribbon">当前设备推荐</span>
-        <div class="platform-head">
-          <div class="platform-icon win" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
-              <line x1="8" y1="21" x2="16" y2="21"></line>
-              <line x1="12" y1="17" x2="12" y2="21"></line>
+    <!-- 第二屏：6 宫格 Bento 特色亮点 -->
+    <section class="section" aria-label="核心特色与优点">
+      <div class="section-head">
+        <h2>为什么用稿仓</h2>
+      </div>
+      <div class="bento-grid">
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <path d="m9 12 2 2 4-4"></path>
             </svg>
           </div>
-          <div>
-            <div class="platform-name">Windows 电脑便携版</div>
-            <div class="platform-req">Windows 10 / 11 (64 位) · 绿色免安装</div>
+          <h3>纯离线 · 零联网权限</h3>
+          <p>Android 端显式移除联网权限，无账号不上传，所有原图与数据只存在你自选的本地文件夹。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+              <path d="M7 4v16M17 4v16M2 12h20"></path>
+            </svg>
           </div>
-        </div>
+          <h3>多版本胶片条</h3>
+          <p>同一张约稿的带背景、透明底、线稿与差分归入同一槽位，底部胶片条一键切看与展开。</p>
+        </article>
 
-        <div class="file-meta">
-          <span id="winName" class="file-name">GaoCang-0.3.0-windows-portable.zip</span>
-          <span id="winSize" class="file-size">110.1 MB</span>
-        </div>
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <path d="m21 15-5-5L5 21"></path>
+            </svg>
+          </div>
+          <h3>晒稿长图海报</h3>
+          <p>内置独立杂志、拍立得、美术馆三套模板，自动排版角色头像与水印，超长图智能均分多页。</p>
+        </article>
 
-        <a id="winDlBtn" class="primary-dl-btn win-btn" href="#" rel="noopener">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          <span id="winBtnText">一键下载电脑便携版 (.zip)</span>
-        </a>
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              <path d="M21 21v-2a4 4 0 0 0-3-3.85"></path>
+            </svg>
+          </div>
+          <h3>OC 实体化与账本</h3>
+          <p>世界观、角色、画师曾用名与标签分组按 ID 联动，自动核算月度支出、画师排行与角色分摊。</p>
+        </article>
 
-        <div class="sub-actions">
-          <button class="text-link-btn" type="button" data-switch-dl="win">下载慢？换备用线路重试</button>
-          <button class="text-link-btn" type="button" data-copy-dl="win">复制下载链接</button>
-        </div>
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </div>
+          <h3>双端无感同步</h3>
+          <p>开放 JSON 与内容寻址文件布局，搭配 Syncthing 即可让手机端与 Windows 桌面端实时互通。</p>
+        </article>
 
-        <ul class="guide-list">
-          <li>内置运行环境免安装：下载后请右键选择<strong>「全部解压缩」</strong>，进入解压后的 `GaoCang` 文件夹双击 `GaoCang.exe` 即可运行。</li>
-          <li>解压目录 `tools/mihuashi-bridge` 内自带<strong>米画师订单提取浏览器扩展</strong>，可在软件内一键打开目录加载。</li>
-        </ul>
-      </article>
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="9" y1="15" x2="15" y2="15"></line>
+            </svg>
+          </div>
+          <h3>米画师取字与对账</h3>
+          <p>手机端悬浮球一键读屏建档，电脑端内置本地扩展自动提取约稿记录，看图核对秒级入账。</p>
+        </article>
+      </div>
     </section>
 
-    <section class="section-card">
-      <div class="section-title">
-        <span id="changelogTitle">版本更新内容</span>
-        <a id="releasePageLink" class="text-link-btn" href="https://github.com/YeJing22/GaoCang/releases/latest" target="_blank" rel="noopener">查看历史版本 ↗</a>
+    <!-- 第三屏：富文本更新日志 -->
+    <section class="section" aria-label="版本更新日志">
+      <div class="section-head">
+        <h2 id="changelogHeading">更新日志</h2>
+        <a id="releaseHistoryLink" class="section-head-link" href="https://github.com/YeJing22/GaoCang/releases" target="_blank" rel="noopener">历史版本 ↗</a>
       </div>
-      <div id="changelogBox" class="changelog-box">正在加载版本说明…</div>
-    </section>
-
-    <section class="section-card">
-      <div class="section-title">
-        <span>新手常见问题</span>
-      </div>
-      <div class="faq-list">
-        <details class="faq-item">
-          <summary>点击下载按钮没有反应或速度很慢怎么办？</summary>
-          <div class="faq-body">
-            1. 若你在微信或 QQ 聊天窗点开本页，请点右上角「⋯ → 在系统浏览器中打开」；<br />
-            2. 点击页面上方「⚡ 自动测速选最快线路」，或手动点选「国内加速 2 / 3 / 4」，再点下载即可立即走新节点直连。
-          </div>
-        </details>
-        <details class="faq-item">
-          <summary>Windows 电脑端以后更新版本时，怎么保留我的本地设置？</summary>
-          <div class="faq-body">
-            你的所有稿件、账单、角色与标签本身就保存在你自选的<strong>稿仓数据目录</strong>里，与软件程序分离；电脑端窗口偏好与撤销日志保存在 `GaoCang/data/` 子目录下。更新时把新版解压覆盖（保留原 `data` 文件夹）或直接打开原先的库目录即可。
-          </div>
-        </details>
-        <details class="faq-item">
-          <summary>手机端和电脑端怎么同步同一个稿库？</summary>
-          <div class="faq-body">
-            稿仓采用开放的纯本地文件结构（无云端账号锁死）。推荐使用免费的局域网同步工具 <strong>Syncthing</strong>，将电脑上的稿库文件夹与手机存储里的同一个文件夹设为双向同步，两端在稿仓中指向该目录即可实时互通。
-          </div>
-        </details>
+      <div class="changelog-card">
+        <div id="changelogWrap" class="changelog-wrap">
+          <div id="changelogBody" class="md-body"></div>
+          <div class="changelog-fade"></div>
+        </div>
+        <div style="text-align: center;">
+          <button id="expandLogBtn" class="expand-btn" type="button">展开全部更新日志 ▾</button>
+        </div>
       </div>
     </section>
 
     <footer class="footer">
-      <p>稿仓 GaoCang · 基于 MIT 协议开源 · <a href="https://github.com/YeJing22/GaoCang" target="_blank" rel="noopener">GitHub 仓库</a></p>
+      稿仓 GaoCang · MIT 开源协议 · <a href="https://github.com/YeJing22/GaoCang" target="_blank" rel="noopener">查看源码</a>
     </footer>
+  </div>
+
+  <!-- 弹窗 1：加速线路切换与测速 -->
+  <div id="mirrorModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mirrorModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="mirrorModalTitle">选择下载加速线路</h3>
+        <button class="modal-close" type="button" data-close-modal="mirrorModal" aria-label="关闭">×</button>
+      </div>
+      <div id="mirrorList" class="mirror-list"></div>
+      <input id="customMirrorInput" class="custom-input" type="url" placeholder="输入自定义 GitHub 加速前缀，如 https://ghfast.top/" />
+      <div class="modal-actions">
+        <button id="probeBtn" class="mini-btn accent" type="button">⚡ 自动测速选最快</button>
+        <button class="mini-btn" type="button" data-copy="apk">复制 APK 链接</button>
+        <button class="mini-btn" type="button" data-copy="win">复制电脑版链接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：简洁安装与下载帮助 -->
+  <div id="helpModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="helpModalTitle">下载与安装说明</h3>
+        <button class="modal-close" type="button" data-close-modal="helpModal" aria-label="关闭">×</button>
+      </div>
+      <div class="help-list">
+        <div class="help-item">
+          <strong>点下载没反应或速度很慢？</strong>
+          若在微信 / QQ 内打开，请点右上角「⋯ → 在浏览器中打开」；或在首页点「切换 ▾」换另一条国内加速线路即可。
+        </div>
+        <div class="help-item">
+          <strong>Android 手机安装提示「未备案 / 未知来源」</strong>
+          稿仓为个人开源离线应用且无联网权限，安装时选择「继续安装 / 了解风险」即可；覆盖安装新版不会丢失已有稿件。
+        </div>
+        <div class="help-item">
+          <strong>Windows 电脑便携版怎么打开？</strong>
+          下载 `.zip` 后请先右键<strong>「全部解压缩」</strong>，再双击文件夹里的 <code>GaoCang.exe</code>（不要在压缩包预览窗口里直接运行）。
+        </div>
+        <div class="help-item">
+          <strong>手机与电脑怎么同步同一个稿库？</strong>
+          推荐使用 <strong>Syncthing</strong> 将两端同一个稿库文件夹设为双向同步，两端稿仓各自指向该目录即可。
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast"></div>
@@ -872,57 +876,56 @@
     (function () {
       var REPO = "YeJing22/GaoCang";
       var MIRRORS = [
-        { id: "ghfast", label: "国内加速 1 (推荐)", prefix: "https://ghfast.top/" },
+        { id: "ghfast", label: "国内加速 1", prefix: "https://ghfast.top/" },
         { id: "ghproxy_com", label: "国内加速 2", prefix: "https://gh-proxy.com/" },
         { id: "ghproxy_net", label: "国内加速 3", prefix: "https://ghproxy.net/" },
         { id: "llkk", label: "国内加速 4", prefix: "https://gh.llkk.cc/" },
         { id: "direct", label: "GitHub 官方直连", prefix: "" },
-        { id: "custom", label: "自定义镜像", prefix: "CUSTOM" }
+        { id: "custom", label: "自定义加速前缀", prefix: "CUSTOM" }
       ];
 
       var state = {
         mirrorIdx: 0,
         customPrefix: "",
         pings: {},
+        logExpanded: false,
         release: {
           tag_name: "v0.3.0",
-          published_at: "2026-12-09",
+          published_at: "2026-12-09T09:00:00Z",
           html_url: "https://github.com/" + REPO + "/releases/latest",
           apk: {
             name: "GaoCang-v0.3.0.apk",
-            size: 19230880,
+            size: 19229750,
             url: "https://github.com/" + REPO + "/releases/download/v0.3.0/GaoCang-v0.3.0.apk"
           },
           windows_zip: {
             name: "GaoCang-0.3.0-windows-portable.zip",
-            size: 115406438,
+            size: 115405533,
             url: "https://github.com/" + REPO + "/releases/download/v0.3.0/GaoCang-0.3.0-windows-portable.zip"
           },
-          body: "- 多版本稿件胶片条与原地展开浮层\n- 晒稿海报生成器与超长图自动均衡分页\n- 相册三态导出策略与同步前变更预览\n- 画师主名与别名可视化管理、跨世界观选角色"
+          body: "### 核心更新\n- **多版本胶片条**：手机端与电脑端同步支持底部多版本缩略图条与全屏原地展开\n- **晒稿海报生成器**：内置 `独立杂志 / 拍立得 / 美术馆` 三套模板，支持超长图自动均分多页\n- **相册三态导出**：支持按文件夹设置全部版本 / 仅主图 / 不导出，并提供同步前变更预览\n- **实体管理升级**：画师主名与历史别名可视化管理、电脑端支持跨世界观选角色"
         }
       };
 
-      // ── 1. 微信 / QQ 内置浏览器检测与设备识别 ──
+      // ── 1. 设备识别与主次按钮排布 ──
       var ua = navigator.userAgent || "";
       if (/MicroMessenger|QQ\//i.test(ua)) {
         document.getElementById("webviewAlert").classList.add("show");
       }
 
-      var isAndroid = /Android/i.test(ua);
       var isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
-      var cardAndroid = document.getElementById("cardAndroid");
-      var cardWindows = document.getElementById("cardWindows");
-      var cardsGrid = document.getElementById("cardsGrid");
+      var ctaRow = document.getElementById("ctaRow");
+      var apkBtn = document.getElementById("apkBtn");
+      var winBtn = document.getElementById("winBtn");
 
-      if (isAndroid || isMobile) {
-        cardAndroid.classList.add("recommended");
+      if (isMobile) {
+        apkBtn.classList.add("primary");
       } else {
-        cardWindows.classList.add("recommended");
-        // 电脑访问时把 Windows 便携版排在左侧首位
-        cardsGrid.insertBefore(cardWindows, cardAndroid);
+        winBtn.classList.add("primary");
+        ctaRow.insertBefore(winBtn, apkBtn);
       }
 
-      // ── 2. 日间 / 夜间主题切换 ──
+      // ── 2. 日间 / 夜间配色 ──
       var savedTheme = localStorage.getItem("gaocang_dl_theme");
       var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
       var isDark = savedTheme ? savedTheme === "dark" : prefersDark;
@@ -940,112 +943,302 @@
         localStorage.setItem("gaocang_dl_theme", isDark ? "dark" : "light");
       });
 
-      // ── 3. 工具函数 ──
+      // ── 3. 安全零依赖 Markdown 富文本渲染器 ──
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function renderInlineMd(raw) {
+        var codeSlots = [];
+        var s = escapeHtml(raw).replace(/`([^`]+)`/g, function (_, code) {
+          var idx = codeSlots.length;
+          codeSlots.push("<code>" + code + "</code>");
+          return "\u0000CODE" + idx + "\u0000";
+        });
+
+        // 链接 [text](https://...)
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, txt, url) {
+          return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + txt + "</a>";
+        });
+        // 加粗 / 删除线 / 斜体
+        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+        s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+        s = s.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+
+        // 还原行内代码
+        s = s.replace(/\u0000CODE(\d+)\u0000/g, function (_, i) {
+          return codeSlots[Number(i)] || "";
+        });
+        return s;
+      }
+
+      function renderMarkdown(md) {
+        var lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+        var html = [];
+        var inCode = false;
+        var codeLines = [];
+        var listType = null; // "ul" | "ol"
+        var quoteLines = [];
+        var paraLines = [];
+
+        function flushPara() {
+          if (!paraLines.length) return;
+          html.push("<p>" + paraLines.map(renderInlineMd).join("<br />") + "</p>");
+          paraLines = [];
+        }
+        function flushList() {
+          if (!listType) return;
+          html.push("</" + listType + ">");
+          listType = null;
+        }
+        function flushQuote() {
+          if (!quoteLines.length) return;
+          html.push("<blockquote>" + quoteLines.map(renderInlineMd).join("<br />") + "</blockquote>");
+          quoteLines = [];
+        }
+
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i];
+          var trimmed = line.trim();
+
+          if (/^```/.test(trimmed)) {
+            flushPara();
+            flushList();
+            flushQuote();
+            if (inCode) {
+              html.push("<pre><code>" + escapeHtml(codeLines.join("\n")) + "</code></pre>");
+              codeLines = [];
+              inCode = false;
+            } else {
+              inCode = true;
+            }
+            continue;
+          }
+          if (inCode) {
+            codeLines.push(line);
+            continue;
+          }
+
+          if (!trimmed) {
+            flushPara();
+            flushList();
+            flushQuote();
+            continue;
+          }
+
+          if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+            flushPara();
+            flushList();
+            flushQuote();
+            html.push("<hr />");
+            continue;
+          }
+
+          var hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          if (hMatch) {
+            flushPara();
+            flushList();
+            flushQuote();
+            var level = hMatch[1].length;
+            html.push("<h" + level + ">" + renderInlineMd(hMatch[2]) + "</h" + level + ">");
+            continue;
+          }
+
+          var qMatch = trimmed.match(/^>\s?(.*)$/);
+          if (qMatch) {
+            flushPara();
+            flushList();
+            quoteLines.push(qMatch[1]);
+            continue;
+          } else {
+            flushQuote();
+          }
+
+          var ulMatch = line.match(/^\s*[-*+]\s+(.+)$/);
+          if (ulMatch) {
+            flushPara();
+            if (listType !== "ul") {
+              flushList();
+              listType = "ul";
+              html.push("<ul>");
+            }
+            html.push("<li>" + renderInlineMd(ulMatch[1]) + "</li>");
+            continue;
+          }
+
+          var olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+          if (olMatch) {
+            flushPara();
+            if (listType !== "ol") {
+              flushList();
+              listType = "ol";
+              html.push("<ol>");
+            }
+            html.push("<li>" + renderInlineMd(olMatch[1]) + "</li>");
+            continue;
+          }
+
+          flushList();
+          paraLines.push(trimmed);
+        }
+
+        if (inCode) {
+          html.push("<pre><code>" + escapeHtml(codeLines.join("\n")) + "</code></pre>");
+        }
+        flushPara();
+        flushList();
+        flushQuote();
+        return html.join("\n") || "<p>详见 GitHub Releases 发布说明。</p>";
+      }
+
+      // ── 4. 通用交互辅助 ──
       var toastTimer = null;
       function showToast(msg) {
         var el = document.getElementById("toast");
         el.textContent = msg;
         el.classList.add("show");
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(function () {
-          el.classList.remove("show");
-        }, 2400);
+        toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2200);
       }
 
       function formatSize(bytes) {
         if (!bytes || bytes <= 0) return "";
-        var mb = bytes / (1024 * 1024);
-        return mb.toFixed(1) + " MB";
+        return (bytes / (1024 * 1024)).toFixed(1) + " MB";
       }
 
-      function formatDate(iso) {
-        if (!iso) return "";
-        var d = String(iso).slice(0, 10);
-        return d;
-      }
-
-      function buildMirroredUrl(rawUrl, mirrorIdx) {
+      function buildMirroredUrl(rawUrl, idx) {
         if (!rawUrl) return "#";
-        var m = MIRRORS[mirrorIdx] || MIRRORS[0];
+        var m = MIRRORS[idx] || MIRRORS[0];
         var prefix = m.prefix === "CUSTOM" ? (state.customPrefix || "").trim() : m.prefix;
         if (!prefix) return rawUrl;
         if (!prefix.endsWith("/")) prefix += "/";
         return prefix + rawUrl;
       }
 
-      // ── 4. 渲染界面与镜像胶囊 ──
+      function openModal(id) {
+        document.getElementById(id).classList.add("open");
+      }
+      function closeModal(id) {
+        document.getElementById(id).classList.remove("open");
+      }
+
+      document.getElementById("openMirrorBtn").addEventListener("click", function () { openModal("mirrorModal"); });
+      document.getElementById("openHelpBtn").addEventListener("click", function () { openModal("helpModal"); });
+
+      document.querySelectorAll("[data-close-modal]").forEach(function (btn) {
+        btn.addEventListener("click", function () { closeModal(btn.getAttribute("data-close-modal")); });
+      });
+      document.querySelectorAll(".modal-backdrop").forEach(function (bd) {
+        bd.addEventListener("click", function (e) {
+          if (e.target === bd) bd.classList.remove("open");
+        });
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          document.querySelectorAll(".modal-backdrop.open").forEach(function (m) { m.classList.remove("open"); });
+        }
+      });
+
+      // ── 5. 渲染镜像与下载链接 ──
       function renderMirrors() {
         var box = document.getElementById("mirrorList");
         box.innerHTML = "";
         MIRRORS.forEach(function (m, idx) {
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "mirror-pill" + (state.mirrorIdx === idx ? " active" : "");
+          btn.className = "mirror-row" + (state.mirrorIdx === idx ? " active" : "");
 
-          var txt = document.createElement("span");
-          txt.textContent = m.label;
-          btn.appendChild(txt);
+          var left = document.createElement("span");
+          left.textContent = (state.mirrorIdx === idx ? "✓ " : "") + m.label;
+          btn.appendChild(left);
 
           var ping = state.pings[m.id];
           if (ping) {
-            var b = document.createElement("span");
-            b.className = "ping-badge" + (ping.status === "fail" ? " fail" : (ping.ms > 1500 ? " slow" : ""));
-            b.textContent = ping.text;
-            btn.appendChild(b);
+            var tag = document.createElement("span");
+            tag.className = "ping-tag" + (ping.status === "fail" ? " fail" : (ping.ms > 1500 ? " slow" : ""));
+            tag.textContent = ping.text;
+            btn.appendChild(tag);
           }
 
           btn.addEventListener("click", function () {
             state.mirrorIdx = idx;
             localStorage.setItem("gaocang_mirror_id", m.id);
-            document.getElementById("customMirrorBox").classList.toggle("show", m.id === "custom");
+            document.getElementById("customMirrorInput").classList.toggle("show", m.id === "custom");
             renderMirrors();
-            updateLinks();
+            updateView();
+            if (m.id !== "custom") {
+              showToast("已切换线路：" + m.label);
+            }
           });
           box.appendChild(btn);
         });
       }
 
-      function updateLinks() {
-        var r = state.release;
-        document.getElementById("verPill").textContent = r.tag_name || "最新版";
-        var dt = formatDate(r.published_at);
-        document.getElementById("dateText").textContent = dt ? ("发布于 " + dt) : "";
-        document.getElementById("changelogTitle").textContent = (r.tag_name || "最新") + " 更新说明";
-        document.getElementById("changelogBox").textContent = (r.body || "详见发布页说明。").trim();
-        if (r.html_url) {
-          document.getElementById("releasePageLink").href = r.html_url;
-        }
-
-        var apkBtn = document.getElementById("apkDlBtn");
-        if (r.apk && r.apk.url) {
-          document.getElementById("apkName").textContent = r.apk.name || "GaoCang.apk";
-          document.getElementById("apkSize").textContent = formatSize(r.apk.size);
-          apkBtn.href = buildMirroredUrl(r.apk.url, state.mirrorIdx);
-          apkBtn.classList.remove("disabled");
-          document.getElementById("apkBtnText").textContent = "一键下载手机安装包 (.apk)";
+      function syncChangelogClamp() {
+        var wrap = document.getElementById("changelogWrap");
+        var body = document.getElementById("changelogBody");
+        var btn = document.getElementById("expandLogBtn");
+        wrap.classList.remove("clamped");
+        var needClamp = body.scrollHeight > 380;
+        if (needClamp && !state.logExpanded) {
+          wrap.classList.add("clamped");
+          btn.classList.add("show");
+          btn.textContent = "展开全部更新日志 ▾";
+        } else if (needClamp && state.logExpanded) {
+          btn.classList.add("show");
+          btn.textContent = "收起更新日志 ▴";
         } else {
-          document.getElementById("apkName").textContent = "当前版本暂未附带 APK";
-          document.getElementById("apkSize").textContent = "";
-          apkBtn.href = "#";
-          apkBtn.classList.add("disabled");
-        }
-
-        var winBtn = document.getElementById("winDlBtn");
-        if (r.windows_zip && r.windows_zip.url) {
-          document.getElementById("winName").textContent = r.windows_zip.name || "GaoCang-windows-portable.zip";
-          document.getElementById("winSize").textContent = formatSize(r.windows_zip.size);
-          winBtn.href = buildMirroredUrl(r.windows_zip.url, state.mirrorIdx);
-          winBtn.classList.remove("disabled");
-          document.getElementById("winBtnText").textContent = "一键下载电脑便携版 (.zip)";
-        } else {
-          document.getElementById("winName").textContent = "当前版本暂未附带电脑便携包";
-          document.getElementById("winSize").textContent = "";
-          winBtn.href = "#";
-          winBtn.classList.add("disabled");
+          btn.classList.remove("show");
         }
       }
 
-      // 恢复上次选过的镜像
+      document.getElementById("expandLogBtn").addEventListener("click", function () {
+        state.logExpanded = !state.logExpanded;
+        syncChangelogClamp();
+      });
+
+      function updateView() {
+        var r = state.release;
+        var curM = MIRRORS[state.mirrorIdx] || MIRRORS[0];
+        document.getElementById("curMirrorLabel").textContent = curM.label;
+        document.getElementById("verText").textContent = r.tag_name || "最新版";
+        var dt = r.published_at ? String(r.published_at).slice(0, 10) : "";
+        document.getElementById("dateText").textContent = dt ? ("· " + dt) : "";
+        document.getElementById("changelogHeading").textContent = (r.tag_name || "最新") + " 更新日志";
+        if (r.html_url) {
+          document.getElementById("releaseHistoryLink").href = r.html_url;
+        }
+
+        if (r.apk && r.apk.url) {
+          apkBtn.href = buildMirroredUrl(r.apk.url, state.mirrorIdx);
+          apkBtn.classList.remove("disabled");
+          document.getElementById("apkSize").textContent = formatSize(r.apk.size);
+        } else {
+          apkBtn.href = "#";
+          apkBtn.classList.add("disabled");
+          document.getElementById("apkSize").textContent = "暂无";
+        }
+
+        if (r.windows_zip && r.windows_zip.url) {
+          winBtn.href = buildMirroredUrl(r.windows_zip.url, state.mirrorIdx);
+          winBtn.classList.remove("disabled");
+          document.getElementById("winSize").textContent = formatSize(r.windows_zip.size);
+        } else {
+          winBtn.href = "#";
+          winBtn.classList.add("disabled");
+          document.getElementById("winSize").textContent = "暂无";
+        }
+
+        document.getElementById("changelogBody").innerHTML = renderMarkdown(r.body);
+        syncChangelogClamp();
+      }
+
       var savedMirrorId = localStorage.getItem("gaocang_mirror_id");
       if (savedMirrorId) {
         var found = MIRRORS.findIndex(function (m) { return m.id === savedMirrorId; });
@@ -1054,47 +1247,27 @@
 
       document.getElementById("customMirrorInput").addEventListener("input", function (e) {
         state.customPrefix = e.target.value;
-        updateLinks();
+        updateView();
       });
 
-      // ── 5. 备用线路一键重试 & 复制下载直链 ──
-      document.querySelectorAll("[data-switch-dl]").forEach(function (btn) {
+      document.querySelectorAll("[data-copy]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          var kind = btn.getAttribute("data-switch-dl");
-          // 在前 4 个国内加速镜像之间轮换
-          var domesticCount = 4;
-          state.mirrorIdx = (state.mirrorIdx + 1) % domesticCount;
-          renderMirrors();
-          updateLinks();
-          var targetUrl = kind === "apk"
+          var kind = btn.getAttribute("data-copy");
+          var raw = kind === "apk"
             ? (state.release.apk && state.release.apk.url)
             : (state.release.windows_zip && state.release.windows_zip.url);
-          if (targetUrl) {
-            showToast("已切换至「" + MIRRORS[state.mirrorIdx].label + "」并开始下载");
-            window.location.href = buildMirroredUrl(targetUrl, state.mirrorIdx);
-          }
-        });
-      });
-
-      document.querySelectorAll("[data-copy-dl]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          var kind = btn.getAttribute("data-copy-dl");
-          var targetUrl = kind === "apk"
-            ? (state.release.apk && state.release.apk.url)
-            : (state.release.windows_zip && state.release.windows_zip.url);
-          if (!targetUrl) return;
-          var finalUrl = buildMirroredUrl(targetUrl, state.mirrorIdx);
+          if (!raw) return;
+          var finalUrl = buildMirroredUrl(raw, state.mirrorIdx);
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(finalUrl).then(function () {
-              showToast("下载直链已复制，可粘贴到浏览器或下载器");
+              showToast("下载直链已复制");
             });
           } else {
-            window.prompt("请复制以下下载直链：", finalUrl);
+            window.prompt("请复制下载直链：", finalUrl);
           }
         });
       });
 
-      // ── 6. 并发测速选最快国内加速节点 ──
       document.getElementById("probeBtn").addEventListener("click", function () {
         var probeBtn = document.getElementById("probeBtn");
         var sampleUrl = (state.release.apk && state.release.apk.url) ||
@@ -1105,89 +1278,74 @@
         var candidates = MIRRORS.filter(function (m) { return m.id !== "custom"; });
         var tasks = candidates.map(function (m, idx) {
           var testUrl = buildMirroredUrl(sampleUrl, idx) + "?t=" + Date.now();
-          var controller = new AbortController();
-          var timer = setTimeout(function () { controller.abort(); }, 4500);
+          var ctrl = new AbortController();
+          var timer = setTimeout(function () { ctrl.abort(); }, 4500);
           var t0 = performance.now();
-          return fetch(testUrl, {
-            method: "HEAD",
-            mode: "no-cors",
-            cache: "no-store",
-            signal: controller.signal
-          }).then(function () {
-            clearTimeout(timer);
-            var ms = Math.max(1, Math.round(performance.now() - t0));
-            state.pings[m.id] = { status: "ok", ms: ms, text: ms + "ms" };
-            return { idx: idx, ms: ms, ok: true };
-          }).catch(function () {
-            clearTimeout(timer);
-            state.pings[m.id] = { status: "fail", ms: 99999, text: "超时" };
-            return { idx: idx, ms: 99999, ok: false };
-          });
+          return fetch(testUrl, { method: "HEAD", mode: "no-cors", cache: "no-store", signal: ctrl.signal })
+            .then(function () {
+              clearTimeout(timer);
+              var ms = Math.max(1, Math.round(performance.now() - t0));
+              state.pings[m.id] = { status: "ok", ms: ms, text: ms + "ms" };
+              return { idx: idx, ms: ms, ok: true };
+            })
+            .catch(function () {
+              clearTimeout(timer);
+              state.pings[m.id] = { status: "fail", ms: 99999, text: "超时" };
+              return { idx: idx, ms: 99999, ok: false };
+            });
         });
 
         Promise.all(tasks).then(function (results) {
           probeBtn.disabled = false;
           probeBtn.textContent = "⚡ 重新测速";
-          var working = results.filter(function (r) { return r.ok; }).sort(function (a, b) { return a.ms - b.ms; });
-          if (working.length > 0) {
-            var best = working[0];
+          var okList = results.filter(function (x) { return x.ok; }).sort(function (a, b) { return a.ms - b.ms; });
+          if (okList.length > 0) {
+            var best = okList[0];
             state.mirrorIdx = best.idx;
             state.pings[MIRRORS[best.idx].id].text = best.ms + "ms 最快";
             localStorage.setItem("gaocang_mirror_id", MIRRORS[best.idx].id);
-            showToast("已自动切换至最快线路：" + MIRRORS[best.idx].label);
+            showToast("已切至最快线路：" + MIRRORS[best.idx].label);
           } else {
-            showToast("测速受浏览器限制，你仍可直接点击任意加速线路下载");
+            showToast("浏览器限制了测速，可直接手动选线下载");
           }
           renderMirrors();
-          updateLinks();
+          updateView();
         });
       });
 
-      // ── 7. 解析 GitHub Release API 数据结构 + 同源 release.json 双保险加载 ──
       function parseGithubReleaseApi(data) {
         if (!data || !data.tag_name || !Array.isArray(data.assets)) return null;
         var assets = data.assets;
-        // Release APK：优先选不含 debug 的正式包
         var apks = assets.filter(function (a) { return /\.apk$/i.test(a.name); });
         var releaseApk = apks.find(function (a) { return !/debug/i.test(a.name); }) || apks[0] || null;
-        // Windows Portable ZIP：选便携 zip
         var zips = assets.filter(function (a) { return /\.zip$/i.test(a.name); });
         var winZip = zips.find(function (a) { return /windows|portable|win/i.test(a.name); }) || zips[0] || null;
-
         return {
           tag_name: data.tag_name,
           name: data.name || data.tag_name,
           published_at: data.published_at || "",
           html_url: data.html_url || ("https://github.com/" + REPO + "/releases/latest"),
           body: data.body || "",
-          apk: releaseApk ? {
-            name: releaseApk.name,
-            size: releaseApk.size,
-            url: releaseApk.browser_download_url
-          } : null,
-          windows_zip: winZip ? {
-            name: winZip.name,
-            size: winZip.size,
-            url: winZip.browser_download_url
-          } : null
+          apk: releaseApk ? { name: releaseApk.name, size: releaseApk.size, url: releaseApk.browser_download_url } : null,
+          windows_zip: winZip ? { name: winZip.name, size: winZip.size, url: winZip.browser_download_url } : null
         };
       }
 
       renderMirrors();
-      updateLinks();
+      updateView();
 
-      // 第一层：优先秒读同源构建生成的 ./release.json（完全不受国内 api.github.com 限流或墙影响）
+      // 同源 release.json 优先秒加载
       fetch("./release.json?t=" + Date.now(), { cache: "no-store" })
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (json) {
           if (json && json.tag_name) {
             state.release = json;
-            updateLinks();
+            updateView();
           }
         })
         .catch(function () {});
 
-      // 第二层：后台尝试向 GitHub API 查询一次实时最新 Release（若刚发版且访问通畅则即时刷新）
+      // 后台尝试刷新实时 Release（国内直连失败则静默沿用 release.json）
       var apiCtrl = new AbortController();
       var apiTimer = setTimeout(function () { apiCtrl.abort(); }, 4500);
       fetch("https://api.github.com/repos/" + REPO + "/releases/latest", {
@@ -1202,12 +1360,10 @@
           var parsed = parseGithubReleaseApi(data);
           if (parsed && (parsed.apk || parsed.windows_zip)) {
             state.release = parsed;
-            updateLinks();
+            updateView();
           }
         })
-        .catch(function () {
-          clearTimeout(apiTimer);
-        });
+        .catch(function () { clearTimeout(apiTimer); });
     })();
   </script>
 </body>
