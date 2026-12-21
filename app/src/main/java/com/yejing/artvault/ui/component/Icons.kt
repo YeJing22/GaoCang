@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 enum class GI {
     Grid, Tag, Stats, Person, Folder,
     Tune, Columns2, Columns3, Sort,
-    Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Locate, Sparkle,
+    Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Bookmark, Locate, Sparkle, Search,
 }
 
 @Composable
@@ -208,6 +208,18 @@ fun GIcon(
                 drawPath(p, tint, style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else st)
             }
 
+            GI.Bookmark -> {
+                val p = Path().apply {
+                    moveTo(6.2f * s, 4.4f * s)
+                    lineTo(17.8f * s, 4.4f * s)
+                    lineTo(17.8f * s, 20.0f * s)
+                    lineTo(12.0f * s, 15.8f * s)
+                    lineTo(6.2f * s, 20.0f * s)
+                    close()
+                }
+                drawPath(p, tint, style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else st)
+            }
+
             GI.More -> {
                 circle(12f, 5.2f, 1.5f)
                 circle(12f, 12f, 1.5f)
@@ -282,6 +294,10 @@ fun GIcon(
                 line(12f, 18.6f, 12f, 21.2f)
                 line(2.8f, 12f, 5.4f, 12f)
                 line(18.6f, 12f, 21.2f, 12f)
+            }
+            GI.Search -> {
+                circle(10.8f, 10.8f, 6.2f, fill = false)
+                line(15.6f, 15.6f, 20.0f, 20.0f)
             }
             /** 创作/快捷入口星芒：主四角星 + 右上点缀小星 */
             GI.Sparkle -> {

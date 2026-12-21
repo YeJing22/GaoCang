@@ -1,5 +1,6 @@
 package com.yejing.artvault
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,7 +70,11 @@ fun StatsScreen(
     hidePrices: Boolean = LocalHidePrices.current,
     onToggleHidePrices: (() -> Unit)? = null,
     onOpenArtist: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
+    if (onBack != null) {
+        BackHandler { onBack() }
+    }
     var tab by remember { mutableIntStateOf(0) }
     val counted = remember(arts) { arts.countedOnly() }
     val stats = remember(counted, artists) { artistStats(counted, artists) }
@@ -77,12 +82,20 @@ fun StatsScreen(
     val noArtist = remember(counted) { counted.count { it.allArtistIds.isEmpty() && !it.selfMade } }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(Ink)) {
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp)) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                Modifier.fillMaxWidth().padding(start = if (onBack != null) 12.dp else 20.dp, end = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onBack != null) {
+                    com.yejing.artvault.ui.component.RoundIconButton(
+                        com.yejing.artvault.ui.component.GI.Back,
+                        onClick = onBack,
+                        background = Color.Transparent,
+                    )
+                    Spacer(Modifier.width(Space.xs))
+                }
                 Text("账本", style = T.display, color = Paper, modifier = Modifier.weight(1f))
                 if (onToggleHidePrices != null) {
                     com.yejing.artvault.ui.component.ChipPill(

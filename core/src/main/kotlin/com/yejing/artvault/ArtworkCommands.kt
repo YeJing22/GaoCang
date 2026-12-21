@@ -191,6 +191,21 @@ object ArtworkCommands {
             }.getOrDefault(false)
         }
 
+    /**
+     * 只改「常用参考」一个键，与星标、作品关联完全独立。
+     * false 时直接 remove；同样不进操作历史、不污染「上次修改」定位。
+     */
+    suspend fun setReference(root: File, artId: String, on: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val o = read(root, artId) ?: return@withContext false
+            runCatching {
+                if (on) o.put("reference", true) else o.remove("reference")
+                val ok = commit(root, artId, o)
+                if (ok) VaultChanges.markStarOnly(artId)
+                ok
+            }.getOrDefault(false)
+        }
+
     suspend fun edit(
         root: File,
         artId: String,

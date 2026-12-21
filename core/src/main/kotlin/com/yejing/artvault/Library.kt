@@ -138,6 +138,8 @@ data class Art(
     val receivedAt: String?,
     val dateGuessed: Boolean = false,
     val starred: Boolean = false,
+    /** 常用参考标记（跨来源、独立于星标与作品关联） */
+    val reference: Boolean = false,
     val updatedAt: String? = null,
     val priceTotal: Long?,
     val platform: String,
@@ -312,6 +314,7 @@ fun parseArt(text: String): Art? {
         receivedAt = o.strOrNull("received_at"),
         dateGuessed = o.optBoolean("received_at_guessed") || o.optBoolean("received_inferred"),
         starred = o.optBoolean("starred"),
+        reference = o.optBoolean("reference"),
         updatedAt = o.strOrNull("updated_at"),
         priceTotal = if (o.isNull("price_total")) null else o.optLong("price_total"),
         platform = o.optString("platform"),
@@ -378,7 +381,7 @@ class Library(
  * 设备本地单文件稿件快照缓存（存设备缓存目录，不碰 `meta/`）。
  */
 object LibraryCache {
-    private const val FILE_NAME = "vault_art_cache_v4.json"
+    private const val FILE_NAME = "vault_art_cache_v5.json"
 
     fun dirStamp(artworksDir: File): Pair<Long, Int> {
         val mtime = artworksDir.lastModified()
@@ -443,6 +446,7 @@ object LibraryCache {
             .put("received_at", a.receivedAt ?: JSONObject.NULL)
             .put("received_at_guessed", a.dateGuessed)
             .put("starred", a.starred)
+            .apply { if (a.reference) put("reference", true) }
             .put("updated_at", a.updatedAt ?: JSONObject.NULL)
             .put("rev", a.revision)
             .put("price_total", a.priceTotal ?: JSONObject.NULL)

@@ -231,6 +231,7 @@ internal fun DetailScreen(
     // 版本模式下底部操作条发给当前页 VersionEditor 的指令；处理完由对方清掉
     var versionCmd by remember { mutableStateOf<VersionCmd?>(null) }
     var starring by remember { mutableStateOf(false) }
+    var referencing by remember { mutableStateOf(false) }
 
     LaunchedEffect(pager.currentPage) {
         versionSelecting = false
@@ -414,6 +415,52 @@ internal fun DetailScreen(
             }
             Spacer(Modifier.weight(1f))
             val cur = arts.getOrNull(pager.currentPage)
+            var optimisticRef by remember(cur?.id, cur?.reference) { mutableStateOf(cur?.reference == true) }
+            val refTint by rememberAppColorAsState(if (optimisticRef) Mint else barInk, 160)
+            val refBg by rememberAppColorAsState(if (optimisticRef) Mint.copy(alpha = 0.22f) else barVeil, 160)
+            RoundIconButton(
+                icon = GI.Bookmark,
+                onClick = {
+                    if (referencing) return@RoundIconButton
+                    val a = arts.getOrNull(pager.currentPage) ?: return@RoundIconButton
+                    val r = root
+                    if (r == null) {
+                        toast(ctx, "演示库不能标记参考")
+                    } else {
+                        val nextRef = !optimisticRef
+                        optimisticRef = nextRef
+                        referencing = true
+                        scope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                val ok = try {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            ArtworkCommands.setReference(r, a.id, nextRef)
+                                        }.getOrDefault(false)
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main.immediate) { referencing = false }
+                                }
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (ok) {
+                                        toast(ctx, if (nextRef) "已加入常用参考" else "已移出常用参考")
+                                        onChanged()
+                                    } else {
+                                        optimisticRef = !nextRef
+                                        toast(ctx, "写入失败")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                background = refBg,
+                tint = refTint,
+                size = 36.dp,
+                iconSize = 16.dp,
+                filled = optimisticRef,
+            )
+            Spacer(Modifier.width(8.dp))
             var optimisticStar by remember(cur?.id, cur?.starred) { mutableStateOf(cur?.starred == true) }
             val starTint by rememberAppColorAsState(if (optimisticStar) Amber else barInk, 160)
             val starBg by rememberAppColorAsState(if (optimisticStar) Amber.copy(alpha = 0.22f) else barVeil, 160)

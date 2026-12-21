@@ -75,6 +75,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.yejing.artvault.browse.AssignScreen
 import com.yejing.artvault.browse.BrowseScreen
 import com.yejing.artvault.browse.SearchScreen
+import com.yejing.artvault.browse.SubLibView
+import com.yejing.artvault.browse.SubLibraryScreen
 import com.yejing.artvault.browse.FilterSheet
 import com.yejing.artvault.browse.MergeSheet
 import com.yejing.artvault.ui.component.DeleteConfirmCard
@@ -208,6 +210,10 @@ private sealed interface OverlaySnap {
     data object Poster : OverlaySnap {
         override val routeKey = "poster"
         override val rank = 135
+    }
+    data object Stats : OverlaySnap {
+        override val routeKey = "stats"
+        override val rank = 35
     }
 }
 
@@ -570,6 +576,18 @@ private fun Root(
     var showQuarantine by remember { mutableStateOf(false) }
     /** 操作历史（撤销 / 重做）；和回收站同形态 */
     var showHistory by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var galleryScope by remember { mutableStateOf(GalleryScope.Artworks) }
+    var subLibView by remember { mutableStateOf<SubLibView>(SubLibView.Overview) }
+    var subLibSort by remember { mutableStateOf(Sort()) }
+    var customDetailList by remember { mutableStateOf<List<String>?>(null) }
+    var customDetailLabel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(detailId) {
+        if (detailId == null) {
+            customDetailList = null
+            customDetailLabel = null
+        }
+    }
     /** 一致性检查弹窗（「我的 → 数据」里进） */
     var showDoctor by remember { mutableStateOf(false) }
     /** 相似 / 重复图检测二级页 */
@@ -881,9 +899,22 @@ private fun Root(
     LaunchedEffect(editId, versionOf) {
         if (editId == null && versionOf == null) initialGap = null
     }
-    val gapSource = remember(s0, source, applied, visionTick) {
+    val referenceStats = remember(s0?.arts) { referenceLinkStats(s0?.arts.orEmpty()) }
+    val scopedSource = remember(source, s0?.arts, galleryScope, filter.kind) {
+        if (s0 == null) emptyList()
+        else if (filter.kind != KindFilter.Artwork || galleryScope == GalleryScope.Artworks) source
+        else source.filterByGalleryScope(galleryScope, s0.arts)
+    }
+    val gapSource = remember(s0, scopedSource, applied, galleryScope, visionTick) {
         if (s0 == null || names == null) emptyList()
-        else applied.copy(filter = filter.copy(gaps = emptySet())).results(ctx, s0, names, source)
+        else {
+            val baseFilter = if (filter.kind == KindFilter.Artwork && galleryScope != GalleryScope.Artworks) {
+                filter.copy(kind = KindFilter.All, gaps = emptySet())
+            } else {
+                filter.copy(gaps = emptySet())
+            }
+            applied.copy(filter = baseFilter).results(ctx, s0, names, scopedSource)
+        }
     }
     val shown = remember(gapSource, filter.gaps) {
         if (filter.gaps.isEmpty()) gapSource else gapSource.filter { a -> filter.gaps.any(a::matchesGap) }
@@ -913,10 +944,10 @@ private fun Root(
             if (anchor != null || current != next) searchAnchor = next
         }
     }
-    val resultSession = remember(libraryKey, detailId != null) {
-        if (detailId == null) null else ResultSession(shown.map { it.id }, detailId)
+    val resultSession = remember(libraryKey, detailId != null, customDetailList) {
+        if (detailId == null) null else ResultSession(customDetailList ?: shown.map { it.id }, detailId)
     }
-    val detailResults = if (gapQueue != null && detailId != null) shown else remember(resultSession, s0?.arts) {
+    val detailResults = if (gapQueue != null && detailId != null && customDetailList == null) shown else remember(resultSession, s0?.arts) {
         resultSession?.resolve(s0?.arts.orEmpty()).orEmpty()
     }
     val presets = remember(s0, showFilter) {
@@ -939,7 +970,7 @@ private fun Root(
     fun fullOverlayOpen() = s0 != null &&
         (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker || showFolderScan ||
             searchOpen || showVisionIndex || visionTagView != null || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
-            folderView != null || artistView != null || showTrash || showQuarantine || showHistory || showDoctor || showMirrorRules || showMirrorPreview || showCardDisplay || posterTarget != null ||
+            folderView != null || artistView != null || showTrash || showQuarantine || showHistory || showStats || showDoctor || showMirrorRules || showMirrorPreview || showCardDisplay || posterTarget != null ||
             linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
 
     val overlayOpen = floatingOverlayOpen() || fullOverlayOpen()
@@ -953,6 +984,7 @@ private fun Root(
             showMirrorPreview -> showMirrorPreview = false
             showDoctor -> showDoctor = false
             showCardDisplay -> showCardDisplay = false
+            showStats -> showStats = false
             showVisionIndex -> showVisionIndex = false
             visionTagView != null -> visionTagView = null
             searchOpen -> closeSearch()
@@ -1024,7 +1056,7 @@ private fun Root(
     Box(Modifier.fillMaxSize().background(Ink)) {
         val s = screen
         val sel = picked
-        val di = if (visibleDetailId == null || s == null) -1 else shown.indexOfFirst { it.id == visibleDetailId }
+        val di = if (visibleDetailId == null || s == null) -1 else detailResults.indexOfFirst { it.id == visibleDetailId }
         // 制品默认不在 shown 里：库里确实有这条稿就用单条列表打开（关联查看），只有真被删了才清空 detailId
         val soloArt = if (visibleDetailId != null && di < 0 && s != null) {
             s.arts.firstOrNull { it.id == visibleDetailId }
@@ -1409,6 +1441,10 @@ private fun Root(
                             hasPerm = s.hasPerm,
                             filter = filter,
                             columns = columns,
+                            onColumns = {
+                                columns = it
+                                prefs.gridColumns = it
+                            },
                             onFilter = { filter = it },
                             onOpenFilter = { showFilter = true },
                             onOpenSearch = { draft = applied; searchOpen = true },
@@ -1416,7 +1452,11 @@ private fun Root(
                             onPickRoot = { showDirPicker = true },
                             onOpen = {
                                 val id = shown[it].id
-                                if (pickArt != null) handlePickArt(id, s) else detailId = id
+                                if (pickArt != null) handlePickArt(id, s) else {
+                                    customDetailList = null
+                                    customDetailLabel = null
+                                    detailId = id
+                                }
                             },
                             onAssign = { beginAssign(BatchSource.Library, it) },
                             onMerge = { mergeTargets = it },
@@ -1435,11 +1475,21 @@ private fun Root(
                                 if (pickArt != null) {
                                     handlePickArt(artId, s)
                                 } else {
+                                    customDetailList = null
+                                    customDetailLabel = null
                                     detailSession.versions[artId] = verId
                                     detailId = artId
                                 }
                             },
                             expandVersions = expandVersions,
+                            galleryScope = galleryScope,
+                            onGalleryScope = { nextScope ->
+                                galleryScope = nextScope
+                                if (filter.gaps.isNotEmpty()) {
+                                    filter = filter.copy(gaps = emptySet())
+                                }
+                            },
+                            referenceLinkStats = referenceStats,
                         )
                     },
                     otherTabContent = { page ->
@@ -1450,7 +1500,65 @@ private fun Root(
                                 .pointerInput(Unit) { detectTapGestures {} },
                         ) {
                             when (page) {
-                                1 -> TaxonomyScreen(
+                                1 -> SubLibraryScreen(
+                                    arts = s.arts,
+                                    folders = s.folders,
+                                    lib = s.lib,
+                                    columns = columns,
+                                    onColumns = {
+                                        columns = it
+                                        prefs.gridColumns = it
+                                    },
+                                    demo = s.demo,
+                                    view = subLibView,
+                                    onView = { subLibView = it },
+                                    sort = subLibSort,
+                                    onSort = { subLibSort = it },
+                                    onOpenSearch = { fid ->
+                                        draft = QueryDraft(
+                                            filter = Filter(
+                                                kind = KindFilter.NonArt,
+                                                folderId = fid,
+                                                sort = subLibSort,
+                                            ),
+                                            colorId = null,
+                                            batchOnly = false,
+                                        )
+                                        searchOpen = true
+                                    },
+                                    onOpenFilter = { fid ->
+                                        filter = Filter(
+                                            kind = KindFilter.NonArt,
+                                            folderId = fid,
+                                            sort = subLibSort,
+                                        )
+                                        showFilter = true
+                                    },
+                                    onOpen = { list, idx, label ->
+                                        val target = list.getOrNull(idx) ?: return@SubLibraryScreen
+                                        customDetailList = list.map { it.id }
+                                        customDetailLabel = label
+                                        detailId = target.id
+                                    },
+                                    onOpenVersion = { list, artId, verId, label ->
+                                        customDetailList = list.map { it.id }
+                                        customDetailLabel = label
+                                        detailSession.versions[artId] = verId
+                                        detailId = artId
+                                    },
+                                    onExpandVersions = { a -> expandedVersionsArtId = a.id },
+                                    expandVersions = expandVersions,
+                                    onAssign = { beginAssign(BatchSource.Library, it) },
+                                    onMerge = { mergeTargets = it },
+                                    onDelete = { deleteTargets = it },
+                                    onExport = { exportBatch(it, s) },
+                                    onBatchLink = { list -> if (list.size == 2) linkTwoTargets = list[0] to list[1] },
+                                    onSelectingChange = { selecting = it },
+                                    isActiveTab = tab == 1,
+                                    onBack = { tab = 0 },
+                                )
+
+                                2 -> TaxonomyScreen(
                                     tax = s.tax,
                                     folders = s.folders,
                                     arts = s.arts,
@@ -1489,20 +1597,6 @@ private fun Root(
                                     onOpenVisionTag = { raw -> visionTagView = raw },
                                     onOpenVisionIndex = { showVisionIndex = true },
                                     onVisionChanged = { visionTick++ },
-                                )
-
-                                2 -> StatsScreen(
-                                    arts = s.arts,
-                                    tax = s.tax,
-                                    lib = s.lib,
-                                    artists = s.artists,
-                                    names = names!!,
-                                    hidePrices = hidePrices,
-                                    onToggleHidePrices = { onHidePrices(!hidePrices) },
-                                    onOpenArtist = {
-                                        artistOpenId = null
-                                        artistView = it
-                                    },
                                 )
 
                                 else -> ProfileScreen(
@@ -1563,6 +1657,14 @@ private fun Root(
                                     showCardTitle = showCardTitle,
                                     showFilmstrip = showFilmstrip,
                                     onOpenCardDisplay = { showCardDisplay = true },
+                                    onOpenStats = { showStats = true },
+                                    onOpenGaps = {
+                                        galleryScope = GalleryScope.Artworks
+                                        batchOnly = false
+                                        appliedColor = null
+                                        filter = Filter(gaps = Gap.entries.toSet(), sort = filter.sort)
+                                        tab = 0
+                                    },
                                     onSyncMirror = {
                                         if (s.root != null && !mirrorBusy) {
                                             showMirrorPreview = true
@@ -1749,6 +1851,7 @@ private fun Root(
             visionTagView != null -> OverlaySnap.VisionTag(visionTagView!!)
             searchOpen -> OverlaySnap.Search
             showCardDisplay -> OverlaySnap.CardDisplay
+            showStats -> OverlaySnap.Stats
             showMirrorRules -> OverlaySnap.MirrorRules
             showMirrorPreview && s.root != null -> OverlaySnap.MirrorPreview
             showDoctor && s.root != null -> OverlaySnap.Doctor
@@ -2380,9 +2483,11 @@ private fun Root(
                 filter = filter,
                 rangeLabel = when {
                     dIdx < 0 -> "关联查看"
+                    customDetailLabel != null -> customDetailLabel
                     appliedColor != null -> VisionColor.swatchById(appliedColor)?.let { "${it.label} · 相似度" }
                     batchOnly -> "本批入库"
                     filter.gaps.size == 1 -> filter.gaps.first().label
+                    galleryScope != GalleryScope.Artworks && filter.isEmpty -> "图库 · ${galleryScope.label}"
                     else -> null
                 },
                 startIndex = if (dIdx >= 0) dIdx else 0,
@@ -2579,6 +2684,21 @@ private fun Root(
                 expandVersions = expandVersions,
                 onExpandVersions = onExpandVersions,
                 onClose = { showCardDisplay = false },
+            )
+
+            OverlaySnap.Stats -> StatsScreen(
+                arts = s.arts,
+                tax = s.tax,
+                lib = s.lib,
+                artists = s.artists,
+                names = names!!,
+                hidePrices = hidePrices,
+                onToggleHidePrices = { onHidePrices(!hidePrices) },
+                onOpenArtist = {
+                    artistOpenId = null
+                    artistView = it
+                },
+                onBack = { showStats = false },
             )
 
             OverlaySnap.MirrorRules -> MirrorRulesScreen(

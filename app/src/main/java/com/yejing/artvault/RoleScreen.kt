@@ -321,24 +321,19 @@ internal fun RoleScreen(
             }
         }
 
-        // ── 角色衣柜：提前计算，便于头部决定是否显示「收起 / 展开」入口 ──
+        // ── 角色参考与设定：合并「手动常用参考」与「关联设定图/公式立绘/服设」，保留各自来历 ──
         val outfitSheets = remember(arts, roleId) {
-            val refLabels = setOf("设定图", "公式立绘")
-            val artCounts = HashMap<String, Int>()
-            val totalCounts = HashMap<String, Int>()
-            arts.forEach { src ->
-                src.links.forEach { l ->
-                    if (l.label in refLabels) {
-                        totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
-                        if (src.kind == ArtKind.Artwork) {
-                            artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
-                        }
-                    }
+            val linkStats = referenceLinkStats(arts)
+            arts.filter { a -> roleId in a.roleIds && (a.reference || a.id in linkStats) }
+                .sortedWith(
+                    compareByDescending<Art> { it.reference }
+                        .thenByDescending { linkStats[it.id]?.totalCount ?: 0 }
+                        .thenByDescending { it.receivedAt.orEmpty() }
+                )
+                .map { sheet ->
+                    val st = linkStats[sheet.id]
+                    Triple(sheet, st?.artCount ?: 0, st?.totalCount ?: 0)
                 }
-            }
-            arts.filter { a -> roleId in a.roleIds && (totalCounts[a.id] ?: 0) > 0 }
-                .sortedByDescending { totalCounts[it.id] ?: 0 }
-                .map { sheet -> Triple(sheet, artCounts[sheet.id] ?: 0, totalCounts[sheet.id] ?: 0) }
         }
         val hasCollapsibleExtras = tax.roles.size >= 2 || outfitSheets.isNotEmpty()
 
@@ -543,7 +538,7 @@ internal fun RoleScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "设定图 / 服设（${outfitSheets.size}）",
+                                "参考与设定（${outfitSheets.size}）",
                                 style = T.micro,
                                 color = Muted,
                             )
@@ -570,7 +565,9 @@ internal fun RoleScreen(
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(CardBg)
                                                 .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                                .clickable { onOpenLinksView(sheet.id) },
+                                                .clickable {
+                                                    if (totalCnt > 0) onOpenLinksView(sheet.id) else onOpenArt(sheet.id)
+                                                },
                                         ) {
                                             if (pv != null) {
                                                 AsyncImage(
@@ -580,10 +577,17 @@ internal fun RoleScreen(
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
                                             }
+                                            val badgeText = when {
+                                                sheet.reference && artCnt > 0 -> "参考·${artCnt}稿"
+                                                sheet.reference && totalCnt > 0 -> "参考·${totalCnt}联"
+                                                sheet.reference -> "参考"
+                                                artCnt > 0 -> "${artCnt} 稿"
+                                                else -> "${totalCnt} 联"
+                                            }
                                             Text(
-                                                if (artCnt > 0) "${artCnt} 稿" else "${totalCnt} 联",
+                                                badgeText,
                                                 style = T.micro,
-                                                color = Accent,
+                                                color = if (sheet.reference) Mint else Accent,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
                                                 modifier = Modifier

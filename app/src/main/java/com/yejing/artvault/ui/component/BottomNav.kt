@@ -78,13 +78,12 @@ import kotlin.math.roundToInt
 data class NavDest(val icon: GI, val label: String)
 
 /**
- * 四个目的地。分类 tab 装的是「世界观 / 角色 / 画师 / 标签 / 归档」这些实体，
- * 所以名字从「角色库」改成「分类」——原来那个名字和内容对不上（R2，2026-11-19）。
+ * 四个目的地：图库（稿件/参考/展厅）、副库（非稿件）、分类（世界观/角色/画师/标签/归档）、我的（账本回顾与管理）。
  */
 val NavDests = listOf(
-    NavDest(GI.Grid, "稿库"),
+    NavDest(GI.Grid, "图库"),
+    NavDest(GI.Folder, "副库"),
     NavDest(GI.Tag, "分类"),
-    NavDest(GI.Stats, "账本"),
     NavDest(GI.Person, "我的"),
 )
 
@@ -217,11 +216,11 @@ private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Un
     }
 }
 
-/** 中间那颗：实心主色、48×40、圆角 14。默认 Sparkle 创作星芒，展开菜单时切换为关闭 ×。 */
+/** 中间那颗：实心主色、48×40、圆角 14。默认 +，展开菜单时平滑旋转 45° 成为 ×。 */
 @Composable
 private fun RowScope.CaptureItem(menuOpen: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val rot by rememberAppFloatAsState(if (menuOpen) 90f else 0f)
+    val rot by rememberAppFloatAsState(if (menuOpen) 45f else 0f)
     Box(Modifier.weight(1f).height(BarHeight), contentAlignment = Alignment.Center) {
         Box(
             Modifier
@@ -233,11 +232,7 @@ private fun RowScope.CaptureItem(menuOpen: Boolean, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.graphicsLayer { rotationZ = rot }) {
-                if (menuOpen) {
-                    GIcon(GI.Close, OnAccent, size = 19.dp, strokeWidth = 2.2f)
-                } else {
-                    GIcon(GI.Sparkle, OnAccent, size = 21.dp, strokeWidth = 1.6f, filled = true)
-                }
+                GIcon(GI.Plus, OnAccent, size = 21.dp, strokeWidth = 2.2f)
             }
         }
     }

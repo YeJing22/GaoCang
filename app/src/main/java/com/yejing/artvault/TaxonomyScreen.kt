@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import com.yejing.artvault.browse.FolderCoverCard
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
@@ -842,7 +843,7 @@ fun TaxonomyScreen(
                         }
                     }
 
-                    // ── 文件夹：紧凑单列横向行（方案 B） ──
+                    // ── 文件夹：复用副库 2 列封面墙 ──
                     else -> {
                         if (userFolders.isEmpty() && nonArtFolders.isEmpty() && unsorted.isEmpty()) {
                             item {
@@ -858,29 +859,34 @@ fun TaxonomyScreen(
                                 )
                             }
                         }
-                        items(userFolders, key = { it.id }) { f ->
-                            val works = remember(arts, f.id) {
-                                arts.filter { it.folderId == f.id }
-                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
-                            }
-                            CollectionCard(
-                                title = f.name,
-                                sub = "${works.size} 件稿件",
-                                thumb = works.firstOrNull()?.primary,
-                                lib = lib,
-                                onClick = { onOpenFolder(FolderTarget(f.id)) },
-                            )
+                        val userFolderItems = buildList<Triple<String?, String, Boolean>> {
+                            userFolders.forEach { add(Triple(it.id, it.name, false)) }
+                            if (unsorted.isNotEmpty()) add(Triple(null, "未分类", true))
                         }
-                        if (unsorted.isNotEmpty()) {
-                            item(key = "folder_unsorted") {
-                                CollectionCard(
-                                    title = "未分类",
-                                    sub = "${unsorted.size} 件稿件",
-                                    thumb = unsorted.firstOrNull()?.primary,
-                                    lib = lib,
-                                    muted = true,
-                                    onClick = { onOpenFolder(FolderTarget(null)) },
-                                )
+                        val userFolderRows = userFolderItems.chunked(2)
+                        items(userFolderRows.size, key = { idx -> "uf_row_${userFolderRows[idx].first().first ?: "unsorted"}" }) { rowIdx ->
+                            val pair = userFolderRows[rowIdx]
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                pair.forEach { (fid, fname, isMuted) ->
+                                    val works = remember(arts, fid, unsorted) {
+                                        if (fid == null) unsorted
+                                        else arts.filter { it.folderId == fid }
+                                            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                                    }
+                                    FolderCoverCard(
+                                        name = fname,
+                                        count = works.size,
+                                        thumb = works.firstOrNull()?.primary,
+                                        lib = lib,
+                                        muted = isMuted,
+                                        onClick = { onOpenFolder(FolderTarget(fid)) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                         item(key = "folder_nonart_hdr") {
@@ -890,7 +896,7 @@ fun TaxonomyScreen(
                                     .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("非稿件分类（导出二级文件夹）", style = T.micro, color = Muted)
+                                Text("副库分类（导出二级文件夹）", style = T.micro, color = Muted)
                                 Spacer(Modifier.width(Space.s))
                                 Box(
                                     Modifier
@@ -926,19 +932,29 @@ fun TaxonomyScreen(
                                 )
                             }
                         }
-                        items(nonArtFolders, key = { it.id }) { f ->
-                            val works = remember(arts, f.id) {
-                                arts.filter { it.folderId == f.id }
-                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                        val nonArtRows = nonArtFolders.chunked(2)
+                        items(nonArtRows.size, key = { idx -> "naf_row_${nonArtRows[idx].first().id}" }) { rowIdx ->
+                            val pair = nonArtRows[rowIdx]
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                pair.forEach { f ->
+                                    val works = remember(arts, f.id) {
+                                        arts.filter { it.folderId == f.id }
+                                            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                                    }
+                                    FolderCoverCard(
+                                        name = f.name,
+                                        count = works.size,
+                                        thumb = works.firstOrNull()?.primary,
+                                        lib = lib,
+                                        onClick = { onOpenFolder(FolderTarget(f.id)) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            CollectionCard(
-                                title = f.name,
-                                sub = "${works.size} 件",
-                                thumb = works.firstOrNull()?.primary,
-                                lib = lib,
-                                badge = if (f.isBuiltinNonArt) "默认" else "自定义",
-                                onClick = { onOpenFolder(FolderTarget(f.id)) },
-                            )
                         }
                     }
                 }

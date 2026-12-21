@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,7 +53,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,8 +84,13 @@ import com.yejing.artvault.Outline
 import com.yejing.artvault.OutlineSoft
 import com.yejing.artvault.Muted
 import com.yejing.artvault.Filter
+import com.yejing.artvault.GalleryScope
 import com.yejing.artvault.Gap
+import com.yejing.artvault.GlideSpring
+import com.yejing.artvault.ReferenceLinkStat
 import com.yejing.artvault.gapCount
+import com.yejing.artvault.rememberAppColorAsState
+import com.yejing.artvault.rememberAppFloatAsState
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Library
 import com.yejing.artvault.Mint
@@ -136,6 +147,7 @@ fun BrowseScreen(
     hasPerm: Boolean,
     filter: Filter,
     columns: Int,
+    onColumns: (Int) -> Unit = {},
     onFilter: (Filter) -> Unit,
     onOpenFilter: () -> Unit,
     /** 点搜索框：直接进全屏搜索态（输入法立刻弹），不再借道筛选面板 */
@@ -173,6 +185,11 @@ fun BrowseScreen(
     onOpenVersion: ((String, String) -> Unit)? = null,
     /** 是否全局摊开多版本槽位（由「我的」页面控制） */
     expandVersions: Boolean = false,
+    /** 图库首屏三视角：稿件（默认） / 参考 / 展厅 */
+    galleryScope: GalleryScope = GalleryScope.Artworks,
+    onGalleryScope: (GalleryScope) -> Unit = {},
+    /** 全库「设定图/公式立绘/服设」关联统计（用于参考视角标注来历） */
+    referenceLinkStats: Map<String, ReferenceLinkStat> = emptyMap(),
 ) {
     // 滑动多选的状态归库管：网格必须用它的 gridState，否则库算命中/自动滚时用的是另一份滚动位置。
     // compareSelector 用 id：Art 是 data class，但每次重载都是新实例，靠 equals 也能过；
@@ -187,7 +204,13 @@ fun BrowseScreen(
         showGaps = false
         onFilter(filter.copy(gaps = gaps))
     }
-    val listState = rememberLazyListState()
+    // 三个视角各自持有独立的 LazyListState：
+    // 1) 彻底避免从长列表（稿件/展厅）切到短列表（参考）时第一帧越界、第二帧才回顶导致的闪屏；
+    // 2) 切去「参考」拿完设定图再切回「稿件」，停留在刚才翻到的位置不丢失。
+    val scopeListStates = remember(lib.artworksDir) {
+        GalleryScope.entries.associateWith { androidx.compose.foundation.lazy.LazyListState() }
+    }
+    val listState = scopeListStates.getValue(galleryScope)
     val backlinkCounts = remember(arts) {
         val m = HashMap<String, Int>()
         arts.forEach { a -> a.links.forEach { l -> m[l.targetId] = (m[l.targetId] ?: 0) + 1 } }
@@ -203,12 +226,20 @@ fun BrowseScreen(
     val scope = rememberCoroutineScope()
     val selecting = sel.active
 
-    // 头部/胶囊/版本数是「当前列表范围」的口径，必须跟着类型筛选走
-    val scopeArts = remember(arts, filter.kind) {
-        when (filter.kind) {
-            KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
-            KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
-            KindFilter.All -> arts
+    // 头部/胶囊/版本数是「当前列表范围」的口径，必须跟着图库视角与类型筛选走
+    val scopeArts = remember(arts, filter.kind, galleryScope, referenceLinkStats) {
+        if (filter.kind != KindFilter.Artwork) {
+            when (filter.kind) {
+                KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
+                KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
+                KindFilter.All -> arts
+            }
+        } else {
+            when (galleryScope) {
+                GalleryScope.Artworks -> arts.filter { it.kind == ArtKind.Artwork }
+                GalleryScope.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
+                GalleryScope.Reference -> arts.filter { it.reference || it.id in referenceLinkStats }
+            }
         }
     }
     // 「待整理」胶囊上的数字：当前类型范围的口径（制品/制图天然为 0）
@@ -249,7 +280,7 @@ fun BrowseScreen(
 
     // 排序/筛选一变，LazyGrid 会锚定旧 key 导致视图飞到末尾，这里强制回顶。
     // 同时清空选择，否则会选中一堆看不见的稿子。
-    var searchBarExpanded by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     var pendingJumpId by remember { mutableStateOf<String?>(null) }
     val months = remember(shown, colorId) {
         if (color == null) buildMonths(shown)
@@ -275,10 +306,8 @@ fun BrowseScreen(
         if (pendingJumpId == null && searchAnchor == null) listState.scrollToItem(0)
         sel.clear()
     }
-    LaunchedEffect(listState.isScrollInProgress, listState.firstVisibleItemIndex) {
-        if (listState.isScrollInProgress && listState.firstVisibleItemIndex > 0 && searchBarExpanded) {
-            searchBarExpanded = false
-        }
+    LaunchedEffect(galleryScope) {
+        sel.clear()
     }
     LaunchedEffect(searchAnchor, browseRows) {
         if (searchAnchor != null) {
@@ -298,176 +327,305 @@ fun BrowseScreen(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val jumpLastCleaned: (() -> Unit)? = if (hasCleaned) {
+        {
+            val idx = cleanedRowIdx
+            if (idx != null) {
+                val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
+                scope.launch { listState.scrollToItem(idx, offset) }
+            } else {
+                pendingJumpId = lastCleanedId
+                onClearAll()
+            }
+        }
+    } else null
+    val jumpLastStarred: (() -> Unit)? = if (hasStarred) {
+        {
+            val idx = starredRowIdx
+            if (idx != null) {
+                val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
+                scope.launch { listState.scrollToItem(idx, offset) }
+            } else {
+                pendingJumpId = lastStarredId
+                onClearAll()
+            }
+        }
+    } else null
 
     // 动作条浮在网格上方（而不是占 Column 的一行）：
     // 占位会让网格在进出多选时高度变化 30dp 上下，加上底栏同时出现/消失，看起来就是「闪一下」。
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        Header(
-            total = shown.size,
-            allTotal = if (batchOnly) allCount else scopeArts.size,
-            batchOnly = batchOnly,
-            colorActive = color != null,
-            onSelect = if (pickHint == null && shown.isNotEmpty()) ({ sel.active = true }) else null,
-            versionTotal = versionTotal,
-            worldCount = worldCount,
-            demo = demo,
-            hasPerm = hasPerm,
-            onGrant = onGrant,
-            onPickRoot = onPickRoot,
-            selecting = selecting,
-            selectedCount = sel.count,
-            selectedVersionCount = sel.versionCount,
-            onExitSelection = { sel.clear() },
-            onSelectAll = { sel.setAll(shown) },
-            filterCount = filter.condCount,
-            searchBarExpanded = searchBarExpanded,
-            onToggleSearchBar = { searchBarExpanded = !searchBarExpanded },
-        )
-        if (pickHint != null && !selecting) {
-            PickBanner(pickHint, onCancelPick)
-        }
-        // 搜索与筛选行默认收起，减轻顶部视觉负担；点击顶栏右侧胶囊即可展开/收起
-        AnimatedVisibility(visible = searchBarExpanded) {
+        if (selecting) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (sel.count > 0) "已选 ${sel.count} 件 · ${sel.versionCount} 版" else "已选 0 件",
+                        style = T.display,
+                        color = Paper,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    Text("多选模式 · 长按后滑动可连续多选", style = T.label, color = Muted)
+                }
+                RoundIconButton(GI.Close, onClick = { sel.clear() }, background = Color.Transparent)
+                Spacer(Modifier.width(Space.xs))
+                ChipPill("全选", onClick = { sel.setAll(shown) })
+            }
+        } else {
+            // ── 第一行：无 Logo 纯净搜索框 + 右侧「筛选」 ──
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                Row(
                     Modifier
                         .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !selecting, onClick = onOpenSearch),
-                    contentAlignment = Alignment.CenterStart,
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(CHigh)
+                        .clickable(onClick = onOpenSearch)
+                        .padding(start = 14.dp, end = if (filter.query.isNotBlank()) 8.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = if (filter.condCount > 0) 6.dp else 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            filter.query.ifBlank { "搜索标题、画师、角色" },
-                            style = T.bodySm,
-                            color = Muted,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (filter.condCount > 0) {
-                            Text(
-                                "筛 ${filter.condCount} 项 ×",
-                                style = T.micro,
-                                color = Accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(AccentC)
-                                    .border(1.dp, AccentC2, RoundedCornerShape(50))
-                                    .clickable(enabled = !selecting) {
-                                        onClearAll()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                    GIcon(GI.Search, Muted, size = 16.dp)
+                    Text(
+                        filter.query.ifBlank { "找角色、画师、标签" },
+                        style = T.bodySm,
+                        color = if (filter.query.isNotBlank()) Paper else Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (filter.query.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable { onFilter(filter.copy(query = "")) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GIcon(GI.Close, Muted, size = 13.dp)
                         }
                     }
                 }
-                // 带文字的筛选按钮：图标 + 「筛选」。只有图标时，用户得先猜它是干嘛的。
+                val hasCond = filter.condCount > 0
                 Row(
                     Modifier
-                        .height(40.dp)
+                        .height(42.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (filter.condCount > 0) AccentC else CardBg)
-                        .border(1.dp, if (filter.condCount > 0) AccentC2 else Outline, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !selecting, onClick = onOpenFilter)
-                        .padding(horizontal = 11.dp),
+                        .background(if (hasCond) AccentC else Color.Transparent)
+                        .clickable(onClick = onOpenFilter)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    GIcon(GI.Tune, if (filter.condCount > 0) Accent else OnMid, size = 16.dp)
+                    GIcon(GI.Tune, if (hasCond) Accent else Paper, size = 17.dp)
                     Text(
-                        "筛选",
+                        if (hasCond) "筛选 ${filter.condCount}" else "筛选",
                         style = T.label,
-                        color = if (filter.condCount > 0) Accent else OnMid,
+                        color = if (hasCond) Accent else Paper,
+                        fontWeight = if (hasCond) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                     )
                 }
             }
+
+            if (demo) {
+                DemoBanner(hasPerm = hasPerm, onGrant = onGrant, onPick = onPickRoot)
+            }
+
+            // ── 第二行：极简短细线 Tab（稿件 · 参考 · 展厅）+ 留白 + 列数切换 + 更多 ──
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GalleryScopeTabs(
+                    selected = galleryScope,
+                    onSelect = { sc ->
+                        if (galleryScope != sc) onGalleryScope(sc)
+                        else if (!filter.isEmpty || batchOnly || color != null) onClearAll()
+                    },
+                )
+                Spacer(Modifier.weight(1f))
+                RoundIconButton(
+                    icon = if (columns == 2) GI.Columns2 else GI.Columns3,
+                    onClick = { onColumns(if (columns == 2) 3 else 2) },
+                    background = Color.Transparent,
+                    tint = OnMid,
+                    size = 36.dp,
+                    iconSize = 18.dp,
+                )
+                Box {
+                    RoundIconButton(
+                        icon = GI.More,
+                        onClick = { moreMenuOpen = true },
+                        background = Color.Transparent,
+                        tint = OnMid,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                    )
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        containerColor = CHigh,
+                    ) {
+                        if (pickHint == null && shown.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("多选整理", style = T.bodySm, color = Paper) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    sel.active = true
+                                },
+                            )
+                        }
+                        if (galleryScope != GalleryScope.Reference) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "只看星标",
+                                            style = T.bodySm,
+                                            color = if (filter.starredOnly) Accent else Paper,
+                                        )
+                                        if (filter.starredOnly) {
+                                            Spacer(Modifier.width(Space.s))
+                                            GIcon(GI.Check, Accent, size = 14.dp)
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onFilter(filter.copy(starredOnly = !filter.starredOnly))
+                                },
+                            )
+                        }
+                        SortKey.entries.forEach { k ->
+                            val active = filter.sort.key == k
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            if (active) "排序：${filter.sort.label}" else "按${k.label}排序",
+                                            style = T.bodySm,
+                                            color = if (active) Accent else OnMid,
+                                        )
+                                        if (active) {
+                                            Spacer(Modifier.width(Space.s))
+                                            GIcon(GI.Check, Accent, size = 14.dp)
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onFilter(filter.withSort(if (active) filter.sort.flip() else Sort(k)))
+                                },
+                            )
+                        }
+                        if (jumpLastCleaned != null) {
+                            DropdownMenuItem(
+                                text = { Text("跳到上次修改", style = T.bodySm, color = OnMid) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    jumpLastCleaned()
+                                },
+                            )
+                        }
+                        if (jumpLastStarred != null) {
+                            DropdownMenuItem(
+                                text = { Text("跳到最近星标", style = T.bodySm, color = OnMid) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    jumpLastStarred()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        // 多选态锁死筛选/排序：改条件会让「已选的」和「看得见的」脱节
-        FilterRow(
-            f = filter,
-            onOpen = onOpenFilter,
-            onGaps = { showGaps = true },
-            onAll = onClearAll,
-            customOrder = color != null,
-            onExitCustomOrder = onClearColor,
-            shortcuts = {
+        if (pickHint != null && !selecting) {
+            PickBanner(pickHint, onCancelPick)
+        }
+
+        // ── 活跃条件/队列提示条：平时无条件时完全不占位，保持首屏清爽 ──
+        val hasActiveBar = !selecting && (
+            filter.gaps.isNotEmpty() ||
+                hasBatch ||
+                color != null ||
+                filter.starredOnly ||
+                filter.condCount > 0
+            )
+        if (hasActiveBar) {
+            val activeScroll = rememberScrollState()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                    .scrollHint(activeScroll, style = ScrollHintStyle.EdgeArrows)
+                    .horizontalScroll(activeScroll),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (filter.gaps.isNotEmpty()) {
+                    ChipPill(
+                        "${filter.gaps.singleOrNull()?.label ?: "待整理"} (${shown.size}) ×",
+                        selected = true,
+                    ) { onFilter(filter.copy(gaps = emptySet())) }
+                }
                 if (hasBatch) ChipPill("整理这批", selected = batchOnly, onClick = onBatch)
                 if (hasBatch && batchOnly) ChipPill("入库明细", onClick = onReceipt)
                 if (color != null) ChipPill("${color.label} ×", selected = true, onClick = onClearColor)
-                if (filter.query.isNotBlank()) ChipPill("${filter.query.take(12)} ×", selected = true) {
-                    onFilter(filter.copy(query = ""))
+                if (filter.starredOnly) {
+                    ChipPill("星标 ×", selected = true) { onFilter(filter.copy(starredOnly = false)) }
                 }
-                ChipPill("星标", selected = filter.starredOnly) { onFilter(filter.copy(starredOnly = !filter.starredOnly)) }
-            },
-            onChange = onFilter,
-            enabled = !selecting,
-            // 筛选入口已经移到上面搜索框右侧，这一行只留状态胶囊 + 排序
-            showTune = false,
-            showStatusChips = true,
-            totalCount = scopeArts.size,
-            gapCount = gapTotal,
-            onJumpLastCleaned = if (hasCleaned) {
-                {
-                    val idx = cleanedRowIdx
-                    if (idx != null) {
-                        val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
-                        scope.launch { listState.scrollToItem(idx, offset) }
-                    } else {
-                        pendingJumpId = lastCleanedId
-                        onClearAll()
-                    }
+                if (filter.condCount > 0 || batchOnly || color != null) {
+                    ChipPill("清空筛选", onClick = onClearAll)
                 }
-            } else null,
-            onJumpLastStarred = if (hasStarred) {
-                {
-                    val idx = starredRowIdx
-                    if (idx != null) {
-                        val offset = if (rowIsMonthFirst.getOrElse(idx) { false }) 0 else jumpOffsetPx
-                        scope.launch { listState.scrollToItem(idx, offset) }
-                    } else {
-                        pendingJumpId = lastStarredId
-                        onClearAll()
-                    }
-                }
-            } else null,
-        )
+            }
+        }
 
         if (shown.isEmpty()) {
             EmptyState(
                 title = when {
                     finishedQueue -> "本组已完成"
                     filter.gaps.isNotEmpty() -> "当前范围没有待补项"
+                    galleryScope == GalleryScope.Reference && filter.isEmpty && color == null && !batchOnly -> "还没有常用参考或设定图"
                     filter.isEmpty && color == null && !batchOnly -> "这个库还是空的"
                     else -> "没有符合条件的稿件"
                 },
-                sub = if (finishedQueue) "所选缺口已全部补齐" else if (arts.isEmpty()) "从相册选图建档，或扫描本地文件夹批量建库" else "可以放宽条件或返回全部稿件",
+                sub = when {
+                    finishedQueue -> "所选缺口已全部补齐"
+                    galleryScope == GalleryScope.Reference && filter.isEmpty -> "在任意作品详情页点右上角书签即可加入常用参考，关联为设定图/服设的作品也会自动出现在这里"
+                    arts.isEmpty() -> "从相册选图建档，或扫描本地文件夹批量建库"
+                    else -> "可以放宽条件或返回当前视角全部内容"
+                },
                 action = when {
                     filter.gaps.isNotEmpty() -> "返回原范围"
                     !filter.isEmpty || color != null || batchOnly -> "清空筛选"
+                    galleryScope != GalleryScope.Artworks -> "返回稿件"
                     !demo && onOpenFolderScan != null -> "扫描本地文件夹建库"
                     else -> null
                 },
                 onAction = when {
                     filter.gaps.isNotEmpty() -> ({ onFilter(filter.copy(gaps = emptySet())) })
                     !filter.isEmpty || color != null || batchOnly -> onClearAll
+                    galleryScope != GalleryScope.Artworks -> ({ onGalleryScope(GalleryScope.Artworks) })
                     !demo && onOpenFolderScan != null -> onOpenFolderScan
                     else -> null
                 },
@@ -490,7 +648,7 @@ fun BrowseScreen(
             // 每行属于哪个月。列表里**不再有标头 item**（冻结标头改成浮层原地替换），
             // 所以列表下标 = 行号，这张表的长度就等于行数，气泡与冻结标头都查它。
             val rowMonth = remember(browseRows) { browseRows.map { it.month } }
-            val rowMonthIdx by remember(rowMonth) {
+            val rowMonthIdx by remember(rowMonth, listState) {
                 androidx.compose.runtime.derivedStateOf {
                     val last = rowMonth.size - 1
                     if (last < 0) -1 else listState.firstVisibleItemIndex.coerceIn(0, last)
@@ -504,6 +662,7 @@ fun BrowseScreen(
             val cellWidthPx = with(density) { ((screenW - 32.dp + 12.dp) / columns).toPx() }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                key(galleryScope) {
                 val dragMod = if (pickHint == null) {
                     Modifier.listDragSelect(
                         state = listState,
@@ -587,6 +746,28 @@ fun BrowseScreen(
                                                             .background(Accent.copy(alpha = 0.92f))
                                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                                     )
+                                                } else if (galleryScope == GalleryScope.Reference && !selecting) {
+                                                    val linked = a.id in referenceLinkStats
+                                                    val badge = when {
+                                                        a.reference && linked -> "参考 · 设定"
+                                                        a.reference -> "参考"
+                                                        else -> "设定"
+                                                    }
+                                                    Text(
+                                                        badge,
+                                                        style = T.micro,
+                                                        color = if (a.reference) Mint else Accent,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .padding(5.dp)
+                                                            .clip(RoundedCornerShape(50))
+                                                            .background(CardBg.copy(alpha = 0.92f))
+                                                            .border(0.6.dp, Outline, RoundedCornerShape(50))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
                                                 }
                                             }
                                         }
@@ -637,6 +818,7 @@ fun BrowseScreen(
                         .align(Alignment.BottomEnd)
                         .padding(end = 20.dp, bottom = 84.dp + navBottom),
                 )
+                }
             }
         }
 
@@ -741,6 +923,70 @@ internal fun ActionButton(
 }
 
 @Composable
+private fun GalleryScopeTabs(
+    selected: GalleryScope,
+    onSelect: (GalleryScope) -> Unit,
+) {
+    val entries = GalleryScope.entries
+    val selectedIdx = entries.indexOf(selected).coerceAtLeast(0)
+    val lefts = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
+    val widths = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val insetPx = with(density) { 10.dp.toPx() }
+    val minBarPx = with(density) { 18.dp.toPx() }
+
+    val targetW = (widths.getOrElse(selectedIdx) { 0f } - insetPx * 2f).coerceAtLeast(minBarPx)
+    val targetX = lefts.getOrElse(selectedIdx) { 0f } + (widths.getOrElse(selectedIdx) { 0f } - targetW) / 2f
+    val hasMeasured = widths.getOrElse(selectedIdx) { 0f } > 0f
+
+    val animX by rememberAppFloatAsState(targetX, GlideSpring)
+    val animW by rememberAppFloatAsState(targetW, GlideSpring)
+
+    Box(Modifier.height(36.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxHeight(),
+        ) {
+            entries.forEachIndexed { idx, sc ->
+                val isSel = idx == selectedIdx
+                val textColor by rememberAppColorAsState(if (isSel) Paper else Muted, 160)
+                Box(
+                    Modifier
+                        .onGloballyPositioned { coords ->
+                            lefts[idx] = coords.positionInParent().x
+                            widths[idx] = coords.size.width.toFloat()
+                        }
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(sc) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        sc.label,
+                        fontSize = 15.sp,
+                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                        color = textColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (hasMeasured) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .offset { IntOffset(animX.roundToInt(), 0) }
+                    .width(with(density) { animW.toDp() })
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Paper),
+            )
+        }
+    }
+}
+
+@Composable
 private fun Header(
     total: Int,
     allTotal: Int = total,
@@ -789,7 +1035,7 @@ private fun Header(
                 // 以前件数在标题下面单独占一行（display 36 + 6 + label 17 ≈ 59dp），
                 // 省下这 23dp，等于把手机屏最上沿多让出 1/8 屏给卡片。
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("稿库", style = T.display, color = Paper)
+                    Text("图库", style = T.display, color = Paper)
                     Spacer(Modifier.width(Space.m))
                     Box(
                         Modifier
@@ -936,6 +1182,8 @@ internal fun FilterRow(
      * 文件夹二级页要放改名/删除，不显示胶囊。
      */
     showStatusChips: Boolean = false,
+    /** 是否显示旧版「全部 / 待整理」胶囊；图库首屏已改为三视角胶囊，不再常驻待整理 */
+    showLegacyStatusChips: Boolean = true,
     /** 「全部」胶囊右侧的全库件数 */
     totalCount: Int = 0,
     /** 「待整理」胶囊右侧的件数（全库口径，不随当前筛选跳动） */
@@ -996,18 +1244,20 @@ internal fun FilterRow(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChipPill(
-                    "全部",
-                    selected = f.isEmpty && !customOrder,
-                ) {
-                    // 「全部」= 把这一排能表达的条件都放掉（世界观是面板里的，也一并清）
-                    onAll?.invoke() ?: onChange(f.copy(worldId = null, roleIds = emptySet(), gaps = emptySet()))
-                }
-                ChipPill(
-                    f.gaps.singleOrNull()?.label ?: "待整理",
-                    selected = f.gaps.isNotEmpty(),
-                ) {
-                    onGaps?.invoke() ?: onChange(f.copy(gaps = if (f.gaps.isEmpty()) Gap.entries.toSet() else emptySet()))
+                if (showLegacyStatusChips) {
+                    ChipPill(
+                        "全部",
+                        selected = f.isEmpty && !customOrder,
+                    ) {
+                        // 「全部」= 把这一排能表达的条件都放掉（世界观是面板里的，也一并清）
+                        onAll?.invoke() ?: onChange(f.copy(worldId = null, roleIds = emptySet(), gaps = emptySet()))
+                    }
+                    ChipPill(
+                        f.gaps.singleOrNull()?.label ?: "待整理",
+                        selected = f.gaps.isNotEmpty(),
+                    ) {
+                        onGaps?.invoke() ?: onChange(f.copy(gaps = if (f.gaps.isEmpty()) Gap.entries.toSet() else emptySet()))
+                    }
                 }
                 shortcuts()
                 if (onJumpLastCleaned != null || onJumpLastStarred != null) {
@@ -1055,7 +1305,7 @@ internal fun FilterRow(
 }
 
 @Composable
-private fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
+internal fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
     var open by remember { mutableStateOf(false) }
     // 排序不是筛选条件，所以不做「选中」高亮；只有偏离默认（收稿时间新→旧）时才点亮，
     // 让「我现在看到的顺序被我改过」这件事有痕迹。方向由图标旋转表达（升序 = 整枚转 180°）。
@@ -1114,7 +1364,7 @@ private fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
  */
 /** 列表里的月标题槽。 */
 @Composable
-private fun MonthTitleSlot(label: String, count: Int, spend: Long?) {
+internal fun MonthTitleSlot(label: String, count: Int, spend: Long?) {
     Box(Modifier.fillMaxWidth().height(MonthHeaderH + 10.dp)) {
         MonthHeader(label, count, spend)
     }
@@ -1130,7 +1380,7 @@ private fun MonthTitleSlot(label: String, count: Int, spend: Long?) {
  * 下面接 10dp 渐变而不是硬切，卡片是「从标头下面淡出」而不是被切断。
  */
 @Composable
-private fun MonthHeaderOverlay(label: String, count: Int, spend: Long?) {
+internal fun MonthHeaderOverlay(label: String, count: Int, spend: Long?) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -1205,7 +1455,7 @@ private fun MonthHeader(label: String, count: Int, spend: Long?) {
  * 四周留足内边距避免边框切到文字，标题与价格单行防挤压换行。
  */
 @Composable
-private fun ExpandedVersionGroupCard(
+internal fun ExpandedVersionGroupCard(
     art: Art,
     columns: Int,
     lib: Library,

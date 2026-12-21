@@ -98,6 +98,53 @@ enum class KindFilter(val label: String) {
     All("全部"),
 }
 
+/** 图库首屏三视角：稿件（默认） · 参考（常用参考 + 关联设定） · 展厅（稿件 + 星标非稿件） */
+enum class GalleryScope(val label: String) {
+    Artworks("稿件"),
+    Reference("参考"),
+    Showcase("展厅"),
+}
+
+/** 视为「关联设定」的关联关系标签 */
+val REFERENCE_LINK_LABELS = setOf("设定图", "公式立绘", "服设")
+
+data class ReferenceLinkStat(
+    val artCount: Int,
+    val totalCount: Int,
+)
+
+/** 汇总全库中被其他作品关联为「设定图 / 公式立绘 / 服设」的目标统计 */
+fun referenceLinkStats(allArts: List<Art>): Map<String, ReferenceLinkStat> {
+    val artCounts = HashMap<String, Int>()
+    val totalCounts = HashMap<String, Int>()
+    allArts.forEach { src ->
+        src.links.forEach { l ->
+            if (l.label in REFERENCE_LINK_LABELS) {
+                totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
+                if (src.kind == ArtKind.Artwork) {
+                    artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
+                }
+            }
+        }
+    }
+    return totalCounts.mapValues { (id, total) ->
+        ReferenceLinkStat(artCount = artCounts[id] ?: 0, totalCount = total)
+    }
+}
+
+/** 按图库视角过滤作品集（[GalleryScope.Reference] 同时包含手动标参考与被关联为设定/立绘/服设的作品） */
+fun List<Art>.filterByGalleryScope(
+    scope: GalleryScope,
+    allArts: List<Art> = this,
+): List<Art> = when (scope) {
+    GalleryScope.Artworks -> filter { it.kind == ArtKind.Artwork }
+    GalleryScope.Showcase -> filter { it.kind == ArtKind.Artwork || it.starred }
+    GalleryScope.Reference -> {
+        val linkedIds = referenceLinkStats(allArts).keys
+        filter { it.reference || it.id in linkedIds }
+    }
+}
+
 /** 只有普通稿算「一件」；制品 / 制图 不计数、不进待整理、不参与花费/画师/世界观统计 */
 val Art.counted: Boolean get() = kind == ArtKind.Artwork
 

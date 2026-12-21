@@ -122,6 +122,8 @@ fun ProfileScreen(
     showCardTitle: Boolean = true,
     showFilmstrip: Boolean = true,
     onOpenCardDisplay: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
+    onOpenGaps: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -212,6 +214,27 @@ fun ProfileScreen(
                 .padding(bottom = 118.dp + navBottom)
         ) {
             Spacer(Modifier.height(14.dp))
+
+            // ── 账本与待整理快捷入口（从底栏与首屏移至此处的显眼位置）──
+            val totalSpend = remember(arts) { arts.countedOnly().sumOf { it.priceTotal ?: 0L } }
+            val gapTotal = remember(arts) { arts.countedOnly().gapCount() }
+            SubGroupCard {
+                SettingRow(
+                    "账本与回顾",
+                    sub = if (hidePrices) "金额已隐藏 · 共 $count 件稿件" else "累计约稿 ¥$totalSpend · 共 $count 件",
+                    trailing = { ValuePill("查看 ›") },
+                    onClick = onOpenStats,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "待整理稿件",
+                    sub = if (gapTotal > 0) "画师 / 角色 / 标签 / 价格等待补齐" else "所有稿件均已整理完整",
+                    trailing = { ValuePill(if (gapTotal > 0) "$gapTotal 件 ›" else "已完成") },
+                    onClick = onOpenGaps,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             // ── 库状态（Bento 主卡）──
             Column(

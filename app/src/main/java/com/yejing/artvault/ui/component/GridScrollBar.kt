@@ -167,6 +167,8 @@ fun GridScrollBar(
     unit: String = "件",
     /** 拖动时气泡文案；传月份映射即成为时间轴快滑气泡 */
     bubbleText: ((Int) -> String)? = null,
+    /** 默认使用固定长度抓手，彻底消除短列表滚动时因可见项数跳变导致的忽长忽短 */
+    fixedThumb: Boolean = true,
 ) {
     ScrollBarCore(
         total = state.layoutInfo.totalItemsCount,
@@ -176,6 +178,7 @@ fun GridScrollBar(
         maxFirst = { state.maxFirstNow() },
         scrollTo = { state.requestScrollToItem(it) },
         bubbleText = bubbleText,
+        fixedThumb = fixedThumb,
         modifier = modifier,
         unit = unit,
     )
@@ -203,8 +206,8 @@ fun ListScrollBar(
      * 就没有这个传播延迟，手势协程里 `.value` 立即能看到最新值。
      */
     enabledState: State<Boolean>? = null,
-    /** 不等高卡片/分组列表传 true，使用固定长度抓手，彻底消除长度忽长忽短抽搐 */
-    fixedThumb: Boolean = false,
+    /** 默认使用固定长度抓手，彻底消除短列表/不等高行滚动时忽长忽短抽搐 */
+    fixedThumb: Boolean = true,
 ) {
     val knownSizes = remember(state) { HashMap<Int, Int>() }
     ScrollBarCore(
@@ -255,7 +258,7 @@ private fun ScrollBarCore(
     bubbleText: ((Int) -> String)? = null,
     /** 拖选进行中传 false：此时滑动应该由拖选的自动滚动负责，滚动条介入会让「滚了但选区不跟」 */
     enabledState: State<Boolean>? = null,
-    fixedThumb: Boolean = false,
+    fixedThumb: Boolean = true,
 ) {
     // 不足一屏 = 没有可滚的内容
     val usable = canScroll && total > 0 && visible > 0
