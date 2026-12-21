@@ -1,5 +1,6 @@
 package com.yejing.artvault
 
+import com.yejing.artvault.ui.component.scrollHint
 import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -135,20 +136,18 @@ internal fun ArtPage(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val versions = art.versions
-    val initVerIdx = remember(art.id, initialVersionId) {
-        if (initialVersionId == null) 0
-        else versions.indexOfFirst { it.id == initialVersionId }.coerceAtLeast(0)
+    // 版本列表重排时按 id 重新建 Pager，不能把原下标写回到新版本。
+    val order = remember(versions) { versions.map { it.id } }
+    var selectedId by remember(art.id) { mutableStateOf(initialVersionId) }
+    val vPager = androidx.compose.runtime.key(art.id, order) {
+        val start = order.indexOf(selectedId).takeIf { it >= 0 }
+            ?: order.indexOf(art.primary?.id).coerceAtLeast(0)
+        rememberPagerState(start) { versions.size.coerceAtLeast(1) }
     }
-    val vPager = rememberPagerState(initVerIdx) { versions.size.coerceAtLeast(1) }
-
-    LaunchedEffect(initialVersionId, art.id) {
-        if (initialVersionId != null) {
-            val idx = versions.indexOfFirst { it.id == initialVersionId }
-            if (idx >= 0 && idx != vPager.currentPage) vPager.scrollToPage(idx)
-        }
+    LaunchedEffect(vPager, vPager.currentPage) {
+        selectedId = versions.getOrNull(vPager.currentPage)?.id
+        onVersionChanged(vPager.currentPage)
     }
-
-    LaunchedEffect(vPager.currentPage, art.id) { onVersionChanged(vPager.currentPage) }
 
     var localExportTick by remember(art.id) { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -850,7 +849,15 @@ private fun VersionStrip(
     val animX by rememberAppFloatAsState(activeBounds?.first ?: 0f, GlideSpring)
     val animW by rememberAppFloatAsState(activeBounds?.second ?: 0f, GlideSpring)
     val animH = activeBounds?.third ?: 0f
+    val stripScroll = rememberScrollState()
     val toggleInter = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    LaunchedEffect(current, activeBounds, stripScroll.viewportSize) {
+        val (left, width) = activeBounds ?: return@LaunchedEffect
+        val viewport = stripScroll.viewportSize
+        if (viewport > 0 && (left < stripScroll.value || left + width > stripScroll.value + viewport)) {
+            stripScroll.animateScrollTo((left + (width - viewport) / 2f).roundToInt().coerceIn(0, stripScroll.maxValue))
+        }
+    }
 
     Row(
         Modifier
@@ -864,6 +871,7 @@ private fun VersionStrip(
                 .height(44.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(CardBg)
+                .scrollHint(stripScroll, fadeColor = CardBg, cornerRadius = 12.dp)
                 .padding(4.dp)
                 .nestedScroll(
                     remember {
@@ -877,7 +885,7 @@ private fun VersionStrip(
                         }
                     },
                 )
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(stripScroll),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (activeBounds != null && animW > 0f && animH > 0f) {

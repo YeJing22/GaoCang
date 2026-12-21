@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
  * BOM 里那套图标要么补依赖（本机 Gradle 缓存不一定有），要么风格对不上，这里统一按 24 网格画。
  */
 enum class GI {
-    Grid, Tag, Stats, Person,
+    Grid, Tag, Stats, Person, Folder,
     Tune, Columns2, Columns3, Sort,
     Back, Close, Plus, Heart, More, ChevronDown, ChevronRight, Check, Image, External, Fullscreen, Star, Locate, Sparkle,
 }
@@ -66,6 +66,24 @@ fun GIcon(
                 rrect(13f, 3f, 8f, 8f, 2.4f)
                 rrect(3f, 13f, 8f, 8f, 2.4f)
                 rrect(13f, 13f, 8f, 8f, 2.4f)
+            }
+
+            GI.Folder -> {
+                val outline = Path().apply {
+                    moveTo(4f * s, 5f * s)
+                    lineTo(9f * s, 5f * s)
+                    lineTo(11.5f * s, 7.5f * s)
+                    lineTo(20f * s, 7.5f * s)
+                    quadraticTo(22f * s, 7.5f * s, 22f * s, 9.5f * s)
+                    lineTo(22f * s, 17f * s)
+                    quadraticTo(22f * s, 19f * s, 20f * s, 19f * s)
+                    lineTo(4f * s, 19f * s)
+                    quadraticTo(2f * s, 19f * s, 2f * s, 17f * s)
+                    lineTo(2f * s, 7f * s)
+                    quadraticTo(2f * s, 5f * s, 4f * s, 5f * s)
+                    close()
+                }
+                drawPath(outline, tint, style = st)
             }
 
             GI.Tag -> {

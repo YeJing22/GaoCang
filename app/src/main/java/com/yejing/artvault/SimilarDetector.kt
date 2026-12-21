@@ -957,7 +957,7 @@ fun DuplicateConflictDialog(
                     color = Paper,
                 )
                 Text(
-                    "已出现在以下 ${allMatches.size} 处槽位/版本中，点卡片可直接跳转查看详情：",
+                    "已匹配 ${allMatches.size} 处。删重时先入库，仅将成功替换的旧版本移入回收站。",
                     style = T.micro,
                     color = Muted,
                 )

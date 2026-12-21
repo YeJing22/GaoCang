@@ -239,7 +239,71 @@ object DesktopOsActions {
         emptyList()
     }.getOrDefault(emptyList())
 
+    private val isWindows: Boolean =
+        System.getProperty("os.name").orEmpty().lowercase().contains("win")
+
+    @Volatile
+    private var cachedDialogHelper: File? = null
+
+    /** 解析或按需解压内置 Win11 原生文件选择器辅助程序（7 KB，零黑框、支持 Per-Monitor V2 HiDPI 与缩略图/大图标视角） */
+    private fun resolveWinDialogHelper(): File? {
+        if (!isWindows) return null
+        cachedDialogHelper?.takeIf { it.isFile }?.let { return it }
+        return runCatching {
+            val bytes = DesktopOsActions::class.java
+                .getResourceAsStream("/win32/GaoCangDialog.exe")
+                ?.use { it.readBytes() }
+                ?: return@runCatching null
+            val binDir = File(DesktopPaths.baseDir, "bin").apply { mkdirs() }
+            val dst = File(binDir, "GaoCangDialog.exe")
+            if (!dst.isFile || dst.length() != bytes.size.toLong()) {
+                val tmp = File(binDir, "GaoCangDialog.exe.tmp")
+                tmp.writeBytes(bytes)
+                if (dst.exists()) runCatching { dst.delete() }
+                if (!tmp.renameTo(dst)) {
+                    dst.writeBytes(bytes)
+                    runCatching { tmp.delete() }
+                }
+            }
+            dst.takeIf { it.isFile }?.also { cachedDialogHelper = it }
+        }.getOrNull()
+    }
+
+    /**
+     * 调用 Win11 原生文件/目录对话框；返回：
+     * - `null`：辅助程序不可用（非 Windows 或启动异常），调用方回退到 Swing `JFileChooser`；
+     * - `emptyList()`：用户点了取消；
+     * - 非空列表：用户选中的绝对路径列表。
+     */
+    private fun runWinNativeDialog(vararg args: String): List<File>? {
+        val helper = resolveWinDialogHelper() ?: return null
+        return runCatching {
+            val cmd = ArrayList<String>(args.size + 1).apply {
+                add(helper.absolutePath)
+                addAll(args)
+            }
+            val proc = ProcessBuilder(cmd)
+                .redirectErrorStream(false)
+                .start()
+            val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                reader.readLines().map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            val code = proc.waitFor()
+            if (code == 0) lines.map { File(it) } else emptyList()
+        }.getOrNull()
+    }
+
     fun pickDirectory(title: String = "选择稿仓目录", initialDir: File? = null): File? {
+        val args = buildList {
+            add("--mode"); add("folder")
+            add("--title"); add(title)
+            initialDir?.takeIf { it.isDirectory }?.let {
+                add("--dir"); add(it.absolutePath)
+            }
+        }.toTypedArray()
+        runWinNativeDialog(*args)?.let { picked ->
+            return picked.firstOrNull()
+        }
         val chooser = JFileChooser(initialDir ?: File(System.getProperty("user.home"))).apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -249,6 +313,16 @@ object DesktopOsActions {
     }
 
     fun pickImageFiles(title: String = "选择要入库的图片", multi: Boolean = true): List<File> {
+        val args = buildList {
+            add("--mode"); add("open")
+            add("--title"); add(title)
+            add("--filter")
+            add("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.heic;*.heif;*.avif)|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.heic;*.heif;*.avif|所有文件 (*.*)|*.*")
+            if (multi) add("--multi")
+        }.toTypedArray()
+        runWinNativeDialog(*args)?.let { picked ->
+            return picked.filter(::isSupportedImage)
+        }
         val chooser = JFileChooser(File(System.getProperty("user.home"))).apply {
             dialogTitle = title
             isMultiSelectionEnabled = multi
@@ -260,6 +334,14 @@ object DesktopOsActions {
     }
 
     fun pickOrderDataFile(title: String = "选择米画师订单 JSON 或账单 CSV 文件"): File? {
+        val args = arrayOf(
+            "--mode", "open",
+            "--title", title,
+            "--filter", "订单数据文件 (*.json;*.csv;*.tsv;*.txt)|*.json;*.csv;*.tsv;*.txt|所有文件 (*.*)|*.*",
+        )
+        runWinNativeDialog(*args)?.let { picked ->
+            return picked.firstOrNull()
+        }
         val chooser = JFileChooser(File(System.getProperty("user.home"))).apply {
             dialogTitle = title
             fileFilter = FileNameExtensionFilter("订单数据文件 (JSON/CSV/TXT)", "json", "csv", "tsv", "txt")
@@ -267,13 +349,50 @@ object DesktopOsActions {
         return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
     }
 
-    fun saveFileCopyDialog(srcFile: File, suggestedName: String): File? {
-        val chooser = JFileChooser(File(System.getProperty("user.home"))).apply {
-            dialogTitle = "另存原图副本"
-            selectedFile = File(suggestedName)
+    fun saveFileDialog(
+        title: String,
+        suggestedName: String,
+        filter: String? = null,
+        defaultExt: String? = null,
+        initialDir: File? = null,
+    ): File? {
+        val args = buildList {
+            add("--mode"); add("save")
+            add("--title"); add(title)
+            if (suggestedName.isNotBlank()) {
+                add("--filename"); add(suggestedName)
+            }
+            if (!filter.isNullOrBlank()) {
+                add("--filter"); add(filter)
+            }
+            if (!defaultExt.isNullOrBlank()) {
+                add("--ext"); add(defaultExt)
+            }
+            initialDir?.takeIf { it.isDirectory }?.let {
+                add("--dir"); add(it.absolutePath)
+            }
+        }.toTypedArray()
+        runWinNativeDialog(*args)?.let { picked ->
+            return picked.firstOrNull()
         }
-        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
-        val dst = chooser.selectedFile ?: return null
+        val chooser = JFileChooser(initialDir ?: File(System.getProperty("user.home"))).apply {
+            dialogTitle = title
+            selectedFile = File(suggestedName)
+            if (!defaultExt.isNullOrBlank()) {
+                fileFilter = FileNameExtensionFilter("${defaultExt.uppercase()} 文件 (*.$defaultExt)", defaultExt)
+            }
+        }
+        return if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+    }
+
+    fun saveFileCopyDialog(srcFile: File, suggestedName: String): File? {
+        val ext = srcFile.extension.lowercase().ifBlank { "png" }
+        val dst = saveFileDialog(
+            title = "另存原图副本",
+            suggestedName = suggestedName,
+            filter = "${ext.uppercase()} 图片 (*.$ext)|*.$ext|所有文件 (*.*)|*.*",
+            defaultExt = ext,
+        ) ?: return null
         return runCatching {
             srcFile.copyTo(dst, overwrite = true)
             dst

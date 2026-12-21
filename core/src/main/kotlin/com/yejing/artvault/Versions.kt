@@ -27,4 +27,6 @@ suspend fun applyVersionEdits(
     edits: List<VerEdit>,
     primaryIndex: Int,
     tax: Taxonomy? = null,
-): Boolean = ArtworkCommands.setVersions(root, artId, edits, primaryIndex, tax)
+    expected: Art,
+    allowDelete: Boolean = false,
+): Boolean = ArtworkCommands.setVersions(root, artId, edits, primaryIndex, tax, expected, allowDelete)

@@ -72,7 +72,7 @@ import com.yejing.artvault.T
 import com.yejing.artvault.TagBook
 import com.yejing.artvault.TagCountTarget
 import com.yejing.artvault.TagMatchMode
-import com.yejing.artvault.TagPickerDialog
+import com.yejing.artvault.TagPicker
 import com.yejing.artvault.TagScopeKind
 import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.TextFieldKind
@@ -91,7 +91,7 @@ import com.yejing.artvault.ui.component.RoundIconButton
 /**
  * 手机端全屏「高级条件构建器」：
  * - 两层条件组：组内「满足全部 (AND)」，多组之间「满足任一组 (OR)」；
- * - 5 类积木均在卡片内原地胶囊直选（仅多选具体标签时复用 TagPickerDialog），底部实时预览总命中数。
+ * - 5 类积木均在卡片内原地胶囊直选（仅多选具体标签时复用 TagPicker），底部实时预览总命中数。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -103,12 +103,18 @@ fun AdvancedFilterScreen(
     tags: TagBook,
     onApply: (List<FilterRuleGroup>) -> Unit,
     onClose: () -> Unit,
+    embedded: Boolean = false,
+    onGroupsChange: ((List<FilterRuleGroup>) -> Unit)? = null,
 ) {
-    BackHandler { onClose() }
+    if (!embedded) BackHandler { onClose() }
 
-    var groups by remember(baseFilter.ruleGroups) {
+    var groups by remember(baseFilter.ruleGroups.isEmpty()) {
         val init = baseFilter.ruleGroups.filter { it.rules.isNotEmpty() }
         mutableStateOf(if (init.isNotEmpty()) init else listOf(FilterRuleGroup()))
+    }
+    fun setGroups(next: List<FilterRuleGroup>) {
+        groups = next
+        onGroupsChange?.invoke(next.filter { it.rules.isNotEmpty() })
     }
     /** 正在打开标签选择器编辑的 (groupIndex, ruleIndex) */
     var pickingTagFor by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -136,7 +142,7 @@ fun AdvancedFilterScreen(
     }
 
     fun updateGroup(gIdx: Int, transform: (FilterRuleGroup) -> FilterRuleGroup) {
-        groups = groups.mapIndexed { i, g -> if (i == gIdx) transform(g) else g }
+        setGroups(groups.mapIndexed { i, g -> if (i == gIdx) transform(g) else g })
     }
 
     fun updateRule(gIdx: Int, rIdx: Int, next: FilterRule) {
@@ -168,52 +174,91 @@ fun AdvancedFilterScreen(
         Modifier
             .fillMaxSize()
             .background(Ink)
-            .pointerInput(Unit) { detectTapGestures {} },
+            .then(if (embedded) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} }),
     ) {
-        Column(Modifier.fillMaxSize().imePadding()) {
-            // ── 顶栏 ──
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
-                Spacer(Modifier.width(Space.xxs))
-                Column(Modifier.weight(1f)) {
-                    Text("高级条件", style = T.titleSm, color = Paper)
+        Column(Modifier.fillMaxSize().then(if (embedded) Modifier else Modifier.imePadding())) {
+            // ── 顶栏（内嵌模式用紧凑单行工具栏，全屏模式用完整顶栏） ──
+            if (embedded) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         "蓝组满足(OR) · 红组排除(NOT)",
                         style = T.micro,
                         color = Muted,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (hasAnyRule) {
+                        Text(
+                            "模板",
+                            style = T.micro,
+                            color = Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(AccentC)
+                                .clickable { showTemplateDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "清空",
+                            style = T.micro,
+                            color = Warn,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(WarnC)
+                                .clickable { setGroups(listOf(FilterRuleGroup())) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
-                if (hasAnyRule) {
-                    Text(
-                        "模板",
-                        style = T.label,
-                        color = Accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(AccentC)
-                            .clickable { showTemplateDialog = true }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "清空",
-                        style = T.label,
-                        color = Warn,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(WarnC)
-                            .clickable { groups = listOf(FilterRuleGroup()) }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                    )
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
+                    Spacer(Modifier.width(Space.xxs))
+                    Column(Modifier.weight(1f)) {
+                        Text("高级条件", style = T.titleSm, color = Paper)
+                        Text(
+                            "蓝组满足(OR) · 红组排除(NOT)",
+                            style = T.micro,
+                            color = Muted,
+                        )
+                    }
+                    if (hasAnyRule) {
+                        Text(
+                            "模板",
+                            style = T.label,
+                            color = Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(AccentC)
+                                .clickable { showTemplateDialog = true }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "清空",
+                            style = T.label,
+                            color = Warn,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(WarnC)
+                                .clickable { setGroups(listOf(FilterRuleGroup())) }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        )
+                    }
                 }
+                HairLine(color = OutlineSoft)
             }
-            HairLine(color = OutlineSoft)
 
             // ── 顶部自然语言逻辑翻译条（自动换行，超过 3 行可点按展开，绝不用省略号截断） ──
             if (hasAnyRule) {
@@ -274,7 +319,7 @@ fun AdvancedFilterScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(CHigh)
                                     .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                                    .clickable { groups = tpl.groups }
+                                    .clickable { setGroups(tpl.groups) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
@@ -367,8 +412,10 @@ fun AdvancedFilterScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            groups = groups.filterIndexed { i, _ -> i != gIdx }
-                                                .ifEmpty { listOf(FilterRuleGroup()) }
+                                            setGroups(
+                                                groups.filterIndexed { i, _ -> i != gIdx }
+                                                    .ifEmpty { listOf(FilterRuleGroup()) },
+                                            )
                                         }
                                         .padding(horizontal = 6.dp, vertical = 3.dp),
                                 )
@@ -423,7 +470,7 @@ fun AdvancedFilterScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(CardBg)
                             .border(1.dp, AccentC2, RoundedCornerShape(14.dp))
-                            .clickable { groups = groups + FilterRuleGroup(exclude = false) }
+                            .clickable { setGroups(groups + FilterRuleGroup(exclude = false)) }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -436,7 +483,7 @@ fun AdvancedFilterScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(WarnC.copy(alpha = 0.35f))
                             .border(1.dp, Warn.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                            .clickable { groups = groups + FilterRuleGroup(exclude = true) }
+                            .clickable { setGroups(groups + FilterRuleGroup(exclude = true)) }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -449,19 +496,21 @@ fun AdvancedFilterScreen(
                 Spacer(Modifier.height(24.dp))
             }
 
-            // ── 底部应用按钮 ──
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(CardBg)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                val activeCount = groups.sumOf { it.rules.size }
-                PrimaryButton(
-                    text = if (activeCount == 0) "返回（无高级条件）" else "应用 $activeCount 条条件（命中 $totalHits 件）",
-                    onClick = { onApply(groups.filter { it.rules.isNotEmpty() }) },
-                )
+            // ── 底部应用按钮（内嵌模式下由外层 FilterSheet 统一呈现） ──
+            if (!embedded) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(CardBg)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    val activeCount = groups.sumOf { it.rules.size }
+                    PrimaryButton(
+                        text = if (activeCount == 0) "返回（无高级条件）" else "应用 $activeCount 条条件（命中 $totalHits 件）",
+                        onClick = { onApply(groups.filter { it.rules.isNotEmpty() }) },
+                    )
+                }
             }
         }
     }
@@ -504,11 +553,11 @@ fun AdvancedFilterScreen(
                 if (sel != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
-                            groups = groups.filter { it.rules.isNotEmpty() } + sel.groups
+                            setGroups(groups.filter { it.rules.isNotEmpty() } + sel.groups)
                             showTemplateDialog = false
                         }) { Text("追加到末尾", color = Accent) }
                         TextButton(onClick = {
-                            groups = sel.groups
+                            setGroups(sel.groups)
                             showTemplateDialog = false
                         }) { Text("替换当前", color = Warn) }
                     }
@@ -520,11 +569,12 @@ fun AdvancedFilterScreen(
         )
     }
 
-    // 多选指定标签弹窗（复用 TagPickerDialog，同时支持 TagMatch 与 TagCount）
+    // 多选指定标签弹窗（复用 TagPicker，同时支持 TagMatch 与 TagCount）
     pickingTagFor?.let { (gIdx, rIdx) ->
         val rule = groups.getOrNull(gIdx)?.rules?.getOrNull(rIdx)
         when (rule) {
-            is FilterRule.TagMatch -> TagPickerDialog(
+            is FilterRule.TagMatch -> TagPicker(
+                showFrequent = true,
                 pool = tagPool0,
                 tags = tags,
                 current = rule.tagNames,
@@ -537,7 +587,8 @@ fun AdvancedFilterScreen(
                     updateRule(gIdx, rIdx, rule.copy(tagNames = picked))
                 },
             )
-            is FilterRule.TagCount -> TagPickerDialog(
+            is FilterRule.TagCount -> TagPicker(
+                showFrequent = true,
                 pool = tagPool0,
                 tags = tags,
                 current = rule.tagNames,

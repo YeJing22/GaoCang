@@ -1,6 +1,5 @@
 package com.yejing.artvault
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
@@ -29,6 +28,8 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -56,7 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yejing.artvault.ui.component.GI
-import com.yejing.artvault.ui.component.ExportConfirmDialog
+import com.yejing.artvault.ui.component.ExportChoiceDialog
 import com.yejing.artvault.ui.component.RoundIconButton
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -64,34 +65,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class BgMode { Checker, Black, White }
-
-/**
- * 单版本/整槽导出，返回要 toast 的文案。文案与 ArtPage 原来的逐字一致。
- * 任务卡 D §2.3：文案阶梯只留这一份，ArtPage 与看图浮层共用，否则以后会漂。
- */
-internal suspend fun exportVersionMessage(
-    ctx: Context,
-    root: File,
-    lib: Library,
-    art: Art,
-    tax: Taxonomy,
-    folders: FolderBook,
-    verId: String?,
-    allArts: List<Art> = listOf(art),
-): String {
-    val fields = Mirror.fieldsOf(Prefs(ctx).mirrorNameFields)
-    val res = withContext(Dispatchers.IO) {
-        Mirror.export(ctx, root, lib, listOf(art), tax, folders, fields = fields, verId = verId, allArts = allArts)
-    }
-    val base = when {
-        res.error != null -> "导出失败：${res.error}"
-        res.written == 0 && res.failed == 0 -> "已是最新，无需重复导出"
-        res.written == 0 -> "已导出 0 个"
-        res.skipped == 0 -> "已导出 ${res.written} 个"
-        else -> "导出 ${res.written} 个，${res.skipped} 个已是最新"
-    }
-    return if (res.error == null && res.failed > 0) "$base，${res.failed} 个写入失败" else base
-}
 
 internal fun bgName(b: BgMode) = when (b) {
     BgMode.Checker -> "棋盘"
@@ -126,9 +99,7 @@ internal fun CheckerBoard(cell: Dp = 12.dp) {
  *
  * 手势分工：
  * - **上下滑 = 切换上/下一张稿**（外层 `VerticalPager`；页内表单滚到底/顶时自动拦掉惯性余量，停稳后再推拉才切页）；
- * - **图片区横向（多版本时）= 切换当前稿件的不同版本**；单版本时交给页面级横向手势；
- * - **手指右划（→）= 对称退回**（版本管理模式退回信息页，信息页退出详情页）；
- * - **手指左划（←）= 进入版本管理模式**；
+ * - 横滑仅在图片区切换版本。进入管理用版本条按钮，返回逐层退出。
  * - **单击图片 = 进看图浮层**（浮层内支持双指缩放与平移）。
  */
 /** 底部操作条实际占的高度：46dp 按钮 + 10dp 上间距 + 12dp 下间距。
@@ -139,7 +110,7 @@ internal val DetailBottomBarH = 68.dp
 internal val DetailContentBottomGap = 48.dp
 
 @Composable
-fun DetailScreen(
+internal fun DetailScreen(
     arts: List<Art>,
     lib: Library,
     tax: Taxonomy,
@@ -193,19 +164,29 @@ fun DetailScreen(
     onFilterTag: (String) -> Unit = {},
     onFilterWorld: (String) -> Unit = {},
     /** 跨覆盖层跳转返回时恢复各稿件的滚动位置（按 art.id 记，由 Root 持有） */
-    savedScrolls: MutableMap<String, Int> = remember { HashMap() },
+    session: DetailSession,
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
-    /** 打开详情页时默认定位到的版本 id（为空则落在首版） */
-    initialVersionId: String? = null,
+    queueGaps: Set<Gap> = emptySet(),
+    onFillGap: (Art, Gap) -> Unit = { _, _ -> },
 ) {
-    val pager = rememberPagerState(
-        initialPage = startIndex.coerceIn(0, (arts.size - 1).coerceAtLeast(0))
-    ) { arts.size }
-
-    // 翻页就把当前 id 交给上层：本页可能随时因覆盖层而离开组合，只有上层记着才不会跳回去。
-    // 按 id 而不是下标 —— 上层重载后列表顺序可能变。
-    LaunchedEffect(pager.currentPage) {
-        arts.getOrNull(pager.currentPage)?.let { onPageChanged(it.id) }
+    // 待整理列表会在保存后缩短。新顺序只从 Root 已解析的稿件 ID 初始化，
+    // 不把上一份列表的页码（尤其是第 0 页）当成一次用户翻页。
+    val queueOrder = if (queueGaps.isEmpty()) null else remember(arts) { arts.map { it.id } }
+    val pager = androidx.compose.runtime.key(queueOrder) {
+        rememberPagerState(initialPage = startIndex.coerceIn(0, (arts.size - 1).coerceAtLeast(0))) { arts.size }
+    }
+    if (queueOrder != null) {
+        val reportPage by rememberUpdatedState(onPageChanged)
+        val active = LocalPageActive.current
+        LaunchedEffect(pager, active) {
+            if (active) snapshotFlow { pager.settledPage }.drop(1).collect { page ->
+                queueOrder.getOrNull(page)?.let(reportPage)
+            }
+        }
+    } else {
+        LaunchedEffect(pager.currentPage) {
+            arts.getOrNull(pager.currentPage)?.let { onPageChanged(it.id) }
+        }
     }
 
     // 列表重排后，把 pager 挪到这张稿的新位置。
@@ -218,24 +199,21 @@ fun DetailScreen(
     // 用户正常滑动时 onPageChanged 会回写 detailId → startIndex 变成新索引、与 currentPage 相等，
     // 所以这里不会跟手指抢位置。
     // 用 scrollToPage（瞬时）而不是 animateScrollToPage：修正位置不该让画面滑一下。
-    LaunchedEffect(startIndex) {
+    LaunchedEffect(pager, startIndex) {
         if (startIndex in 0 until arts.size && startIndex != pager.currentPage) {
             pager.scrollToPage(startIndex)
         }
     }
 
     // 兜底复位守卫：防止嵌套滚动或状态重组打断吸附动画后，VerticalPager 停留在半页偏移位置
-    LaunchedEffect(pager.isScrollInProgress) {
+    LaunchedEffect(pager, pager.isScrollInProgress) {
         if (!pager.isScrollInProgress && kotlin.math.abs(pager.currentPageOffsetFraction) > 0.001f) {
             pager.animateScrollToPage(pager.currentPage)
         }
     }
 
     // 看图浮层：存「哪张稿 + 哪个版本」，关掉时置空
-    var viewer by remember { mutableStateOf<Pair<String, Int>?>(null) }
-    // 每张稿「现在看的是第几个版本」。顶栏全屏钮要用它：点全屏应该放大你正看的那一版，
-    // 而不是每次从第一版开始。Pager 每个 page 自己一份 vPager，所以在这里按 artId 收一份索引。
-    val versionIdx = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    var viewer by remember { mutableStateOf<ExportRequest?>(null) }
     // 底衬：棋盘 / 黑 / 白。跨稿件保留一份，切来切去不用每次重选
     var bg by remember { mutableStateOf(BgMode.Checker) }
     val viewing = viewer
@@ -244,7 +222,7 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
     var exportTick by remember { mutableIntStateOf(0) }
     // 整槽导出前的确认（从 ArtPage 上移：按钮已经不在每页里了）
-    var askExport by remember { mutableStateOf<Art?>(null) }
+    var askExport by remember { mutableStateOf<ExportOptions?>(null) }
     // 版本模式：详情页就地把信息区换成版本列表。翻页时不退出版本模式，但重置单页多选勾选状态
     var versionMode by remember { mutableStateOf(false) }
     var versionSelecting by remember { mutableStateOf(false) }
@@ -277,75 +255,7 @@ fun DetailScreen(
         }
     }
 
-    val latestViewing by rememberUpdatedState(viewing)
-    val latestVersionMode by rememberUpdatedState(versionMode)
-    val latestVersionSelecting by rememberUpdatedState(versionSelecting)
-    val latestOnClose by rememberUpdatedState(onClose)
-    val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Ink)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var dx = 0f
-                    var dy = 0f
-                    var lockedHorizontal = false
-                    var aborted = false
-                    while (true) {
-                        val ev = awaitPointerEvent(PointerEventPass.Main)
-                        if (ev.changes.size > 1) aborted = true
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        if (aborted || latestViewing != null || latestVersionSelecting) continue
-                        // 内层（多版本图片区、横向版本胶囊条等）已消费横向时自动让位
-                        if (ch.isConsumed && !lockedHorizontal) {
-                            aborted = true
-                            continue
-                        }
-                        val pdx = ch.position.x - ch.previousPosition.x
-                        val pdy = ch.position.y - ch.previousPosition.y
-                        dx += pdx
-                        dy += pdy
-                        if (!lockedHorizontal) {
-                            val ax = kotlin.math.abs(dx)
-                            val ay = kotlin.math.abs(dy)
-                            if (ax > viewConfiguration.touchSlop && ax > ay * 1.25f) {
-                                lockedHorizontal = true
-                            } else if (ay > viewConfiguration.touchSlop && ay >= ax) {
-                                aborted = true
-                            }
-                        }
-                        if (lockedHorizontal) {
-                            ch.consume()
-                        }
-                    }
-                    if (lockedHorizontal && !aborted && latestViewing == null && !latestVersionSelecting) {
-                        if (dx >= swipeThresholdPx) {
-                            // 手指右划（→）：版本模式退回信息页，信息页退出详情页
-                            if (latestVersionMode) {
-                                versionMode = false
-                                versionSelecting = false
-                                versionSelCount = 0
-                                versionAllSelected = false
-                                versionCmd = null
-                            } else {
-                                latestOnClose()
-                            }
-                        } else if (dx <= -swipeThresholdPx && !latestVersionMode) {
-                            // 手指左划（←）：进入版本管理模式
-                            versionMode = true
-                            versionSelecting = false
-                            versionSelCount = 0
-                            versionAllSelected = false
-                            versionCmd = null
-                        }
-                    }
-                }
-            },
-    ) {
+    Box(Modifier.fillMaxSize().background(Ink)) {
         val allById = remember(allArts) { allArts.associateBy { it.id } }
         val roleCounts = remember(allArts) {
             val cnt = HashMap<String, Int>()
@@ -366,7 +276,7 @@ fun DetailScreen(
             state = pager,
             flingBehavior = pagerFling,
             // 浮层或版本多选打开时不许翻页，避免误切换底下稿件
-            userScrollEnabled = viewing == null && !versionSelecting,
+            userScrollEnabled = viewing == null && !versionMode && !versionSelecting,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val curArt = arts[page]
@@ -394,9 +304,11 @@ fun DetailScreen(
                 onChanged = onChanged,
                 bg = bg,
                 onBgChange = { bg = it },
-                onOpenViewer = { vi -> viewer = curArt.id to vi },
-                onVersionChanged = { vi -> versionIdx[curArt.id] = vi },
-                initialVersionId = initialVersionId,
+                onOpenViewer = { vi -> viewer = curArt.requestAt(vi) },
+                onVersionChanged = { vi -> curArt.versions.getOrNull(vi)?.let { session.versions[curArt.id] = it.id } },
+                initialVersionId = remember(curArt.id) {
+                    session.versions[curArt.id]
+                },
                 exportTick = exportTick,
                 versionMode = versionMode,
                 onToggleVersionMode = {
@@ -438,8 +350,8 @@ fun DetailScreen(
                 onFilterTag = onFilterTag,
                 onFilterWorld = onFilterWorld,
                 roleCounts = roleCounts,
-                savedScroll = savedScrolls[curArt.id] ?: 0,
-                onSaveScroll = { savedScrolls[curArt.id] = it },
+                savedScroll = session.scrolls[curArt.id] ?: 0,
+                onSaveScroll = { session.scrolls[curArt.id] = it },
                 onMoveVersionsToArt = onMoveVersionsToArt,
             )
         }
@@ -550,8 +462,7 @@ fun DetailScreen(
                 onClick = {
                     val a = arts.getOrNull(pager.currentPage)
                     if (a != null) {
-                        val i = (versionIdx[a.id] ?: 0).coerceIn(0, (a.versions.size - 1).coerceAtLeast(0))
-                        viewer = a.id to i
+                        viewer = session.current(a)
                     }
                 },
                 background = barVeil,
@@ -562,26 +473,25 @@ fun DetailScreen(
         }
 
         if (viewing != null) {
-            val art = arts.firstOrNull { it.id == viewing.first }
+            val art = arts.firstOrNull { it.id == viewing.artId }
             if (art == null) {
                 LaunchedEffect(viewing) { viewer = null }
             } else {
                 ImageViewer(
                     art = art,
                     lib = lib,
-                    startVersion = viewing.second,
+                    startVersion = viewing.indexIn(art).coerceAtLeast(0),
                     bg = bg,
                     onClose = { viewer = null },
                     onExportVersion = { vi ->
-                        val r = root
-                        if (r == null) {
+                        if (root == null) {
                             toast(ctx, "演示库不能导出")
+                        } else if (art.versions.getOrNull(vi) == null) {
+                            toast(ctx, "这个版本已经不存在了")
                         } else {
-                            val v = art.versions.getOrNull(vi)
-                            if (v == null) toast(ctx, "这个版本已经不存在了")
-                            else scope.launch {
-                                toast(ctx, exportVersionMessage(ctx, r, lib, art, tax, folders, v.id, allArts))
-                                exportTick++
+                            art.versions.getOrNull(vi)?.let { version ->
+                                askExport = ExportOptions("导出「${version.label.ifBlank { "当前版" }}」",
+                                    listOf(art), folders, selectedIds = listOf(version.id))
                             }
                         }
                     },
@@ -618,23 +528,57 @@ fun DetailScreen(
                     when {
                         // 1. 平时浏览态：清爽三键（只管整件稿子）
                         !versionMode -> {
+                            val gaps = cur?.pendingGaps(queueGaps).orEmpty()
+                            var chooseGap by remember(cur?.id) { mutableStateOf(false) }
+                            if (chooseGap && cur != null) {
+                                GapActions(gaps, { chooseGap = false }, { chooseGap = false; onEdit(cur) }) {
+                                    chooseGap = false
+                                    onFillGap(cur, it)
+                                }
+                            }
                             DetailBarBtn(
-                                text = "编辑信息",
+                                text = when (gaps.size) {
+                                    0 -> "编辑信息"
+                                    1 -> gaps.first().label.removePrefix("待")
+                                    else -> "补资料 · ${gaps.size}"
+                                },
                                 enabled = cur != null,
                                 primary = true,
                                 modifier = Modifier.weight(1.25f),
-                            ) { cur?.let(onEdit) }
+                            ) {
+                                if (cur != null) when (gaps.size) {
+                                    0 -> onEdit(cur)
+                                    1 -> onFillGap(cur, gaps.first())
+                                    else -> chooseGap = true
+                                }
+                            }
                             DetailBarBtn(
                                 text = "导出",
                                 enabled = cur != null,
                                 modifier = Modifier.weight(1f),
-                            ) { askExport = cur }
-                            DetailBarBtn(
-                                text = "删除",
-                                enabled = cur != null,
-                                danger = true,
-                                modifier = Modifier.weight(1f),
-                            ) { cur?.let(onDelete) }
+                            ) {
+                                cur?.let { a ->
+                                    val id = session.versions[a.id] ?: a.primary?.id
+                                    if (id == null) toast(ctx, "没有可导出的版本")
+                                    else askExport = ExportOptions("导出稿件 · 共 ${a.versions.size} 版",
+                                        listOf(a), folders, currentId = id)
+                                }
+                            }
+                            val target = cur
+                            var more by remember { mutableStateOf(false) }
+                            Box(Modifier.weight(1f)) {
+                                DetailBarBtn(text = "更多", enabled = target != null, modifier = Modifier.fillMaxWidth()) { more = true }
+                                androidx.compose.material3.DropdownMenu(expanded = more, onDismissRequest = { more = false }, containerColor = CardBg) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("追加版本", color = Paper) },
+                                        onClick = { more = false; target?.let { onAddVersion(it.id) } },
+                                    )
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("整件移入回收站", color = Warn) },
+                                        onClick = { more = false; target?.let(onDelete) },
+                                    )
+                                }
+                            }
                         }
 
                         // 2. 版本模式 · 多选态：批量拆出 / 导出 / 删除同排合一
@@ -698,27 +642,16 @@ fun DetailScreen(
 
     }
 
-    // 整槽导出：确认框跟着按钮走（都在 DetailScreen 这一层），
-    // 避免「点上面那页的按钮、弹下面那页的框」。
-    askExport?.let { a ->
-        ExportConfirmDialog(
-            title = "导出这一件的 ${a.versions.size} 个版本？",
-            onCancel = { askExport = null },
-            onConfirm = {
-                askExport = null
-                val r = root
-                if (r == null) {
-                    toast(ctx, "演示库不能导出")
-                } else {
-                    scope.launch {
-                        toast(ctx, exportVersionMessage(ctx, r, lib, a, tax, folders, null, allArts))
-                        exportTick++
-                    }
-                }
-            },
-        )
+    askExport?.let { options ->
+        ExportChoiceDialog(options, onCancel = { askExport = null }) { plan ->
+            askExport = null
+            scope.launch {
+                val result = plan.execute(ctx, root, lib, tax, folders, allArts)
+                toast(ctx, result.message(plan.destination))
+                if (plan.destination == ExportDestination.Archive) exportTick++
+            }
+        }
     }
-
 }
 
 @Composable

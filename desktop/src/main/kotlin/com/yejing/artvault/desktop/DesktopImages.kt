@@ -373,11 +373,11 @@ fun rememberFullBitmap(file: File?, autoPlay: Boolean = true): ImageBitmap? {
 
 /**
  * 桌面端多版本底部胶片条单图合成缓存（Skia Surface）：
- * 后台 IO 将最多 4 张次版本缩略图合成为单张 260×64 ImageBitmap 并缓存，
- * 避免每张卡片独立解码 4 张图造成滚动掉帧。
+ * 后台 IO 将最多 4 张次版本缩略图合成为单张 512×128 高清 ImageBitmap（单格 116×116）并缓存，
+ * 兼顾少列/高分屏清晰度与流畅滚动。
  */
 object DesktopFilmstripCache {
-    private const val MAX_ENTRIES = 260
+    private const val MAX_ENTRIES = 180
     private val cache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
         object : LinkedHashMap<String, ImageBitmap>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
@@ -400,9 +400,9 @@ object DesktopFilmstripCache {
     private fun buildStrip(files: List<File>): ImageBitmap? = runCatching {
         val count = files.size.coerceAtMost(4)
         if (count <= 0) return null
-        val tile = 58
-        val gap = 6
-        val pad = 3
+        val tile = 116
+        val gap = 12
+        val pad = 6
         val w = pad * 2 + tile * 4 + gap * 3
         val h = pad * 2 + tile
         val surface = Surface.makeRasterN32Premul(w, h)
@@ -412,9 +412,9 @@ object DesktopFilmstripCache {
             isAntiAlias = true
             color = 0x59FFFFFF
             mode = org.jetbrains.skia.PaintMode.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = 3f
         }
-        val radius = 10f
+        val radius = 20f
         var drewAny = false
 
         for (i in 0 until count) {

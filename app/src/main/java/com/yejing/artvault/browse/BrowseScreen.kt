@@ -1,5 +1,7 @@
 package com.yejing.artvault.browse
 
+import com.yejing.artvault.ui.component.ScrollHintStyle
+import com.yejing.artvault.ui.component.scrollHint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -95,7 +97,6 @@ import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.JumpLink
 import com.yejing.artvault.ui.component.EmptyState
-import com.yejing.artvault.ui.component.ExportConfirmDialog
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.GaoActionBar
@@ -106,16 +107,31 @@ import kotlinx.coroutines.launch
 
 /**
  * 稿库首屏：大标题 + 筛选条固定，网格独立滚动。
- * 网格固定 3 列（2 列那档已删）。
+ * 网格列数和拖选索引共用同一配置。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BrowseScreen(
+    gapSource: List<Art>,
+    finishedQueue: Boolean,
+    searchAnchor: String?,
+    onAnchored: () -> Unit,
+    completedBatch: Set<String>?,
+    onBatchConsumed: () -> Unit,
+    presets: List<com.yejing.artvault.FilterPreset>,
+    onClearAll: () -> Unit,
+    colorId: String?,
+    onClearColor: () -> Unit,
+    hasBatch: Boolean,
+    onReceipt: () -> Unit,
+    batchOnly: Boolean,
+    onBatch: () -> Unit,
     arts: List<Art>,
     shown: List<Art>,
     lib: Library,
     tax: Taxonomy,
     tags: com.yejing.artvault.TagBook? = null,
+    allCount: Int = arts.size,
     demo: Boolean,
     hasPerm: Boolean,
     filter: Filter,
@@ -162,11 +178,15 @@ fun BrowseScreen(
     // compareSelector 用 id：Art 是 data class，但每次重载都是新实例，靠 equals 也能过；
     // 用 id 是为了「刷新后仍认得同一件」这件事与字段变化解耦。
     val ctx = LocalContext.current
-    // 导出要复制真实文件，先确认一次（多选一次可能几百件）
-    var confirmExport by remember { mutableStateOf(false) }
     // 稿库用 LazyColumn：月标头要冻结，而官方 stickyHeader 只支持列表不支持网格。
     // 选择态见下方 Selection（拖动连选由 listDragSelect 提供）。
-    val sel = remember { Selection() }
+    val sel = remember(lib.artworksDir) { SelectionState() }
+    var showGaps by remember { mutableStateOf(false) }
+    val color = com.yejing.artvault.VisionColor.swatchById(colorId)
+    if (showGaps) GapPicker(gapSource, filter.gaps, { showGaps = false }) { gaps ->
+        showGaps = false
+        onFilter(filter.copy(gaps = gaps))
+    }
     val listState = rememberLazyListState()
     val backlinkCounts = remember(arts) {
         val m = HashMap<String, Int>()
@@ -192,7 +212,7 @@ fun BrowseScreen(
         }
     }
     // 「待整理」胶囊上的数字：当前类型范围的口径（制品/制图天然为 0）
-    val gapTotal = remember(scopeArts) { scopeArts.gapCount() }
+    val gapTotal = remember(gapSource, filter.gaps) { if (filter.gaps.isEmpty()) gapSource.gapCount() else shown.size }
     // 版本总数与世界观数：筛选开启时实时反映筛选结果（shown），未筛选时保持全库口径
     val versionTotal = remember(shown) { shown.sumOf { it.versions.size } }
     val worldCount = remember(shown, filter.isEmpty, tax.worlds) {
@@ -209,6 +229,15 @@ fun BrowseScreen(
     // 写了盘回来（合并/赋值/删除）后，选择集里可能已经有不存在的条目。
     // 库自带 reconcile：按 compareSelector 对上，并顺手换成新实例（否则详情页拿到的是旧数据）。
     LaunchedEffect(shown) { sel.reconcile(shown) }
+    LaunchedEffect(completedBatch) {
+        completedBatch?.let { ids ->
+            if (sel.active) {
+                val remaining = sel.items.filterNot { it.id in ids }
+                if (remaining.isEmpty()) sel.clear() else sel.setAll(remaining)
+            }
+            onBatchConsumed()
+        }
+    }
 
     // P1-4 量测：每次列表内容变化都记一下当前锚点，用来判断「写入后跳回顶部」是哪一种成因
     LaunchedEffect(shown) {
@@ -222,10 +251,11 @@ fun BrowseScreen(
     // 同时清空选择，否则会选中一堆看不见的稿子。
     var searchBarExpanded by remember { mutableStateOf(false) }
     var pendingJumpId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(expandVersions) { if (expandVersions) sel.clear() }
-    val months = remember(shown) { buildMonths(shown) }
-    val browseRows = remember(months, expandVersions) { buildBrowseRows(months, expandVersions) }
-    val allRows = remember(months) { months.flatMap { m -> m.arts.chunked(3) } }
+    val months = remember(shown, colorId) {
+        if (color == null) buildMonths(shown)
+        else listOf(MonthBlock("color", "${color.label} · 相似度", shown.size, null, shown))
+    }
+    val browseRows = remember(months, expandVersions, columns) { buildBrowseRows(months, expandVersions, columns) }
     // 每行是否是当月第一行：第一行自身带 MonthTitleSlot（高度 = MonthHeaderH），无需额外偏移；
     // 非首行跳转时要往下留出 MonthHeaderH + 8dp，避免卡片顶部被冻结月标头遮挡。
     val rowIsMonthFirst = remember(browseRows) { browseRows.map { it.isMonthFirst } }
@@ -241,9 +271,21 @@ fun BrowseScreen(
     val starredRowIdx = remember(lastStarredId, browseRows) {
         lastStarredId?.let { id -> browseRows.indexOfFirst { it.containsArt(id) } }?.takeIf { it >= 0 }
     }
-    LaunchedEffect(filter) {
-        if (pendingJumpId == null) listState.scrollToItem(0)
+    LaunchedEffect(filter, colorId, batchOnly, columns) {
+        if (pendingJumpId == null && searchAnchor == null) listState.scrollToItem(0)
         sel.clear()
+    }
+    LaunchedEffect(listState.isScrollInProgress, listState.firstVisibleItemIndex) {
+        if (listState.isScrollInProgress && listState.firstVisibleItemIndex > 0 && searchBarExpanded) {
+            searchBarExpanded = false
+        }
+    }
+    LaunchedEffect(searchAnchor, browseRows) {
+        if (searchAnchor != null) {
+            val row = browseRows.indexOfFirst { it.containsArt(searchAnchor) }
+            if (row >= 0) listState.scrollToItem(row, if (rowIsMonthFirst[row]) 0 else jumpOffsetPx)
+            onAnchored()
+        }
     }
     LaunchedEffect(pendingJumpId, browseRows) {
         val target = pendingJumpId ?: return@LaunchedEffect
@@ -263,6 +305,10 @@ fun BrowseScreen(
     Column(Modifier.fillMaxSize()) {
         Header(
             total = shown.size,
+            allTotal = if (batchOnly) allCount else scopeArts.size,
+            batchOnly = batchOnly,
+            colorActive = color != null,
+            onSelect = if (pickHint == null && shown.isNotEmpty()) ({ sel.active = true }) else null,
             versionTotal = versionTotal,
             worldCount = worldCount,
             demo = demo,
@@ -271,6 +317,7 @@ fun BrowseScreen(
             onPickRoot = onPickRoot,
             selecting = selecting,
             selectedCount = sel.count,
+            selectedVersionCount = sel.versionCount,
             onExitSelection = { sel.clear() },
             onSelectAll = { sel.setAll(shown) },
             filterCount = filter.condCount,
@@ -306,7 +353,7 @@ fun BrowseScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "搜索 标题 / 画师 / 角色",
+                            filter.query.ifBlank { "搜索标题、画师、角色" },
                             style = T.bodySm,
                             color = Muted,
                             modifier = Modifier.weight(1f),
@@ -323,7 +370,7 @@ fun BrowseScreen(
                                     .background(AccentC)
                                     .border(1.dp, AccentC2, RoundedCornerShape(50))
                                     .clickable(enabled = !selecting) {
-                                        onFilter(Filter(sort = filter.sort))
+                                        onClearAll()
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
@@ -357,6 +404,19 @@ fun BrowseScreen(
         FilterRow(
             f = filter,
             onOpen = onOpenFilter,
+            onGaps = { showGaps = true },
+            onAll = onClearAll,
+            customOrder = color != null,
+            onExitCustomOrder = onClearColor,
+            shortcuts = {
+                if (hasBatch) ChipPill("整理这批", selected = batchOnly, onClick = onBatch)
+                if (hasBatch && batchOnly) ChipPill("入库明细", onClick = onReceipt)
+                if (color != null) ChipPill("${color.label} ×", selected = true, onClick = onClearColor)
+                if (filter.query.isNotBlank()) ChipPill("${filter.query.take(12)} ×", selected = true) {
+                    onFilter(filter.copy(query = ""))
+                }
+                ChipPill("星标", selected = filter.starredOnly) { onFilter(filter.copy(starredOnly = !filter.starredOnly)) }
+            },
             onChange = onFilter,
             enabled = !selecting,
             // 筛选入口已经移到上面搜索框右侧，这一行只留状态胶囊 + 排序
@@ -372,7 +432,7 @@ fun BrowseScreen(
                         scope.launch { listState.scrollToItem(idx, offset) }
                     } else {
                         pendingJumpId = lastCleanedId
-                        onFilter(Filter(sort = filter.sort))
+                        onClearAll()
                     }
                 }
             } else null,
@@ -384,7 +444,7 @@ fun BrowseScreen(
                         scope.launch { listState.scrollToItem(idx, offset) }
                     } else {
                         pendingJumpId = lastStarredId
-                        onFilter(Filter(sort = filter.sort))
+                        onClearAll()
                     }
                 }
             } else null,
@@ -392,15 +452,22 @@ fun BrowseScreen(
 
         if (shown.isEmpty()) {
             EmptyState(
-                title = if (filter.isEmpty) "这个库还是空的" else "没有符合条件的稿件",
-                sub = if (filter.isEmpty) "从相册选图建档，或扫描本地文件夹批量建库" else "放宽筛选条件试试",
+                title = when {
+                    finishedQueue -> "本组已完成"
+                    filter.gaps.isNotEmpty() -> "当前范围没有待补项"
+                    filter.isEmpty && color == null && !batchOnly -> "这个库还是空的"
+                    else -> "没有符合条件的稿件"
+                },
+                sub = if (finishedQueue) "所选缺口已全部补齐" else if (arts.isEmpty()) "从相册选图建档，或扫描本地文件夹批量建库" else "可以放宽条件或返回全部稿件",
                 action = when {
-                    !filter.isEmpty -> "清空筛选"
+                    filter.gaps.isNotEmpty() -> "返回原范围"
+                    !filter.isEmpty || color != null || batchOnly -> "清空筛选"
                     !demo && onOpenFolderScan != null -> "扫描本地文件夹建库"
                     else -> null
                 },
                 onAction = when {
-                    !filter.isEmpty -> ({ onFilter(Filter(sort = filter.sort)) })
+                    filter.gaps.isNotEmpty() -> ({ onFilter(filter.copy(gaps = emptySet())) })
+                    !filter.isEmpty || color != null || batchOnly -> onClearAll
                     !demo && onOpenFolderScan != null -> onOpenFolderScan
                     else -> null
                 },
@@ -408,16 +475,17 @@ fun BrowseScreen(
         } else {
             val indexById = remember(shown) { shown.withIndex().associate { it.value.id to it.index } }
 
-            // 拖选的索引空间：所有行拉平，flat = row * 3 + col（跨月份连续）
-            val rowKeyToIndex = remember(allRows) {
-                allRows.withIndex().associate { "r:${it.value.first().id}" to it.index }
+            // 拖选的索引空间：所有行拉平，flat = row * columns + col（跨月份连续；摊开多版本块整行归属同一稿件）
+            val rowKeyToIndex = remember(browseRows) {
+                browseRows.withIndex().associate { it.value.key to it.index }
             }
-            val idToFlat = remember(allRows) {
-                val m = HashMap<String, Int>(allRows.size * 3)
-                allRows.forEachIndexed { r, row -> row.forEachIndexed { c, a -> m[a.id] = r * 3 + c } }
-                m
+            val artAtFlat: (Int) -> Art? = { flat ->
+                when (val row = browseRows.getOrNull(flat / columns)) {
+                    is BrowseRow.ArtGridRow -> row.arts.getOrNull(flat % columns)
+                    is BrowseRow.ExpandedArtGroup -> row.art
+                    null -> null
+                }
             }
-            val artAtFlat: (Int) -> Art? = { flat -> allRows.getOrNull(flat / 3)?.getOrNull(flat % 3) }
 
             // 每行属于哪个月。列表里**不再有标头 item**（冻结标头改成浮层原地替换），
             // 所以列表下标 = 行号，这张表的长度就等于行数，气泡与冻结标头都查它。
@@ -433,16 +501,16 @@ fun BrowseScreen(
             val density = androidx.compose.ui.platform.LocalDensity.current
             val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
             val padLeftPx = with(density) { 16.dp.toPx() }
-            val cellWidthPx = with(density) { ((screenW - 32.dp - 24.dp) / 3f).toPx() }
+            val cellWidthPx = with(density) { ((screenW - 32.dp + 12.dp) / columns).toPx() }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                val dragMod = if (!expandVersions) {
+                val dragMod = if (pickHint == null) {
                     Modifier.listDragSelect(
                         state = listState,
-                        cellCount = 3,
-                        isRowKey = { k -> (k as? String)?.startsWith("r:") == true },
+                        cellCount = columns,
+                        isRowKey = { k -> (k as? String)?.let { it.startsWith("r:") || it.startsWith("g:") } == true },
                         rowOfKey = { k -> rowKeyToIndex[k as? String] },
-                        rowCountOf = { allRows.size },
+                        rowCountOf = { browseRows.size },
                         padLeftPx = padLeftPx,
                         cellWidthPx = cellWidthPx,
                         onStart = { flat ->
@@ -450,7 +518,7 @@ fun BrowseScreen(
                             android.util.Log.d("GaoCangGesture", "dragStart")
                             sel.beginDrag(flat) { artAtFlat(it) }
                         },
-                        onUpdate = { flat -> sel.dragTo(flat, { artAtFlat(it) }, { id -> idToFlat[id] }) },
+                        onUpdate = { flat -> sel.dragTo(flat) { artAtFlat(it) } },
                         onStop = {
                             dragActive.value = false
                             android.util.Log.d("GaoCangGesture", "dragStop")
@@ -522,14 +590,18 @@ fun BrowseScreen(
                                                 }
                                             }
                                         }
-                                        repeat(3 - item.arts.size) { Spacer(Modifier.weight(1f)) }
+                                        repeat(columns - item.arts.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                                 is BrowseRow.ExpandedArtGroup -> {
                                     ExpandedVersionGroupCard(
                                         art = item.art,
+                                        columns = columns,
                                         lib = lib,
-                                        isLastCleaned = item.art.id == lastCleanedId,
+                                        selecting = selecting,
+                                        selected = sel.selectedFlag(item.art.id).value,
+                                        isLastCleaned = item.art.id == lastCleanedId && !selecting,
+                                        onToggleSelect = { sel.toggle(item.art) },
                                         onOpenDetail = { indexById[item.art.id]?.let(onOpen) },
                                         onOpenVersion = { verId ->
                                             if (onOpenVersion != null) onOpenVersion(item.art.id, verId)
@@ -570,17 +642,6 @@ fun BrowseScreen(
 
     }
 
-    if (confirmExport) {
-        ExportConfirmDialog(
-            title = "导出这 ${sel.count} 件？",
-            onCancel = { confirmExport = false },
-            onConfirm = {
-                confirmExport = false
-                onExport(sel.items)
-            },
-        )
-    }
-
     // 这里曾经放过一个「覆盖全列表、拖选时吞掉新手指」的拦截层。已删除：
     // Compose 的命中测试里，同层兄弟只有最上面的那个能进入 hit path，
     // 这个 matchParentSize 的 Box 虽然不消费事件，却把整条路径抢走了 ——
@@ -591,11 +652,11 @@ fun BrowseScreen(
     if (selecting) {
         val openPoster = com.yejing.artvault.LocalOpenPoster.current
         SelectionActions(
-            count = sel.count,
+            targets = sel.items,
             onAssign = { onAssign(sel.items) },
             onMerge = { onMerge(sel.items) },
             onDelete = { onDelete(sel.items) },
-            onExport = { if (demo) toast(ctx, "演示库不能导出") else confirmExport = true },
+            onExport = { if (demo) toast(ctx, "演示库不能导出") else onExport(sel.items) },
             onLink = onBatchLink?.let { cb -> { cb(sel.items) } },
             onPoster = openPoster?.let { cb -> { cb(sel.items, filter) } },
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -606,11 +667,10 @@ fun BrowseScreen(
 
 @Composable
 internal fun SelectionActions(
-    count: Int,
+    targets: List<Art>,
     onAssign: () -> Unit,
     onMerge: () -> Unit,
     onDelete: () -> Unit,
-    /** 为空则不显示「导出」（文件夹页没有导出这一项） */
     onExport: (() -> Unit)? = null,
     onLink: (() -> Unit)? = null,
     onPoster: (() -> Unit)? = null,
@@ -618,9 +678,11 @@ internal fun SelectionActions(
 ) {
     // 和底部导航共用同一块底板（BottomNav.kt 的 BarShell），所以进出多选时网格不跳。
     // 以前这里自己画渐变 + fixedHeight 补偿，是为了对齐另一条导航条；现在两边同高，补偿可以删了。
+    val convert = com.yejing.artvault.LocalConvertSelection.current
     GaoActionBar(
-        count = count,
+        count = targets.size,
         onAssign = onAssign,
+        onConvert = if (convert != null && targets.any { it.kind == ArtKind.Artwork }) ({ convert(targets) }) else null,
         onMerge = onMerge,
         onExport = onExport,
         onDelete = onDelete,
@@ -681,6 +743,10 @@ internal fun ActionButton(
 @Composable
 private fun Header(
     total: Int,
+    allTotal: Int = total,
+    batchOnly: Boolean = false,
+    colorActive: Boolean = false,
+    onSelect: (() -> Unit)?,
     /** 全库版本总数。印在副标题里，取代原来那句「N 个世界观」独占一行的信息量 */
     versionTotal: Int,
     worldCount: Int,
@@ -695,6 +761,7 @@ private fun Header(
      */
     selecting: Boolean = false,
     selectedCount: Int = 0,
+    selectedVersionCount: Int = 0,
     onExitSelection: () -> Unit = {},
     onSelectAll: () -> Unit = {},
     filterCount: Int = 0,
@@ -708,7 +775,13 @@ private fun Header(
         ) {
             Column(Modifier.weight(1f)) {
                 if (selecting) {
-                    Text("已选 $selectedCount 件", style = T.display, color = Paper)
+                    Text(
+                        if (selectedCount > 0) "已选 $selectedCount 件 · $selectedVersionCount 版" else "已选 0 件",
+                        style = T.display,
+                        color = Paper,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Spacer(Modifier.height(Space.xs))
                     Text("多选模式 · 长按后滑动可连续多选", style = T.label, color = Muted)
                 } else {
@@ -726,8 +799,12 @@ private fun Header(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (demo) "演示数据 · $total 件"
-                        else "$total 件 · $versionTotal 版本 · $worldCount 世界观",
+                        when {
+                            demo -> "演示数据 · $total 件"
+                            batchOnly -> "本批 $total/$allTotal 件 · $versionTotal 版"
+                            filterCount > 0 || colorActive -> "当前 $total/$allTotal 件 · $versionTotal 版"
+                            else -> "全库 $total 件 · $versionTotal 版 · $worldCount 世界观"
+                        },
                         style = T.label,
                         color = if (demo) Accent else Muted,
                         maxLines = 1,
@@ -741,6 +818,7 @@ private fun Header(
                 Spacer(Modifier.width(Space.xs))
                 ChipPill("全选", onClick = onSelectAll)
             } else {
+                if (onSelect != null) ChipPill("选择", onClick = onSelect)
                 Spacer(Modifier.width(Space.xs))
                 val active = filterCount > 0 || searchBarExpanded
                 Row(
@@ -843,6 +921,11 @@ private fun DemoBanner(hasPerm: Boolean, onGrant: () -> Unit, onPick: () -> Unit
 @Composable
 internal fun FilterRow(
     f: Filter,
+    shortcuts: @Composable () -> Unit = {},
+    onGaps: (() -> Unit)? = null,
+    onAll: (() -> Unit)? = null,
+    customOrder: Boolean = false,
+    onExitCustomOrder: (() -> Unit)? = null,
     onOpen: () -> Unit,
     onChange: (Filter) -> Unit,
     /**
@@ -901,35 +984,32 @@ internal fun FilterRow(
         }
 
         if (showStatusChips) {
+            val shortcutScroll = rememberScrollState()
             Row(
                 // 4 位数件数（如 1731 / 1687）在 360dp 屏或放大字号下总宽会超过剩余宽度，
                 // 必须允许横向滚动，否则第三枚「上次整理」胶囊会被挤出或裁掉。
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = if (showTune) Space.s else 0.dp, end = Space.s)
-                    .horizontalScroll(rememberScrollState()),
+                    .scrollHint(shortcutScroll, style = ScrollHintStyle.EdgeArrows)
+                    .horizontalScroll(shortcutScroll),
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChipPill(
                     "全部",
-                    selected = f.worldId == null && f.gaps.isEmpty(),
-                    badge = totalCount.takeIf { it > 0 }?.toString(),
+                    selected = f.isEmpty && !customOrder,
                 ) {
                     // 「全部」= 把这一排能表达的条件都放掉（世界观是面板里的，也一并清）
-                    onChange(f.copy(worldId = null, roleIds = emptySet(), gaps = emptySet()))
+                    onAll?.invoke() ?: onChange(f.copy(worldId = null, roleIds = emptySet(), gaps = emptySet()))
                 }
                 ChipPill(
-                    "待整理",
+                    f.gaps.singleOrNull()?.label ?: "待整理",
                     selected = f.gaps.isNotEmpty(),
-                    badge = gapCount.takeIf { it > 0 }?.toString(),
                 ) {
-                    // 点第二次就是取消：同一个位置进出，不用去别处找「取消」
-                    onChange(
-                        if (f.gaps.isNotEmpty()) f.copy(gaps = emptySet())
-                        else f.copy(gaps = Gap.entries.toSet())
-                    )
+                    onGaps?.invoke() ?: onChange(f.copy(gaps = if (f.gaps.isEmpty()) Gap.entries.toSet() else emptySet()))
                 }
+                shortcuts()
                 if (onJumpLastCleaned != null || onJumpLastStarred != null) {
                     // 竖向细分隔线：把左侧「筛选切换」和右侧「一键定位」分成两组语义
                     Box(
@@ -951,7 +1031,11 @@ internal fun FilterRow(
             Spacer(Modifier.weight(1f))
         }
 
-        SortPill(f = f, onChange = onChange)
+        if (!customOrder) {
+            SortPill(f = f, onChange = onChange)
+        } else if (onExitCustomOrder != null) {
+            ChipPill("退出相似度", selected = true, onClick = onExitCustomOrder)
+        }
         trailing?.invoke()
     }
     if (!enabled) {
@@ -1028,144 +1112,7 @@ private fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
  * 拖选跨月滚动直接掉帧（勾号追不上滚动的根因）。
  * 换成 map 之后查找 O(1)，且 `dragTo` 只增删差异项，不再 `clear + addAll` 整表重建。
  */
-private class Selection {
-    private val map = androidx.compose.runtime.mutableStateMapOf<String, Art>()
-    var active by androidx.compose.runtime.mutableStateOf(false)
-
-    /** 选中项快照。读它会订阅整张表，所以只在需要的地方取。 */
-    val items: List<Art> get() = map.values.toList()
-
-    val count: Int get() = map.size
-
-    /**
-     * 每张卡自己的「选中与否」。
-     *
-     * 为什么不能直接读 `map.containsKey(id)`：那读的是整张表，任何一项变化都会让**所有**卡片
-     * 的 items lambda 失效并重组 —— 拖选划过几百张时，每帧都在重排整屏，勾号自然追不上手指。
-     * `derivedStateOf` 会把它折成单个 Boolean 的通知：只有这一张的选中态真的翻了，它才重组。
-     */
-    private val flags = HashMap<String, androidx.compose.runtime.State<Boolean>>()
-
-    fun selectedFlag(id: String): androidx.compose.runtime.State<Boolean> =
-        flags.getOrPut(id) { androidx.compose.runtime.derivedStateOf { map.containsKey(id) } }
-
-    fun has(a: Art) = map.containsKey(a.id)
-
-    fun toggle(a: Art) {
-        if (map.remove(a.id) == null) map[a.id] = a
-    }
-
-    fun setAll(list: List<Art>) {
-        map.clear()
-        list.forEach { map[it.id] = it }
-    }
-
-    fun clear() {
-        map.clear()
-        active = false
-        anchor = -1
-        base = emptyMap()
-        lastFlat = -1
-        rangeArts.clear()
-        curLo = -1
-        curHi = -1
-    }
-
-    // ── 拖选：起点、基线、当前区间 ──
-    private var anchor = -1
-    private var base: Map<String, Art> = emptyMap()
-    private var lastFlat = -1
-
-    /** 当前区间 [curLo, curHi] 里被选中的项，按 flat 记 — 收缩时靠它反查 id，不必再算 artAt */
-    private val rangeArts = HashMap<Int, Art>()
-    private var curLo = -1
-    private var curHi = -1
-
-    fun beginDrag(flat: Int, artAt: (Int) -> Art?) {
-        val a = artAt(flat) ?: return
-        anchor = flat
-        lastFlat = flat
-        base = HashMap(map)
-        rangeArts.clear()
-        rangeArts[flat] = a
-        curLo = flat
-        curHi = flat
-        map.putIfAbsent(a.id, a)
-        active = true
-    }
-
-    /**
-     * 每次移动**重算区间语义**，但只改差异 —— 往回拖会取消刚划过的那些。
-     *
-     * 之前是每帧把整个 [lo..hi] 重新收集成一个 Map 再和全表做 diff：跨月快速拖动时区间能有上千格，
-     * 等于每帧新建一个上千项的 Map 再做一次全表比对，主线程直接被 GC 和遍历吃掉，勾号就追不上手。
-     * 现在只处理「边界移动过的那几格」：扩展补几项、收缩删几项，开销与拖动速度无关。
-     */
-    fun dragTo(flat: Int, artAt: (Int) -> Art?, flatOf: (String) -> Int?) {
-        if (anchor < 0 || flat == lastFlat) return
-        lastFlat = flat
-        val newLo = minOf(anchor, flat)
-        val newHi = maxOf(anchor, flat)
-
-        // 收缩：离开区间的项。拖选开始前就选中的（base）不动。
-        if (curLo < newLo) {
-            for (i in curLo until newLo) {
-                val gone = rangeArts.remove(i) ?: continue
-                if (!base.containsKey(gone.id)) map.remove(gone.id)
-            }
-        }
-        if (newHi < curHi) {
-            for (i in (newHi + 1)..curHi) {
-                val gone = rangeArts.remove(i) ?: continue
-                if (!base.containsKey(gone.id)) map.remove(gone.id)
-            }
-        }
-        // 扩展：新进入区间的项
-        if (newLo < curLo) {
-            for (i in newLo until curLo) {
-                val a = artAt(i) ?: continue
-                rangeArts[i] = a
-                map[a.id] = a
-            }
-        }
-        if (newHi > curHi) {
-            for (i in (curHi + 1)..newHi) {
-                val a = artAt(i) ?: continue
-                rangeArts[i] = a
-                map[a.id] = a
-            }
-        }
-        curLo = newLo
-        curHi = newHi
-    }
-
-    fun endDrag() {
-        anchor = -1
-        base = emptyMap()
-        lastFlat = -1
-        rangeArts.clear()
-        curLo = -1
-        curHi = -1
-    }
-
-    /** 写盘之后：把已经不存在的剔除，并把存活项换成新实例。 */
-    fun reconcile(all: List<Art>) {
-        if (map.isEmpty()) return
-        val byId = all.associateBy { it.id }
-        map.keys.toList().forEach { if (it !in byId) map.remove(it) }
-        map.keys.toList().forEach { id -> byId[id]?.let { if (map[id] !== it) map[id] = it } }
-        if (map.isEmpty()) active = false
-    }
-}
-
-/**
- * 列表里的月标题槽。
- *
- * 高度 = 浮层高度 + 10dp 渐变带：标题文字贴 `MonthHeaderH` 的底，和浮层里的文字逐像素对齐；
- * 多出来的 10dp 正好让第一行卡片从渐变结束处开始，不会被浮层压得发虚。
- *
- * 首月那份是故意放在这儿的——它整块被浮层盖住，滚起来两个「11 月」不会同时出现。
- */
+/** 列表里的月标题槽。 */
 @Composable
 private fun MonthTitleSlot(label: String, count: Int, spend: Long?) {
     Box(Modifier.fillMaxWidth().height(MonthHeaderH + 10.dp)) {
@@ -1243,7 +1190,7 @@ private fun MonthHeader(label: String, count: Int, spend: Long?) {
             Text(
                 if (spend != null) "$count 件 · ${if (hidePrices) "¥****" else "¥$spend"}" else "$count 件",
                 style = T.micro,
-                color = if (spend != null) Amber else Muted,
+                color = if (spend != null) Accent else Muted,
                 maxLines = 1,
                 modifier = Modifier.padding(bottom = 2.dp),
             )
@@ -1253,119 +1200,6 @@ private fun MonthHeader(label: String, count: Int, spend: Long?) {
     }
 }
 
-/** 一个月份的卡片块：切行、气泡文案、冻结浮层都从这里取。 */
-private data class MonthBlock(
-    val key: String,
-    val label: String,
-    val count: Int,
-    /** 该月已记价格合计。**全月都没填价时为 null**（不显示），不要退化成 ¥0 ——
-     * 0 是有效价格（免费稿），拿它表示「没数据」会让账读错 */
-    val spend: Long?,
-    val arts: List<Art>,
-)
-
-private fun monthKeyOf(a: Art): String =
-    Dates.parse(a.receivedAt)?.let { "%04d-%02d".format(it.year, it.monthValue) } ?: "unknown"
-
-private fun monthLabelOf(a: Art): String =
-    Dates.parse(a.receivedAt)?.let { "${it.year} 年 ${it.monthValue} 月" } ?: "日期未知"
-
-/** 依赖 `shown` 已按收稿时间排序：同一月的稿必然相邻。 */
-private fun buildMonths(arts: List<Art>): List<MonthBlock> {
-    val out = ArrayList<MonthBlock>(12)
-    var i = 0
-    while (i < arts.size) {
-        val key = monthKeyOf(arts[i])
-        var j = i
-        var sum = 0L
-        var priced = 0
-        while (j < arts.size && monthKeyOf(arts[j]) == key) {
-            // 顺手把月度支出算掉：这里本来就在遍历，等于零额外成本（R6）
-            arts[j].priceTotal?.let { sum += it; priced++ }
-            j++
-        }
-        out += MonthBlock(key, monthLabelOf(arts[i]), j - i, if (priced > 0) sum else null, arts.subList(i, j))
-        i = j
-    }
-    return out
-}
-
-/** 稿库列表行：普通 3 列网格行，或「摊开版本」模式下独占一组的完整多版本圆角框。 */
-private sealed interface BrowseRow {
-    val key: String
-    val month: MonthBlock
-    val isMonthFirst: Boolean
-    fun containsArt(id: String): Boolean
-
-    data class ArtGridRow(
-        override val key: String,
-        override val month: MonthBlock,
-        override val isMonthFirst: Boolean,
-        val arts: List<Art>,
-    ) : BrowseRow {
-        override fun containsArt(id: String): Boolean = arts.any { it.id == id }
-    }
-
-    data class ExpandedArtGroup(
-        override val key: String,
-        override val month: MonthBlock,
-        override val isMonthFirst: Boolean,
-        val art: Art,
-    ) : BrowseRow {
-        override fun containsArt(id: String): Boolean = art.id == id
-    }
-}
-
-private fun buildBrowseRows(months: List<MonthBlock>, expandVersions: Boolean): List<BrowseRow> {
-    val out = ArrayList<BrowseRow>(months.size * 4)
-    if (!expandVersions) {
-        months.forEach { m ->
-            m.arts.chunked(3).forEachIndexed { idx, chunk ->
-                out += BrowseRow.ArtGridRow(
-                    key = "r:${chunk.first().id}",
-                    month = m,
-                    isMonthFirst = idx == 0,
-                    arts = chunk,
-                )
-            }
-        }
-        return out
-    }
-    months.forEach { m ->
-        var isFirst = true
-        val pendingSingles = ArrayList<Art>(3)
-        fun flushSingles() {
-            if (pendingSingles.isEmpty()) return
-            val chunk = pendingSingles.toList()
-            pendingSingles.clear()
-            out += BrowseRow.ArtGridRow(
-                key = "r:${chunk.first().id}",
-                month = m,
-                isMonthFirst = isFirst,
-                arts = chunk,
-            )
-            isFirst = false
-        }
-        m.arts.forEach { a ->
-            if (a.versions.size > 1) {
-                flushSingles()
-                out += BrowseRow.ExpandedArtGroup(
-                    key = "g:${a.id}",
-                    month = m,
-                    isMonthFirst = isFirst,
-                    art = a,
-                )
-                isFirst = false
-            } else {
-                pendingSingles += a
-                if (pendingSingles.size == 3) flushSingles()
-            }
-        }
-        flushSingles()
-    }
-    return out
-}
-
 /**
  * 「摊开版本」模式下的多版本分组框：同槽全部版本平铺在同一个圆角暖色容器内，
  * 四周留足内边距避免边框切到文字，标题与价格单行防挤压换行。
@@ -1373,8 +1207,12 @@ private fun buildBrowseRows(months: List<MonthBlock>, expandVersions: Boolean): 
 @Composable
 private fun ExpandedVersionGroupCard(
     art: Art,
+    columns: Int,
     lib: Library,
+    selecting: Boolean,
+    selected: Boolean,
     isLastCleaned: Boolean,
+    onToggleSelect: () -> Unit,
     onOpenDetail: () -> Unit,
     onOpenVersion: (String) -> Unit,
 ) {
@@ -1384,7 +1222,7 @@ private fun ExpandedVersionGroupCard(
         val rest = art.versions.filter { it.id != primaryId }
         if (pri != null) listOf(pri) + rest else art.versions
     }
-    val rows = remember(ordered) { ordered.chunked(3) }
+    val rows = remember(ordered, columns) { ordered.chunked(columns) }
     val hidePrices = com.yejing.artvault.LocalHidePrices.current
     val title = art.title.ifBlank { "未命名" }
     val price = art.priceTotal
@@ -1395,16 +1233,16 @@ private fun ExpandedVersionGroupCard(
             .fillMaxWidth()
             .padding(bottom = 16.dp)
             .clip(groupShape)
-            .background(AccentC.copy(alpha = 0.45f))
-            .border(1.dp, AccentC2, groupShape)
+            .background(if (selecting && selected) AccentC.copy(alpha = 0.72f) else AccentC.copy(alpha = 0.45f))
+            .border(if (selecting && selected) 1.5.dp else 1.dp, if (selecting && selected) Accent else AccentC2, groupShape)
             .padding(10.dp),
     ) {
-        // 顶部标题栏：左标题（省略号）+ 右价格/版本数（不换行），点击进入详情
+        // 顶部标题栏：左标题（省略号）+ 右价格/版本数（不换行），多选时切换选中，普通态进入详情
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onOpenDetail)
+                .clickable(onClick = if (selecting) onToggleSelect else onOpenDetail)
                 .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1438,7 +1276,7 @@ private fun ExpandedVersionGroupCard(
                 } else if (price == 0L) {
                     Text("无偿", style = T.micro, color = Mint, maxLines = 1, softWrap = false)
                 } else {
-                    Text("¥$price", style = T.num, color = Amber, maxLines = 1, softWrap = false)
+                    Text("¥$price", style = T.num, color = Accent, maxLines = 1, softWrap = false)
                 }
             }
             Text(
@@ -1466,14 +1304,14 @@ private fun ExpandedVersionGroupCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowVers.forEachIndexed { cIdx, ver ->
-                    val globalIdx = rIdx * 3 + cIdx
+                    val globalIdx = rIdx * columns + cIdx
                     val isPri = ver.id == primaryId
                     val verLabel = ver.label.ifBlank { if (isPri) "主图" else "版本 ${globalIdx + 1}" }
                     val tileShape = RoundedCornerShape(10.dp)
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onOpenVersion(ver.id) },
+                            .clickable { if (selecting) onToggleSelect() else onOpenVersion(ver.id) },
                     ) {
                         Box(
                             modifier = Modifier
@@ -1482,8 +1320,8 @@ private fun ExpandedVersionGroupCard(
                                 .clip(tileShape)
                                 .background(Brush.linearGradient(listOf(CHigh, CardBg)))
                                 .border(
-                                    width = if (isPri) 1.5.dp else 0.8.dp,
-                                    color = if (isPri) Accent else Outline,
+                                    width = if (selecting && selected) 1.8.dp else if (isPri) 1.5.dp else 0.8.dp,
+                                    color = if (selecting && selected) Accent else if (isPri) Accent else Outline,
                                     shape = tileShape,
                                 ),
                         ) {
@@ -1494,6 +1332,20 @@ private fun ExpandedVersionGroupCard(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (selecting) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(5.dp)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) Accent else Ink.copy(alpha = 0.55f))
+                                        .border(1.2.dp, if (selected) Accent else Paper.copy(alpha = 0.85f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) GIcon(GI.Check, OnAccent, size = 12.dp)
+                                }
+                            }
                             if (isPri) {
                                 Text(
                                     text = "主图",
@@ -1538,7 +1390,7 @@ private fun ExpandedVersionGroupCard(
                         )
                     }
                 }
-                repeat(3 - rowVers.size) { Spacer(Modifier.weight(1f)) }
+                repeat(columns - rowVers.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

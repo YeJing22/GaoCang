@@ -894,16 +894,16 @@ private data class TagDialogSection(
 )
 
 /**
- * 标签二级选择弹窗（双栏目录 + 多列胶囊流）：
+ * 标签选择器（页内或对话框）（双栏目录 + 多列胶囊流）：
  * - 顶部：搜索框（支持别名匹配、搜不到一键新建）+ 已选标签紧凑横滑条；
- * - 左栏（96dp）：默认落「★ 常用」（Top 20 且自动排除非当前出场角色专属标签），
+ * - 左栏（96dp）：仅高级筛选展示「★ 常用」，
  *   紧跟「👤 当前角色」（若当前稿件有出场角色专属分组）、各真实分组（无关角色分组沉底灰显）、底部「全部」；
  * - 右栏：多列 FlowRow 胶囊流，窄屏下长分组名与长标签名一律自动换行、不用省略号截断；
  * - 搜索选中后自动清空搜索词并收起输入法（不重新聚焦弹键盘）。
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun TagPickerDialog(
+internal fun TagPicker(
     pool: List<Pair<String, Int>>,
     tags: TagBook,
     current: List<String>,
@@ -915,8 +915,14 @@ internal fun TagPickerDialog(
     tax: Taxonomy? = null,
     activeRoleIds: Set<String> = emptySet(),
     autoFoldIrrelevantRoles: Boolean = false,
+    embedded: Boolean = false,
+    showFrequent: Boolean = false,
 ) {
-    var picked by remember(current) { mutableStateOf(current.distinct()) }
+    var draft by remember(current) { mutableStateOf(current.distinct()) }
+    val picked = if (embedded) current else draft
+    fun updatePicked(next: List<String>) {
+        if (embedded) onConfirm(next) else draft = next
+    }
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -942,7 +948,7 @@ internal fun TagPickerDialog(
     fun isIrrelevantGroup(g: TagGroup): Boolean =
         g.roleIds.isNotEmpty() && activeRoleIds.none { it in g.roleIds }
 
-    val railSections = remember(allSorted, tags.groups, tags.all, activeRoleIds, autoFoldIrrelevantRoles) {
+    val railSections = remember(allSorted, tags.groups, tags.all, activeRoleIds, autoFoldIrrelevantRoles, showFrequent) {
         val byGroup = LinkedHashMap<String, MutableList<Triple<String, Int, List<String>>>>()
         tags.groups.forEach { g -> byGroup[g.id] = ArrayList() }
         val ungrouped = ArrayList<Triple<String, Int, List<String>>>()
@@ -953,7 +959,7 @@ internal fun TagPickerDialog(
         }
 
         // ★ 常用：按全库使用频次取前 20，默认过滤掉「属于非当前出场角色专属分组」的标签（不足 20 也不补无关角色标）
-        val favItems = allSorted
+        val favItems = if (!showFrequent) emptyList() else allSorted
             .filter { item ->
                 val g = gidByName[item.first]?.let { groupById[it] }
                 g == null || !isIrrelevantGroup(g)
@@ -989,7 +995,7 @@ internal fun TagPickerDialog(
         }
 
         buildList {
-            add(TagDialogSection("__fav__", "★ 常用", roleScopeHint = "高频 Top ${favItems.size}", muted = false, items = favItems))
+            if (showFrequent) add(TagDialogSection("__fav__", "★ 常用", roleScopeHint = "高频 Top ${favItems.size}", muted = false, items = favItems))
             if (curRoleItems.isNotEmpty()) {
                 add(TagDialogSection("__cur_role__", "👤 当前角色", roleScopeHint = "当前出场专属", muted = false, items = curRoleItems))
             }
@@ -1002,7 +1008,7 @@ internal fun TagPickerDialog(
         }
     }
 
-    var activeSectionKey by remember { mutableStateOf("__fav__") }
+    var activeSectionKey by remember { mutableStateOf(railSections.first().key) }
     val currentSection = railSections.firstOrNull { it.key == activeSectionKey } ?: railSections.first()
 
     val q = query.trim()
@@ -1019,7 +1025,7 @@ internal fun TagPickerDialog(
     val pickedSet = remember(picked) { picked.toSet() }
 
     fun toggleAndClearSearchIfNeeded(name: String, fromSearch: Boolean) {
-        picked = if (name in pickedSet) picked - name else picked + name
+        updatePicked(if (name in pickedSet) picked - name else picked + name)
         if (fromSearch) {
             query = ""
             focusManager.clearFocus()
@@ -1027,6 +1033,286 @@ internal fun TagPickerDialog(
         }
     }
 
+    TagPickerFrame(embedded, onDismiss) {
+        // ── 顶栏 ──
+        if (!embedded) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = T.titleSm, color = Paper, modifier = Modifier.weight(1f))
+            if (picked.isNotEmpty()) {
+                Text(
+                    "清空",
+                    style = T.micro,
+                    color = Muted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { updatePicked(emptyList()) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            TextButton(onClick = onDismiss) {
+                Text("取消", style = T.label, color = Muted)
+            }
+            TextButton(onClick = { onConfirm(picked) }) {
+                Text(
+                    if (picked.isEmpty()) "确定" else "确定 (${picked.size})",
+                    style = T.label,
+                    color = Accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // ── 搜索框 ──
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(CHigh)
+                .border(1.dp, Outline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        "搜索标签或别名（共 ${allSorted.size} 个）",
+                        style = T.bodySm,
+                        color = Muted,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = T.bodySm.copy(color = Paper),
+                    cursorBrush = SolidColor(Accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Spacer(Modifier.width(Space.xs))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { query = "" }
+                        .padding(4.dp),
+                ) {
+                    GIcon(GI.Close, Muted, size = 14.dp, strokeWidth = 2f)
+                }
+            }
+        }
+
+        // ── 顶部紧凑已选胶囊横滑条 ──
+        if (picked.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("已选 ${picked.size}：", style = T.micro, color = Muted)
+                picked.forEach { name ->
+                    Text(
+                        "#$name ×",
+                        style = T.micro,
+                        color = Accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentC)
+                            .border(1.dp, AccentC2, RoundedCornerShape(50))
+                            .clickable { updatePicked(picked - name) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // ── 搜不到时一键新建 ──
+        if (allowCreate && q.isNotEmpty() && !hasExactInPool) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AccentC)
+                    .clickable {
+                        if (q !in pickedSet) updatePicked(picked + q)
+                        query = ""
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GIcon(GI.Plus, Accent, size = 14.dp, strokeWidth = 2f)
+                Spacer(Modifier.width(Space.xs))
+                Text(
+                    "添加新标签「$q」",
+                    style = T.bodySm,
+                    color = Accent,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // ── 主内容区：搜索时全宽胶囊流；常态下左栏目录(96dp) + 右栏胶囊流 ──
+        if (allSorted.isEmpty()) {
+            Text(
+                if (allowCreate) "库里还没有标签，在上面输入即可新建" else "没有可选标签",
+                style = T.micro,
+                color = Muted,
+                modifier = Modifier.padding(vertical = 20.dp),
+            )
+        } else if (q.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (embedded) Modifier.fillMaxHeight() else Modifier.heightIn(min = 180.dp, max = 340.dp))
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (filtered.isEmpty()) {
+                    Text("没有匹配的已有标签", style = T.micro, color = Muted)
+                } else {
+                    Text("匹配 ${filtered.size} 个标签（点选后自动清空搜索）", style = T.micro, color = Muted)
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        filtered.forEach { (name, count, _) ->
+                            val on = name in pickedSet
+                            WrappingTagChip(
+                                name = name,
+                                count = count,
+                                selected = on,
+                                onClick = { toggleAndClearSearchIfNeeded(name, fromSearch = true) },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (embedded) Modifier.fillMaxHeight() else Modifier.height(340.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp)),
+            ) {
+                // 左栏：96dp 分组目录，分组名自动换行不截断
+                Column(
+                    Modifier
+                        .width(96.dp)
+                        .fillMaxHeight()
+                        .background(CHigh)
+                        .verticalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    railSections.forEach { sec ->
+                        val isActive = sec.key == currentSection.key
+                        val selCount = remember(sec.items, pickedSet) {
+                            sec.items.count { it.first in pickedSet }
+                        }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isActive) CardBg else Color.Transparent)
+                                .then(
+                                    if (isActive) Modifier.border(1.dp, AccentC2, RoundedCornerShape(10.dp))
+                                    else Modifier
+                                )
+                                .clickable { activeSectionKey = sec.key }
+                                .padding(horizontal = 7.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = sec.label,
+                                style = T.micro,
+                                color = when {
+                                    isActive -> Accent
+                                    sec.muted -> Muted.copy(alpha = 0.65f)
+                                    else -> Paper
+                                },
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            if (selCount > 0) {
+                                Text(
+                                    text = "已选 $selCount",
+                                    style = T.micro,
+                                    color = Accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(AccentC)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 竖分隔线
+                Box(Modifier.width(1.dp).fillMaxHeight().background(OutlineSoft))
+
+                // 右栏：当前分组胶囊流（自动换行，绝不省略号截断）
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "${currentSection.label}（${currentSection.items.size}）",
+                            style = T.label,
+                            color = Paper,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        currentSection.roleScopeHint?.let { hint ->
+                            Text(hint, style = T.micro, color = Muted)
+                        }
+                    }
+                    if (currentSection.items.isEmpty()) {
+                        Text("该分组下暂无标签", style = T.micro, color = Muted)
+                    } else {
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            currentSection.items.forEach { (name, count, _) ->
+                                val on = name in pickedSet
+                                WrappingTagChip(
+                                    name = name,
+                                    count = count,
+                                    selected = on,
+                                    onClick = { toggleAndClearSearchIfNeeded(name, fromSearch = false) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagPickerFrame(
+    embedded: Boolean, onDismiss: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    if (embedded) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        return
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1040,275 +1326,7 @@ internal fun TagPickerDialog(
                 .border(1.dp, OutlineSoft, RoundedCornerShape(24.dp))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // ── 顶栏 ──
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = T.titleSm, color = Paper, modifier = Modifier.weight(1f))
-                if (picked.isNotEmpty()) {
-                    Text(
-                        "清空",
-                        style = T.micro,
-                        color = Muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { picked = emptyList() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("取消", style = T.label, color = Muted)
-                }
-                TextButton(onClick = { onConfirm(picked) }) {
-                    Text(
-                        if (picked.isEmpty()) "确定" else "确定 (${picked.size})",
-                        style = T.label,
-                        color = Accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
-            // ── 搜索框 ──
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CHigh)
-                    .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            "搜索标签或别名（共 ${allSorted.size} 个）",
-                            style = T.bodySm,
-                            color = Muted,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = SolidColor(Accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                    )
-                }
-                if (query.isNotEmpty()) {
-                    Spacer(Modifier.width(Space.xs))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { query = "" }
-                            .padding(4.dp),
-                    ) {
-                        GIcon(GI.Close, Muted, size = 14.dp, strokeWidth = 2f)
-                    }
-                }
-            }
-
-            // ── 顶部紧凑已选胶囊横滑条 ──
-            if (picked.isNotEmpty()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("已选 ${picked.size}：", style = T.micro, color = Muted)
-                    picked.forEach { name ->
-                        Text(
-                            "#$name ×",
-                            style = T.micro,
-                            color = Accent,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(AccentC)
-                                .border(1.dp, AccentC2, RoundedCornerShape(50))
-                                .clickable { picked = picked - name }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            // ── 搜不到时一键新建 ──
-            if (allowCreate && q.isNotEmpty() && !hasExactInPool) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(AccentC)
-                        .clickable {
-                            if (q !in pickedSet) picked = picked + q
-                            query = ""
-                            focusManager.clearFocus()
-                            keyboard?.hide()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GIcon(GI.Plus, Accent, size = 14.dp, strokeWidth = 2f)
-                    Spacer(Modifier.width(Space.xs))
-                    Text(
-                        "添加新标签「$q」",
-                        style = T.bodySm,
-                        color = Accent,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-
-            // ── 主内容区：搜索时全宽胶囊流；常态下左栏目录(96dp) + 右栏胶囊流 ──
-            if (allSorted.isEmpty()) {
-                Text(
-                    if (allowCreate) "库里还没有标签，在上面输入即可新建" else "没有可选标签",
-                    style = T.micro,
-                    color = Muted,
-                    modifier = Modifier.padding(vertical = 20.dp),
-                )
-            } else if (q.isNotEmpty()) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 340.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (filtered.isEmpty()) {
-                        Text("没有匹配的已有标签", style = T.micro, color = Muted)
-                    } else {
-                        Text("匹配 ${filtered.size} 个标签（点选后自动清空搜索）", style = T.micro, color = Muted)
-                        FlowRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            filtered.forEach { (name, count, _) ->
-                                val on = name in pickedSet
-                                WrappingTagChip(
-                                    name = name,
-                                    count = count,
-                                    selected = on,
-                                    onClick = { toggleAndClearSearchIfNeeded(name, fromSearch = true) },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(340.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp)),
-                ) {
-                    // 左栏：96dp 分组目录，分组名自动换行不截断
-                    Column(
-                        Modifier
-                            .width(96.dp)
-                            .fillMaxHeight()
-                            .background(CHigh)
-                            .verticalScroll(rememberScrollState())
-                            .padding(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        railSections.forEach { sec ->
-                            val isActive = sec.key == currentSection.key
-                            val selCount = remember(sec.items, pickedSet) {
-                                sec.items.count { it.first in pickedSet }
-                            }
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isActive) CardBg else Color.Transparent)
-                                    .then(
-                                        if (isActive) Modifier.border(1.dp, AccentC2, RoundedCornerShape(10.dp))
-                                        else Modifier
-                                    )
-                                    .clickable { activeSectionKey = sec.key }
-                                    .padding(horizontal = 7.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = sec.label,
-                                    style = T.micro,
-                                    color = when {
-                                        isActive -> Accent
-                                        sec.muted -> Muted.copy(alpha = 0.65f)
-                                        else -> Paper
-                                    },
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                                if (selCount > 0) {
-                                    Text(
-                                        text = "已选 $selCount",
-                                        style = T.micro,
-                                        color = Accent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(AccentC)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 竖分隔线
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(OutlineSoft))
-
-                    // 右栏：当前分组胶囊流（自动换行，绝不省略号截断）
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "${currentSection.label}（${currentSection.items.size}）",
-                                style = T.label,
-                                color = Paper,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            currentSection.roleScopeHint?.let { hint ->
-                                Text(hint, style = T.micro, color = Muted)
-                            }
-                        }
-                        if (currentSection.items.isEmpty()) {
-                            Text("该分组下暂无标签", style = T.micro, color = Muted)
-                        } else {
-                            FlowRow(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                currentSection.items.forEach { (name, count, _) ->
-                                    val on = name in pickedSet
-                                    WrappingTagChip(
-                                        name = name,
-                                        count = count,
-                                        selected = on,
-                                        onClick = { toggleAndClearSearchIfNeeded(name, fromSearch = false) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        ) { content() }
     }
 }
 

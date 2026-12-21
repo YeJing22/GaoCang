@@ -15,7 +15,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-data class HealthIssue(val kind: String, val detail: String)
+data class HealthIssue(val kind: String, val detail: String, val artId: String? = null)
 
 data class HealthReport(
     val rootPath: String,
@@ -91,8 +91,8 @@ suspend fun inspectVaultCore(
         }
     }
     fun cachedSize(f: File): Pair<Int, Int>? = sizeCache[f.absolutePath]
-    fun add(kind: String, detail: String) {
-        if (issues.count { it.kind == kind } < cap) issues += HealthIssue(kind, detail)
+    fun add(kind: String, detail: String, artId: String? = null) {
+        if (issues.count { it.kind == kind } < cap) issues += HealthIssue(kind, detail, artId)
     }
 
     val artworkDir = File(root, "meta/artworks")
@@ -154,6 +154,7 @@ suspend fun inspectVaultCore(
         ?: emptySet()
 
     arts.forEach { a ->
+        fun addArt(kind: String, detail: String) = add(kind, detail, artId = a.id)
         val label = buildString {
             append("「").append(a.title.takeIf { it.isNotBlank() }?.take(14) ?: "未命名").append("」")
             a.receivedAt?.let { append(" ").append(Dates.datePart(it)) }
@@ -161,25 +162,25 @@ suspend fun inspectVaultCore(
         }
 
         val file = File(artworkDir, "${a.id}.json")
-        if (!file.isFile) add("文件名与 id 不一致", "稿件 $label 找不到 ${a.id}.json")
+        if (!file.isFile) addArt("文件名与 id 不一致", "稿件 $label 找不到 ${a.id}.json")
 
         if (a.rawKind != null && a.kind == ArtKind.Artwork) {
-            add("未知 kind", "稿件 $label → kind=${a.rawKind}")
+            addArt("未知 kind", "稿件 $label → kind=${a.rawKind}")
         }
         if (a.kind == ArtKind.NonArt) {
             val fld = a.folderId?.let { folders.byId(it) }
             if (fld != null && !fld.isNonArt) {
-                add("归档与类型不符", "非稿件 $label 放在普通文件夹「${fld.name}」里")
+                addArt("归档与类型不符", "非稿件 $label 放在普通文件夹「${fld.name}」里")
             }
-            if (a.priceTotal != null) add("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
+            if (a.priceTotal != null) addArt("非稿件带价格", "非稿件 $label → price_total=${a.priceTotal}")
         }
         a.links.forEach { l ->
             val target = artById[l.targetId]
             if (target == null) {
                 if (l.targetId in trashedArtIds) {
-                    add("关联目标在回收站", "稿件 $label → target_id=${l.targetId}（恢复后自动生效）")
+                    addArt("关联目标在回收站", "稿件 $label → target_id=${l.targetId}（恢复后自动生效）")
                 } else {
-                    add("关联引用悬空", "稿件 $label → target_id=${l.targetId} 已永久不存在")
+                    addArt("关联引用悬空", "稿件 $label → target_id=${l.targetId} 已永久不存在")
                 }
             } else if (target.links.none { it.targetId == a.id }) {
                 val targetTitle = target.title.takeIf { it.isNotBlank() }?.take(14) ?: "未命名"
@@ -190,57 +191,57 @@ suspend fun inspectVaultCore(
                     inferred.isEmpty() -> "无标签"
                     else -> "「$inferred」"
                 }
-                add("单向关联待补齐", "$label →「$targetTitle」($fwdDesc) 缺反向关联，可补齐为 $revDesc")
+                addArt("单向关联待补齐", "$label →「$targetTitle」($fwdDesc) 缺反向关联，可补齐为 $revDesc")
             }
         }
 
         val primaries = a.versions.count { it.isPrimary }
-        if (primaries == 0) add("没有主图", "稿件 $label 的 ${a.versions.size} 个版本都没有 is_primary")
-        if (primaries > 1) add("多个主图", "稿件 $label 有 $primaries 个 is_primary")
+        if (primaries == 0) addArt("没有主图", "稿件 $label 的 ${a.versions.size} 个版本都没有 is_primary")
+        if (primaries > 1) addArt("多个主图", "稿件 $label 有 $primaries 个 is_primary")
 
         val vIds = a.versions.map { it.id }
-        if (vIds.any { it.isBlank() }) add("版本缺少 id", "稿件 $label 有版本没有 id")
+        if (vIds.any { it.isBlank() }) addArt("版本缺少 id", "稿件 $label 有版本没有 id")
         val dupV = vIds.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }
-        dupV.keys.forEach { add("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
+        dupV.keys.forEach { addArt("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
 
         if (a.kind == ArtKind.Artwork) {
             a.allArtistIds.forEach { aid ->
-                if (artists.byId(aid) == null) add("画师引用悬空", "稿件 $label → artist_id=$aid 不存在")
+                if (artists.byId(aid) == null) addArt("画师引用悬空", "稿件 $label → artist_id=$aid 不存在")
             }
         }
-        a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) add("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
+        a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) addArt("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
         a.roleIds.forEach { id ->
-            if (tax.roles.none { r -> r.id == id }) add("角色引用悬空", "稿件 $label → character_id=$id 不存在")
+            if (tax.roles.none { r -> r.id == id }) addArt("角色引用悬空", "稿件 $label → character_id=$id 不存在")
         }
         a.tagIds.forEach { id ->
-            if (tags.byId(id) == null) add("标签引用悬空", "稿件 $label → tag_id=$id 不存在")
+            if (tags.byId(id) == null) addArt("标签引用悬空", "稿件 $label → tag_id=$id 不存在")
         }
         a.folderId?.let { id ->
-            if (folders.byId(id) == null) add("归档引用悬空", "稿件 $label → folder_id=$id 不存在")
+            if (folders.byId(id) == null) addArt("归档引用悬空", "稿件 $label → folder_id=$id 不存在")
         }
 
         a.versions.forEach { v ->
             if (v.blob.isBlank()) {
-                add("版本缺少 blob", "稿件 $label 版本「${v.label}」没有 blob")
+                addArt("版本缺少 blob", "稿件 $label 版本「${v.label}」没有 blob")
                 return@forEach
             }
             val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
             if (!b.isFile) {
-                add("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+                addArt("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
             } else {
                 val real = cachedSize(b)
                 if (real != null && (v.w != real.first || v.h != real.second)) {
-                    add("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}")
+                    addArt("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}")
                 }
             }
             if (!File(thumbDir, "${v.blob}.w640.webp").isFile) {
-                add("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp")
+                addArt("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp")
             }
         }
 
-        a.priceTotal?.let { if (it < 0) add("价格为负", "稿件 $label → $it") }
+        a.priceTotal?.let { if (it < 0) addArt("价格为负", "稿件 $label → $it") }
         if (a.receivedAt != null && Dates.parse(a.receivedAt) == null) {
-            add("日期解析失败", "稿件 $label → 「${a.receivedAt}」")
+            addArt("日期解析失败", "稿件 $label → 「${a.receivedAt}」")
         }
     }
 

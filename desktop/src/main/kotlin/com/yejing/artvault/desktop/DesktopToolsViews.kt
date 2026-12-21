@@ -37,11 +37,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.yejing.artvault.Art
 import com.yejing.artvault.CsvExport
 import com.yejing.artvault.Dates
@@ -49,6 +54,7 @@ import com.yejing.artvault.HealthReport
 import com.yejing.artvault.OperationJournal
 import com.yejing.artvault.Purge
 import com.yejing.artvault.PurgeReport
+import com.yejing.artvault.QuarantineItem
 import com.yejing.artvault.SimilarCore
 import com.yejing.artvault.Trash
 import com.yejing.artvault.TrashEntry
@@ -517,7 +523,7 @@ fun DesktopDoctorView(state: DesktopVaultState) {
     Column(Modifier.fillMaxSize().padding(start = 18.dp, top = 18.dp, bottom = 18.dp, end = 24.dp).verticalScroll(docScroll)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("库一致性体检与孤儿清理", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("库一致性体检与无效图片清理", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text("扫主图 / 版本 id / 引用 / 原图与缩略图", color = Muted, fontSize = 11.5.sp)
             }
             report?.let { r ->
@@ -669,7 +675,20 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                                     )
                                 }
                                 list.take(20).forEach { item ->
-                                    Text("· ${item.detail}", color = OnMid, fontSize = 11.5.sp)
+                                    val aid = item.artId
+                                    if (aid != null) {
+                                        Text(
+                                            text = "· ${item.detail}",
+                                            color = Accent,
+                                            fontSize = 11.5.sp,
+                                            textDecoration = TextDecoration.Underline,
+                                            modifier = Modifier
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .clickable { state.openArtLightboxById(aid) },
+                                        )
+                                    } else {
+                                        Text("· ${item.detail}", color = OnMid, fontSize = 11.5.sp)
+                                    }
                                 }
                                 if (list.size > 20) {
                                     Text("… 其余 ${list.size - 20} 条，可点右上角「复制体检报告」查看", color = Muted, fontSize = 11.sp)
@@ -683,7 +702,7 @@ fun DesktopDoctorView(state: DesktopVaultState) {
 
         Spacer(Modifier.height(16.dp))
 
-        // 孤儿原图两步隔离清理
+        // 无效图片两步隔离清理
         purgeReport?.let { pr ->
             Column(
                 modifier = Modifier
@@ -694,9 +713,9 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("孤儿图片两步安全清理", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("无效图片两步安全清理", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "已受保护引用：${pr.referencedCount} 个 blob（含回收站）；未被引用的孤儿原图 ${pr.orphanBlobs.size} 个 (${formatFileSize(pr.orphanBytes).ifBlank { "0 B" }})、缩略图 ${pr.orphanThumbs.size} 个；隔离区待清空 ${pr.isolatedTotalCount} 个 (${formatFileSize(pr.isolatedBytes + pr.isolatedThumbBytes).ifBlank { "0 B" }})",
+                    "已受保护引用：${pr.referencedCount} 个 blob（含回收站）；未被引用的图片 ${pr.orphanBlobs.size} 个 (${formatFileSize(pr.orphanBytes).ifBlank { "0 B" }})、缩略图 ${pr.orphanThumbs.size} 个；隔离区待处理 ${pr.isolatedBlobs.size} 张原图（共 ${pr.isolatedTotalCount} 个文件，${formatFileSize(pr.isolatedBytes + pr.isolatedThumbBytes).ifBlank { "0 B" }}）",
                     color = OnMid,
                     fontSize = 12.sp,
                 )
@@ -705,16 +724,31 @@ fun DesktopDoctorView(state: DesktopVaultState) {
                         scope.launch {
                             busy = true
                             val res = Purge.isolate(root, pr)
-                            state.showToast("已隔离 ${res.succeeded} 个孤儿文件")
+                            state.refreshQuarantineCount()
+                            state.showToast("已隔离 ${res.succeeded} 个未被引用的文件")
                             runCheck()
                         }
                     })
+                    DButton(
+                        text = "管理隔离区 (${pr.isolatedBlobs.size})",
+                        primary = pr.isolatedBlobs.isNotEmpty(),
+                        enabled = !busy,
+                        onClick = { state.nav = DesktopNav.Quarantine },
+                    )
                     DButton("第二步：彻底清空隔离区", danger = true, enabled = pr.isolatedTotalCount > 0 && !busy, onClick = {
-                        scope.launch {
-                            busy = true
-                            val res = Purge.emptyTrash(root, pr)
-                            state.showToast("已彻底清理 ${res.succeeded} 个隔离文件")
-                            runCheck()
+                        state.requestConfirm(
+                            title = "彻底清空隔离区？",
+                            message = "将永久删除隔离区中的 ${pr.isolatedBlobs.size} 张原图与对应缩略图（共 ${formatFileSize(pr.isolatedBytes + pr.isolatedThumbBytes).ifBlank { "0 B" }}），此操作不可撤销。",
+                            confirmLabel = "确认彻底清空",
+                            danger = true,
+                        ) {
+                            scope.launch {
+                                busy = true
+                                val res = Purge.emptyTrash(root, pr)
+                                state.refreshQuarantineCount()
+                                state.showToast("已彻底清理 ${res.succeeded} 个隔离文件")
+                                runCheck()
+                            }
                         }
                     })
                 }
@@ -722,6 +756,400 @@ fun DesktopDoctorView(state: DesktopVaultState) {
         }
     }
     DVerticalScrollbar(docScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 4.dp, top = 8.dp, bottom = 8.dp))
+    }
+}
+
+// ── 隔离区（预览 / 溯源 / 搬回 / 单条删除） ──────────────────────────
+
+@Composable
+fun DesktopQuarantineView(state: DesktopVaultState) {
+    val root = state.root ?: return
+    val lib = state.lib ?: return
+    val scope = rememberCoroutineScope()
+    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+    var items by remember(root) { mutableStateOf<List<QuarantineItem>>(emptyList()) }
+    var loading by remember(root) { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var restoreTarget by remember { mutableStateOf<QuarantineItem?>(null) }
+    var previewTarget by remember { mutableStateOf<QuarantineItem?>(null) }
+
+    fun reloadList() {
+        scope.launch {
+            loading = true
+            items = Purge.listQuarantine(root)
+            state.refreshQuarantineCount()
+            loading = false
+        }
+    }
+
+    LaunchedEffect(root, state.dataRevision) { reloadList() }
+
+    val totalBytes = remember(items) { items.sumOf { it.bytes } }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "隔离区 (${items.size})" + if (totalBytes > 0L) " · ${formatFileSize(totalBytes)}" else "",
+                    color = Paper,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "存放已隔离的未引用原图（blobs/.trash/），支持预览、溯源搬回稿库或永久删除",
+                    color = Muted,
+                    fontSize = 12.sp,
+                )
+            }
+            DButton("打开文件夹", icon = DI.FolderOpen, onClick = {
+                val dir = File(root, "blobs/.trash").apply { mkdirs() }
+                DesktopOsActions.revealInExplorer(dir)
+            })
+            DButton("刷新", icon = DI.Refresh, enabled = !busy && !loading, onClick = { reloadList() })
+            DButton("彻底清空", danger = true, enabled = items.isNotEmpty() && !busy, onClick = {
+                state.requestConfirm(
+                    title = "彻底清空隔离区？",
+                    message = "将永久删除隔离区中的 ${items.size} 张原图（${formatFileSize(totalBytes).ifBlank { "0 B" }}）及对应缩略图，此操作不可撤销。",
+                    confirmLabel = "确认彻底清空",
+                    danger = true,
+                ) {
+                    scope.launch {
+                        busy = true
+                        val pr = Purge.scan(root, lib)
+                        val res = Purge.emptyTrash(root, pr)
+                        busy = false
+                        reloadList()
+                        state.showToast("已彻底清理 ${res.succeeded} 个隔离文件")
+                    }
+                }
+            })
+        }
+
+        if (loading || busy) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(color = Accent, modifier = Modifier.fillMaxWidth())
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (!loading && items.isEmpty()) {
+            DEmptyState("隔离区是空的")
+        } else {
+            val listState = rememberLazyListState()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items, key = { it.blobFile.absolutePath }) { item ->
+                        DesktopQuarantineRowCard(
+                            item = item,
+                            fmt = fmt,
+                            busy = busy,
+                            onPreview = { previewTarget = item },
+                            onOpenOriginArt = { aid -> state.openArtLightboxById(aid) },
+                            onRestore = { restoreTarget = item },
+                            onDelete = {
+                                state.requestConfirm(
+                                    title = "彻底删除这张隔离图片？",
+                                    message = "将永久删除 ${item.blobFile.name}（${formatFileSize(item.bytes).ifBlank { "0 B" }}）及对应缩略图，此操作不可撤销。",
+                                    confirmLabel = "确认删除",
+                                    danger = true,
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        val ok = Purge.deleteItem(root, item)
+                                        busy = false
+                                        reloadList()
+                                        state.showToast(if (ok) "已彻底删除该隔离图片" else "删除失败")
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                DVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            }
+        }
+    }
+
+    restoreTarget?.let { target ->
+        DesktopQuarantineRestoreDialog(
+            item = target,
+            busy = busy,
+            onOpenOriginArt = { aid ->
+                restoreTarget = null
+                state.openArtLightboxById(aid)
+            },
+            onDismiss = { if (!busy) restoreTarget = null },
+            onRestoreOriginal = {
+                scope.launch {
+                    busy = true
+                    VaultWatcher.markLocalWrite()
+                    val ok = Purge.restoreToOriginalArt(root, target, state.tax)
+                    busy = false
+                    restoreTarget = null
+                    state.reloadAfterLocalWrite()
+                    reloadList()
+                    state.showToast(if (ok) "已装回原槽位（作为新版本）" else "装回失败（原槽位可能已不存在）")
+                }
+            },
+            onRestoreNewArt = {
+                scope.launch {
+                    busy = true
+                    VaultWatcher.markLocalWrite()
+                    val newId = Purge.restoreAsNewArt(root, target, state.tax)
+                    busy = false
+                    restoreTarget = null
+                    state.reloadAfterLocalWrite()
+                    reloadList()
+                    state.showToast(if (newId != null) "已作为独立新稿件搬回稿库" else "搬回失败")
+                }
+            },
+        )
+    }
+
+    previewTarget?.let { target ->
+        DesktopQuarantinePreviewDialog(
+            item = target,
+            onDismiss = { previewTarget = null },
+        )
+    }
+}
+
+@Composable
+private fun DesktopQuarantineRowCard(
+    item: QuarantineItem,
+    fmt: SimpleDateFormat,
+    busy: Boolean,
+    onPreview: () -> Unit,
+    onOpenOriginArt: (String) -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val thumbSrc = item.thumbFile ?: item.blobFile
+    var bmp by remember(thumbSrc.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(thumbSrc.absolutePath) {
+        bmp = DesktopImages.loadThumb(thumbSrc)
+    }
+    val hint = item.hint
+    val liveTitle = item.originalArtTitleNow
+    val originArtId = hint?.artId?.takeIf { it.isNotBlank() }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, OutlineSoft, RoundedCornerShape(8.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onPreview),
+            contentAlignment = Alignment.Center,
+        ) {
+            CheckerBoard(Modifier.fillMaxSize(), tileDp = 6.dp)
+            bmp?.let {
+                Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                when {
+                    liveTitle != null && originArtId != null -> {
+                        Text("原槽位：", color = OnMid, fontSize = 13.sp)
+                        Text(
+                            text = liveTitle.ifBlank { "未命名" },
+                            color = Accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = TextDecoration.Underline,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { onOpenOriginArt(originArtId) },
+                        )
+                        if (!hint.versionLabel.isNullOrBlank()) {
+                            Text("· ${hint.versionLabel}", color = Muted, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                    !hint?.artTitle.isNullOrBlank() -> {
+                        Text(
+                            "原槽位（已不在库）：${hint.artTitle}" +
+                                if (!hint.versionLabel.isNullOrBlank()) " · ${hint.versionLabel}" else "",
+                            color = Paper,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            "原槽位未知 · ${item.sha.take(12)}",
+                            color = Paper,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+            val metaLine = buildList {
+                add(hint?.reason ?: "未被引用的图片")
+                add(formatFileSize(item.bytes).ifBlank { "0 B" })
+                add(item.ext.uppercase())
+                if (hint != null && hint.w > 0 && hint.h > 0) add("${hint.w}×${hint.h}")
+                add(fmt.format(Date(item.modifiedAt)))
+            }.joinToString(" · ")
+            Text(metaLine, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        DButton("搬回稿库", primary = true, enabled = !busy, onClick = onRestore)
+        DButton("彻底删除", danger = true, enabled = !busy, onClick = onDelete)
+    }
+}
+
+@Composable
+private fun DesktopQuarantineRestoreDialog(
+    item: QuarantineItem,
+    busy: Boolean,
+    onOpenOriginArt: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onRestoreOriginal: () -> Unit,
+    onRestoreNewArt: () -> Unit,
+) {
+    val hint = item.hint
+    val liveTitle = item.originalArtTitleNow
+    val originArtId = hint?.artId?.takeIf { it.isNotBlank() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(420.dp)
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("选择搬回方式", color = Paper, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+
+            if (liveTitle != null && originArtId != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("原槽位仍在稿库中：", color = OnMid, fontSize = 12.5.sp)
+                    Text(
+                        text = liveTitle.ifBlank { "未命名" },
+                        color = Accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = TextDecoration.Underline,
+                        modifier = Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onOpenOriginArt(originArtId) },
+                    )
+                }
+            } else {
+                Text(
+                    "原槽位已不在稿库中（或无历史记录），可将这张图片另建为独立新稿件。",
+                    color = OnMid,
+                    fontSize = 12.5.sp,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (liveTitle != null && originArtId != null) {
+                    DButton(
+                        text = "装回原槽位（作为新版本）",
+                        primary = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onRestoreOriginal,
+                    )
+                }
+                DButton(
+                    text = "另建为独立新稿件",
+                    primary = liveTitle == null || originArtId == null,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onRestoreNewArt,
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DButton("取消", enabled = !busy, onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopQuarantinePreviewDialog(
+    item: QuarantineItem,
+    onDismiss: () -> Unit,
+) {
+    var media by remember(item.blobFile.absolutePath) { mutableStateOf<LoadedMedia?>(null) }
+    LaunchedEffect(item.blobFile.absolutePath) {
+        media = DesktopImages.loadFull(item.blobFile)
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(680.dp)
+                .glassModalSurface(shape = RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.hint?.artTitle?.ifBlank { null } ?: item.blobFile.name,
+                    color = Paper,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                DIconButton(DI.Close, onClick = onDismiss)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(440.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CheckerBoard(Modifier.fillMaxSize(), tileDp = 10.dp)
+                when (val m = media) {
+                    is LoadedMedia.Static -> Image(m.bitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    is LoadedMedia.Animated -> m.frames.firstOrNull()?.let {
+                        Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    }
+                    null -> Text("正在加载原图…", color = Muted, fontSize = 12.sp)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${item.blobFile.name} · ${formatFileSize(item.bytes).ifBlank { "0 B" }}",
+                    color = Muted,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                DButton("在资源管理器中定位", icon = DI.FolderOpen, onClick = {
+                    DesktopOsActions.revealInExplorer(item.blobFile)
+                })
+            }
+        }
     }
 }
 

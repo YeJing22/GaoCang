@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1105,16 +1109,16 @@ fun LinkRelationDialog(
     var rightLabel by remember(firstLeft.id, firstRight.id, initialRightLabel) {
         mutableStateOf(initialRightLabel)
     }
-    // 0 = 左框激活，1 = 右框激活（默认激活右框，即「对方在本稿眼里的身份」）
-    var activeSide by remember(firstLeft.id, firstRight.id) { mutableIntStateOf(1) }
+    var presetMenuOpen by remember { mutableStateOf(false) }
 
     val pairPresets = remember(leftKind, rightKind) { linkPairPresets(leftKind, rightKind) }
-    val singleBuiltins = remember(leftKind, rightKind, activeSide) {
-        if (activeSide == 0) singleSideLinkLabels(targetKind = leftKind, viewerKind = rightKind)
-        else singleSideLinkLabels(targetKind = rightKind, viewerKind = leftKind)
+    val topSingleWords = remember(leftKind, rightKind, allArts) {
+        val builtins = singleSideLinkLabels(targetKind = leftKind, viewerKind = rightKind)
+        builtins + customLinkLabelPool(allArts, builtins.toSet())
     }
-    val singleCustom = remember(allArts, singleBuiltins) {
-        customLinkLabelPool(allArts, singleBuiltins.toSet())
+    val bottomSingleWords = remember(leftKind, rightKind, allArts) {
+        val builtins = singleSideLinkLabels(targetKind = rightKind, viewerKind = leftKind)
+        builtins + customLinkLabelPool(allArts, builtins.toSet())
     }
 
     val leftTitle = if (sourceArts.size == 1) firstLeft.title.ifBlank { "未命名" } else "当前已选 ${sourceArts.size} 件"
@@ -1126,6 +1130,28 @@ fun LinkRelationDialog(
         folders?.byId(firstRight.folderId)?.name ?: "非稿件"
     } else if (rightKind == ArtKind.NonArt) "非稿件" else "稿件"
 
+    val lTrim = leftLabel.trim()
+    val rTrim = rightLabel.trim()
+    val matchedPresetLabel = remember(lTrim, rTrim, pairPresets) {
+        when {
+            lTrim.isEmpty() && rTrim.isEmpty() -> "无标签（双向普通关联）"
+            else -> pairPresets.firstOrNull { p ->
+                (lTrim == p.leftLabel && rTrim == p.rightLabel) ||
+                    (!p.isSymmetric && lTrim == p.rightLabel && rTrim == p.leftLabel)
+            }?.let { p ->
+                if (!p.isSymmetric && lTrim == p.rightLabel && rTrim == p.leftLabel) {
+                    "${p.rightLabel} ⇄ ${p.leftLabel}"
+                } else p.chipText
+            } ?: "自定义"
+        }
+    }
+
+    val summaryText = when {
+        lTrim.isEmpty() && rTrim.isEmpty() -> "双向普通关联 · 不挂文字角标，可互相跳转"
+        lTrim == rTrim -> "双向对等关联 · 双方角标均显示「$rTrim」"
+        else -> "上挂「${lTrim.ifEmpty { "无" }}」 · 下挂「${rTrim.ifEmpty { "无" }}」"
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
@@ -1134,45 +1160,55 @@ fun LinkRelationDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // 并排双缩略图 + 实时角标预览 + 中间一键互换
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // 上下行关联卡片：窄屏下标题与输入框均保持宽敞不截断
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Ink)
+                        .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp)),
                 ) {
-                    LinkSidePreviewCard(
+                    LinkSideRowCard(
                         art = firstLeft,
                         count = sourceArts.size,
                         titleText = leftTitle,
                         subText = leftKindText,
                         inputValue = leftLabel,
-                        placeholder = "左图身份（可空）",
-                        active = activeSide == 0,
+                        placeholder = "身份标签（可空）",
+                        wordOptions = topSingleWords,
                         lib = lib,
                         ctx = ctx,
-                        onSelectSide = { activeSide = 0 },
-                        onLabelChange = {
-                            activeSide = 0
-                            leftLabel = it.take(16)
-                        },
-                        modifier = Modifier.weight(1f),
+                        onLabelChange = { leftLabel = it.take(16) },
                     )
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    // 中间连接栏：一句话关系预览 + 一键上下互换
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(CHigh.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("⇄", style = T.titleSm, color = Accent)
                         Text(
-                            "互换",
+                            summaryText,
+                            style = T.micro,
+                            color = Accent,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "⇅ 互换",
                             style = T.micro,
                             color = OnMid,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(CHigh)
-                                .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CardBg)
+                                .border(0.8.dp, Outline, RoundedCornerShape(8.dp))
                                 .clickable {
                                     val tmp = leftLabel
                                     leftLabel = rightLabel
@@ -1182,139 +1218,83 @@ fun LinkRelationDialog(
                         )
                     }
 
-                    LinkSidePreviewCard(
+                    LinkSideRowCard(
                         art = firstRight,
                         count = targetArts.size,
                         titleText = rightTitle,
                         subText = rightKindText,
                         inputValue = rightLabel,
-                        placeholder = "右图身份（可空）",
-                        active = activeSide == 1,
+                        placeholder = "身份标签（可空）",
+                        wordOptions = bottomSingleWords,
                         lib = lib,
                         ctx = ctx,
-                        onSelectSide = { activeSide = 1 },
-                        onLabelChange = {
-                            activeSide = 1
-                            rightLabel = it.take(16)
-                        },
-                        modifier = Modifier.weight(1f),
+                        onLabelChange = { rightLabel = it.take(16) },
                     )
                 }
 
-                // 一句话明文预览，彻底消除主从歧义
-                val lTrim = leftLabel.trim()
-                val rTrim = rightLabel.trim()
-                val summaryText = when {
-                    lTrim.isEmpty() && rTrim.isEmpty() -> "双向普通关联（两边缩略图不挂文字角标，可互相跳转）"
-                    lTrim == rTrim -> "双向对等关联：两边互相显示角标「$rTrim」"
-                    else -> {
-                        val rShow = rTrim.ifEmpty { "无角标" }
-                        val lShow = lTrim.ifEmpty { "无角标" }
-                        "看右图角标显示「$rShow」· 看左图角标显示「$lShow」"
-                    }
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink)
-                        .border(0.8.dp, OutlineSoft, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Text(summaryText, style = T.micro, color = Accent)
-                }
-
-                // 成对快捷预设（点一次同时填两边，再点一次对调左右）
-                Text("成对快捷预设（再点一次可对调左右）", style = T.micro, color = Muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    pairPresets.forEach { preset ->
-                        val exactMatch = lTrim == preset.leftLabel && rTrim == preset.rightLabel
-                        val flippedMatch = !preset.isSymmetric && lTrim == preset.rightLabel && rTrim == preset.leftLabel
-                        val sel = exactMatch || flippedMatch
-                        val displayChip = if (flippedMatch) "${preset.rightLabel} ⇄ ${preset.leftLabel}" else preset.chipText
+                // 成对快捷预设：改为清爽单行下拉选择，不再铺满大片胶囊
+                Box(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Ink)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
+                            .clickable { presetMenuOpen = true }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("成对预设", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.weight(1f))
                         Text(
-                            displayChip,
+                            matchedPresetLabel,
                             style = T.micro,
-                            color = if (sel) OnAccent else OnMid,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) Accent else CHigh)
-                                .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
-                                .clickable {
-                                    when {
-                                        exactMatch && !preset.isSymmetric -> {
-                                            leftLabel = preset.rightLabel
-                                            rightLabel = preset.leftLabel
-                                        }
-                                        exactMatch && preset.isSymmetric -> {
-                                            leftLabel = ""
-                                            rightLabel = ""
-                                        }
-                                        flippedMatch -> {
-                                            leftLabel = preset.leftLabel
-                                            rightLabel = preset.rightLabel
-                                        }
-                                        else -> {
-                                            leftLabel = preset.leftLabel
-                                            rightLabel = preset.rightLabel
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            color = if (lTrim.isNotEmpty() || rTrim.isNotEmpty()) Accent else Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Text("▾", style = T.micro, color = Muted)
                     }
-                    val noLabelSel = lTrim.isEmpty() && rTrim.isEmpty()
-                    Text(
-                        "无标签",
-                        style = T.micro,
-                        color = if (noLabelSel) OnAccent else OnMid,
-                        fontWeight = if (noLabelSel) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (noLabelSel) Accent else CHigh)
-                            .border(0.8.dp, if (noLabelSel) Accent else Outline, RoundedCornerShape(50))
-                            .clickable {
+                    DropdownMenu(
+                        expanded = presetMenuOpen,
+                        onDismissRequest = { presetMenuOpen = false },
+                        modifier = Modifier.heightIn(max = 320.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "无标签（双向普通关联）",
+                                    style = T.bodySm,
+                                    color = if (lTrim.isEmpty() && rTrim.isEmpty()) Accent else Paper,
+                                    fontWeight = if (lTrim.isEmpty() && rTrim.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
                                 leftLabel = ""
                                 rightLabel = ""
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-
-                // 单侧微调词（填入当前选中的左框或右框）
-                val singleChips = singleBuiltins + singleCustom
-                if (singleChips.isNotEmpty()) {
-                    Text(
-                        "单侧选词 → 填入${if (activeSide == 0) "左框（$leftTitle）" else "右框（$rightTitle）"}",
-                        style = T.micro,
-                        color = Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        val curVal = if (activeSide == 0) lTrim else rTrim
-                        singleChips.forEach { tag ->
-                            val sel = curVal == tag
-                            Text(
-                                tag,
-                                style = T.micro,
-                                color = if (sel) OnAccent else OnMid,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (sel) Mint else CHigh)
-                                    .border(0.8.dp, if (sel) Mint else Outline, RoundedCornerShape(50))
-                                    .clickable {
-                                        val next = if (sel) "" else tag
-                                        if (activeSide == 0) leftLabel = next else rightLabel = next
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                presetMenuOpen = false
+                            },
+                        )
+                        HorizontalDivider(color = OutlineSoft)
+                        pairPresets.forEach { preset ->
+                            val exact = lTrim == preset.leftLabel && rTrim == preset.rightLabel
+                            val flipped = !preset.isSymmetric && lTrim == preset.rightLabel && rTrim == preset.leftLabel
+                            val sel = exact || flipped
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        preset.chipText,
+                                        style = T.bodySm,
+                                        color = if (sel) Accent else Paper,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    leftLabel = preset.leftLabel
+                                    rightLabel = preset.rightLabel
+                                    presetMenuOpen = false
+                                },
                             )
                         }
                     }
@@ -1337,33 +1317,31 @@ fun LinkRelationDialog(
 }
 
 @Composable
-private fun LinkSidePreviewCard(
+private fun LinkSideRowCard(
     art: Art,
     count: Int,
     titleText: String,
     subText: String,
     inputValue: String,
     placeholder: String,
-    active: Boolean,
+    wordOptions: List<String>,
     lib: Library,
     ctx: android.content.Context,
-    onSelectSide: () -> Unit,
     onLabelChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val badgeLabel = inputValue.trim()
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Ink)
-            .border(1.2.dp, if (active) Accent else OutlineSoft, RoundedCornerShape(12.dp))
-            .clickable { onSelectSide() }
-            .padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    var wordMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             Modifier
-                .size(width = 72.dp, height = 88.dp)
+                .size(width = 48.dp, height = 60.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(CHigh)
                 .border(0.8.dp, Outline, RoundedCornerShape(9.dp)),
@@ -1385,10 +1363,10 @@ private fun LinkSidePreviewCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
                         .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.94f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
             if (count > 1) {
@@ -1398,48 +1376,107 @@ private fun LinkSidePreviewCard(
                     color = Paper,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
                         .background(Ink60)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
         }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            titleText,
-            style = T.micro,
-            color = Paper,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            subText,
-            style = T.micro,
-            color = Muted,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(CardBg)
-                .border(1.dp, if (active) Accent else Outline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            if (inputValue.isEmpty()) {
-                Text(placeholder, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    titleText,
+                    style = T.label,
+                    color = Paper,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    subText,
+                    style = T.micro,
+                    color = Muted,
+                    maxLines = 1,
+                )
             }
-            BasicTextField(
-                value = inputValue,
-                onValueChange = onLabelChange,
-                singleLine = true,
-                textStyle = T.micro.copy(color = Paper, fontWeight = FontWeight.Medium),
-                cursorBrush = SolidColor(Accent),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(CardBg)
+                        .border(1.dp, if (badgeLabel.isNotEmpty()) AccentC2 else Outline, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (inputValue.isEmpty()) {
+                        Text(placeholder, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = inputValue,
+                        onValueChange = onLabelChange,
+                        singleLine = true,
+                        textStyle = T.bodySm.copy(color = Paper, fontWeight = FontWeight.Medium),
+                        cursorBrush = SolidColor(Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (wordOptions.isNotEmpty()) {
+                    Box {
+                        Text(
+                            "选词 ▾",
+                            style = T.micro,
+                            color = OnMid,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(CardBg)
+                                .border(1.dp, Outline, RoundedCornerShape(9.dp))
+                                .clickable { wordMenuOpen = true }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                        )
+                        DropdownMenu(
+                            expanded = wordMenuOpen,
+                            onDismissRequest = { wordMenuOpen = false },
+                            modifier = Modifier.heightIn(max = 280.dp),
+                        ) {
+                            if (badgeLabel.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("清空标签", style = T.bodySm, color = Muted) },
+                                    onClick = {
+                                        onLabelChange("")
+                                        wordMenuOpen = false
+                                    },
+                                )
+                                HorizontalDivider(color = OutlineSoft)
+                            }
+                            wordOptions.forEach { tag ->
+                                val sel = badgeLabel == tag
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            tag,
+                                            style = T.bodySm,
+                                            color = if (sel) Accent else Paper,
+                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        onLabelChange(tag)
+                                        wordMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

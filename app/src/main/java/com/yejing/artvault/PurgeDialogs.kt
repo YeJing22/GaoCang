@@ -66,7 +66,7 @@ fun PurgeIsolateDialog(
                         "+ ${r.orphanThumbs.size} 个缩略图（${formatPurgeBytes(r.orphanThumbBytes)}）\n" +
                         "库里被引用：${r.referencedCount} 张\n" +
                         "隔离区里已有：${r.isolatedBlobs.size} 个（${formatPurgeBytes(r.isolatedBytes)}）\n\n" +
-                        "移到隔离区后，详情页不会再有可见变化；文件放在 blobs/.trash/，需要时可手动移回。",
+                        "移到隔离区后，可在「维护与清理 → 隔离区」随时预览图片、查看原槽位线索并一键搬回稿库。",
                     style = T.bodySm,
                     color = OnMid,
                 )
@@ -144,7 +144,7 @@ fun PurgeDeleteDialog(
                 else -> Text(
                     "隔离区现有：${r.isolatedBlobs.size} 个原图（${formatPurgeBytes(r.isolatedBytes)}）" +
                         "+ ${r.isolatedThumbs.size} 个缩略图（${formatPurgeBytes(r.isolatedThumbBytes)}）\n\n" +
-                        "彻底删除后无法恢复。若不确定，先关掉这个对话框，用文件管理器确认。",
+                        "彻底删除后无法恢复。若不确定，可先在「隔离区」列表里逐张预览或搬回稿库。",
                     style = T.bodySm,
                     color = OnMid,
                 )

@@ -151,4 +151,77 @@ class DesktopImagesTest {
         val grouped = com.yejing.artvault.groupByInitialJvm(listOf("微信", "Camera", "米画师", "99归档")) { it }
         assertEquals(listOf("C", "M", "W", "#"), grouped.map { it.first })
     }
+
+    @Test
+    fun `countBatchSplitClears matches core split preservation rules`() {
+        val vault = tmp.newFolder("split_warn_vault")
+        com.yejing.artvault.VaultLocator.initVault(vault)
+        val artists = com.yejing.artvault.ArtistBook.load(vault)
+        val a1 = artists.ensure("画师甲")!!
+        val a2 = artists.ensure("画师乙")!!
+        val art = com.yejing.artvault.Art(
+            id = "01JSPLIT01",
+            title = "双人合作稿",
+            receivedAt = "2026-12-01",
+            priceTotal = 300L,
+            platform = "米画师",
+            artistId = a1,
+            artistIds = listOf(a1, a2),
+            artistPrices = mapOf(a1 to 200L, a2 to 100L),
+            versions = emptyList(),
+        )
+
+        // 相同画师集合（仅调换顺序）+ 相同价格 → 不清除分账
+        assertEquals(
+            0,
+            countBatchSplitClears(
+                listOf(art),
+                com.yejing.artvault.AssignPatch(artists = listOf("画师乙", "画师甲"), priceTotal = 300L),
+                artists,
+            ),
+        )
+        // 改变画师集合 → 清除分账
+        assertEquals(
+            1,
+            countBatchSplitClears(
+                listOf(art),
+                com.yejing.artvault.AssignPatch(artists = listOf("画师甲")),
+                artists,
+            ),
+        )
+        // 改变总价 → 清除分账
+        assertEquals(
+            1,
+            countBatchSplitClears(
+                listOf(art),
+                com.yejing.artvault.AssignPatch(priceTotal = 350L),
+                artists,
+            ),
+        )
+        // 设为自制 → 清除分账
+        assertEquals(
+            1,
+            countBatchSplitClears(
+                listOf(art),
+                com.yejing.artvault.AssignPatch(selfMade = true),
+                artists,
+            ),
+        )
+    }
+
+    @Test
+    fun `desktop filmstrip builds 512x128 hi-res bitmap`() {
+        val surface = Surface.makeRasterN32Premul(200, 200)
+        surface.canvas.clear(Color.makeRGB(80, 140, 120))
+        val pngBytes = surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)!!.bytes
+        val f1 = File(tmp.root, "fs1.png").apply { writeBytes(pngBytes) }
+        val f2 = File(tmp.root, "fs2.png").apply { writeBytes(pngBytes) }
+
+        val bmp = kotlinx.coroutines.runBlocking {
+            DesktopFilmstripCache.loadOrBuild("test_hires_strip", listOf(f1, f2))
+        }
+        assertNotNull(bmp)
+        assertEquals(512, bmp!!.width)
+        assertEquals(128, bmp.height)
+    }
 }

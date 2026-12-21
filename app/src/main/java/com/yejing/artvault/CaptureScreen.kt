@@ -1,13 +1,12 @@
 package com.yejing.artvault
 
+import com.yejing.artvault.ui.component.scrollHint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,9 +64,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CaptureScreen(
+internal fun CaptureScreen(
     items: List<MediaItem>,
     root: File?,
     lib: Library,
@@ -92,7 +90,7 @@ fun CaptureScreen(
     allowKindSwitch: Boolean = true,
     onOpenExistingArt: (artId: String) -> Unit = {},
     onBack: () -> Unit,
-    onSaved: (ImportResult) -> Unit,
+    onSaved: (ImportReceipt) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -100,9 +98,7 @@ fun CaptureScreen(
 
     var curKind by remember(kind) { mutableStateOf(kind) }
     val isArtwork = curKind == ArtKind.Artwork
-    val isNonArt = curKind == ArtKind.NonArt
 
-    val userFolders = remember(folders.all) { folders.artworkFolders }
     val nonArtFolders = remember(folders.all) {
         folders.nonArtFolders.ifEmpty {
             folders.ensureSystem()
@@ -155,25 +151,25 @@ fun CaptureScreen(
     var err by remember { mutableStateOf<String?>(null) }
 
     val n = items.size
+    var ordered by remember(items) { mutableStateOf(items) }
+    var previewItem by remember(items) { mutableStateOf<MediaItem?>(null) }
+    var oneSlotChoice by remember(items) { mutableStateOf<Boolean?>(if (n == 1) false else null) }
     val priceVal = price.trim().toLongOrNull()
-    val roles = tax.rolesOf(worldId)
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
     val tagPool0 = remember(arts, tags) { tagPool(arts, tags) }
     var dupConflicts by remember { mutableStateOf<Triple<ImportForm, Boolean, List<DupHit>>?>(null) }
 
+    val hideReceiptPrices = LocalHidePrices.current
     fun runImport(form: ImportForm, oneSlot: Boolean, ignoreKnown: Boolean, deleteHits: List<DupHit>? = null) {
         val r0 = root ?: return
         busy = true
         err = null
         scope.launch {
-            val r = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                if (!deleteHits.isNullOrEmpty()) {
-                    removeDuplicateMatches(r0, deleteHits, tax)
-                }
+            val receipt = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 val known = if (ignoreKnown) emptySet()
                 else arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
-                val res = if (oneSlot) importVersions(ctx, r0, items, form, artists, tags, known, tax)
-                else importMedia(ctx, r0, items, form, artists, tags, known, tax)
+                val res = if (oneSlot) importVersions(ctx, r0, ordered, form, artists, tags, known, tax)
+                else importMedia(ctx, r0, ordered, form, artists, tags, known, tax)
                 if (res.createdIds.isNotEmpty() && (sourceArt != null || pendingLinks.isNotEmpty())) {
                     val chosenFolder = if (curKind == ArtKind.Artwork) folderId else nonArtFolderId
                     val selfRoleLabel = if (curKind == ArtKind.NonArt) {
@@ -204,18 +200,16 @@ fun CaptureScreen(
                         }
                     }
                 }
-                res
+                val checked = res.cleanReplacedVersions(r0, deleteHits.orEmpty().flatMap { it.matches }, tax)
+                ImportReceipt.load(r0, checked, form.priceTotal, artists)
             }
+            val r = receipt.result
             busy = false
             if (r.done > 0) {
-                val skipTxt = if (r.skipped > 0) "，${r.skipped} 张已在库" else ""
-                val failTxt = if (r.failed > 0) "，${r.failed} 张失败：${r.firstError ?: "未知原因"}" else ""
-                toast(
-                    ctx,
-                    if (oneSlot) "已建成 1 件，含 ${r.versions} 个版本$failTxt$skipTxt"
-                    else "已建档 ${r.done} 件$failTxt$skipTxt",
-                )
-                onSaved(r)
+                val hint = if (receipt.warning || r.failed > 0 || receipt.lines.any { it.shares.isNotEmpty() })
+                    "\n在「整理这批」查看入库明细" else ""
+                toast(ctx, receipt.summary(hideReceiptPrices) + hint)
+                onSaved(receipt)
             } else if (r.skipped > 0 && r.failed == 0) {
                 toast(ctx, "这 ${r.skipped} 张都已经在库里了")
             } else {
@@ -268,7 +262,7 @@ fun CaptureScreen(
         )
         scope.launch {
             val hits = withContext(Dispatchers.IO) {
-                findDuplicateConflicts(ctx, items, arts)
+                findDuplicateConflicts(ctx, ordered, arts)
             }
             if (hits.isNotEmpty()) {
                 busy = false
@@ -307,32 +301,37 @@ fun CaptureScreen(
                     .verticalScroll(formScroll)
                     .padding(horizontal = 20.dp),
             ) {
+                val thumbnails = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyRow(
+                    state = thumbnails,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 5.dp).scrollHint(thumbnails).padding(bottom = 4.dp),
                 ) {
-                    items(items, key = { it.uri.toString() }) { m ->
+                    items(ordered, key = { it.uri.toString() }) { m ->
                         AsyncImage(
                             model = ImageRequest.Builder(ctx).data(m.uri).size(220).build(),
-                            contentDescription = null,
+                            contentDescription = "预览或调整顺序",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(62.dp)
+                                .clickable(enabled = !busy) { previewItem = m }
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(CHigh),
                         )
                     }
                 }
-                Text(
-                    if (n > 1) {
-                        "「建档 $n 件」= 每张各建一件，总价按张均摊；" +
-                            "「$n 版合成 1 件」= 同一件的多个版本，价格整笔记一件。"
-                    } else {
-                        "这一张会建成一件稿件。"
-                    },
-                    style = T.micro,
-                    color = Muted,
-                )
+                if (n > 1) {
+                    AppSpringSegmentBar(
+                        listOf("独立建 $n 件", "1 件 · $n 版"),
+                        when (oneSlotChoice) { false -> 0; true -> 1; null -> -1 },
+                        onSelect = { if (!busy) oneSlotChoice = it == 1 }, height = 46.dp,
+                    )
+                    Text(when (oneSlotChoice) {
+                        true -> "首张成功入库的图片为主图 · 点缩略图调整顺序"
+                        false -> "每图一件，去重后均摊 · 点缩略图调整顺序"
+                        null -> "先选建档方式，下面的资料会应用到本批图片"
+                    }, style = T.micro, color = Muted)
+                }
 
                 if (draft != null) {
                     Spacer(Modifier.height(Space.s))
@@ -356,27 +355,8 @@ fun CaptureScreen(
 
                 if (allowKindSwitch) {
                     Label("类型")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        ChipPill("稿件", selected = isArtwork) { curKind = ArtKind.Artwork }
-                        ChipPill("非稿件", selected = isNonArt) { curKind = ArtKind.NonArt }
-                    }
-                }
-
-                if (isNonArt) {
-                    Label("二级分类（导出文件夹）")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        nonArtFolders.forEach { f ->
-                            ChipPill(f.name, selected = nonArtFolderId == f.id) {
-                                nonArtFolderId = f.id
-                            }
-                        }
-                    }
+                    AppSpringSegmentBar(listOf("稿件", "非稿件"), if (isArtwork) 0 else 1,
+                        onSelect = { curKind = if (it == 0) ArtKind.Artwork else ArtKind.NonArt })
                 }
 
                 if (sourceArt != null) {
@@ -392,92 +372,6 @@ fun CaptureScreen(
                             .background(AccentC)
                             .padding(horizontal = 13.dp, vertical = 10.dp),
                     )
-                }
-
-                if (tax.worlds.isEmpty()) {
-                    Spacer(Modifier.height(Space.l))
-                    Text(
-                        "还没有世界观和角色。可以先保存，也能现在去建。",
-                        style = T.label,
-                        color = Amber,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AmberC)
-                            .padding(13.dp),
-                    )
-                } else {
-                    Label("世界观")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        tax.worlds.forEach { w ->
-                            ChipPill(w.name, selected = worldId == w.id) {
-                                // 换世界观**不清角色**：角色可以跨世界观，清掉反而毁掉联动图
-                                worldId = if (worldId == w.id) null else w.id
-                            }
-                        }
-                    }
-                }
-
-                // 角色：稿件与非稿件都独立维护
-                if (tax.roles.isNotEmpty()) {
-                    Label("角色（可多选，可跨世界观）")
-                    tax.worlds.forEach { w ->
-                        val rs = tax.rolesOf(w.id)
-                        if (rs.isNotEmpty()) {
-                            GroupHint(w.name)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                rs.forEach { r ->
-                                    ChipPill(r.name, selected = r.id in roleIds) {
-                                        roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val loose = tax.roles.filter { it.worldId == null }
-                    if (loose.isNotEmpty()) {
-                        GroupHint("未归入世界观")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            loose.forEach { r ->
-                                ChipPill(r.name, selected = r.id in roleIds) {
-                                    roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (isArtwork) {
-                    // 归档分类：导出时按它建一级文件夹。和世界观无关，排除系统归档
-                    Label("文件夹")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        ChipPill("未分类", selected = folderId == null) { folderId = null }
-                        userFolders.forEach { f ->
-                            ChipPill(f.name, selected = folderId == f.id) {
-                                folderId = if (folderId == f.id) null else f.id
-                            }
-                        }
-                    }
-                    if (userFolders.isEmpty()) {
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            "还没有归档分类：在「我的 → 归档文件夹」里新建",
-                            style = T.micro,
-                            color = Muted,
-                        )
-                    }
                 }
 
                 Label("标题")
@@ -503,21 +397,11 @@ fun CaptureScreen(
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label(if (isArtwork) (if (n > 1) "本批总价 ¥" else "价格 ¥") else "类型")
+                        Label(if (isArtwork) (if (n > 1) "本批总价 ¥" else "价格 ¥") else "非稿件分类")
                         if (isArtwork) {
                             Field(price, { price = it.filter(Char::isDigit) }, "选填", KeyboardType.Number)
                         } else {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(CardBg)
-                                    .padding(horizontal = 13.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text(folders.byId(nonArtFolderId)?.name ?: "非稿件", style = T.bodySm, color = Muted, maxLines = 1)
-                            }
+                            NonArtCategory(nonArtFolders, nonArtFolderId) { nonArtFolderId = it }
                         }
                     }
                     Column(Modifier.weight(1f)) {
@@ -550,17 +434,20 @@ fun CaptureScreen(
                     )
                 }
                 if (isArtwork && n > 1 && priceVal != null) {
-                    val per = priceVal / n
                     Text(
-                        "共 $n 张，按张均摊 ≈ ¥$per，合计仍为 ¥$priceVal",
+                        importPriceHint(priceVal, n, oneSlotChoice) +
+                            if (!selfMade && artistList.size > 1) " · 合作分账以入库明细为准" else "",
                         style = T.micro,
                         color = Mint,
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
 
-                Label("标签")
-                TagField(tagList(tagStr), "选填（点击选择或新建）") { showTagPicker = true }
+                FormClassification(
+                    tax, worldId, { worldId = it },
+                    folders, folderId, { folderId = it }, isArtwork,
+                )
+                FormRolesAndTags(tax, roleIds, { roleIds = it }, tagList(tagStr)) { showTagPicker = true }
 
                 Label("备注")
                 Field(
@@ -640,40 +527,45 @@ fun CaptureScreen(
                         color = Warn,
                     )
                 } else {
-                    // 多选时给两条路：几张各建一件（价格摊），还是建成同一件的几个版本（整笔记）。
-                    // 后者是给"带背景 / 透明底 / 线稿"这种同一次约稿的多个形态准备的。
-                    val canSave = !busy
-                    if (n > 1) {
-                        // 两等分并排：竖排两行会把底部条撑到 108dp，好在这个页面本来就要滚，
-                        // 但按钮区是常驻的，占掉的高度等于图缩短了，不划算
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            PrimaryButton(
-                                text = "建档 $n 件",
-                                onClick = { save(oneSlot = false) },
-                                modifier = Modifier.weight(1f),
-                                enabled = canSave,
-                                loading = busy,
-                            )
-                            PrimaryButton(
-                                text = "$n 版合成 1 件",
-                                onClick = { save(oneSlot = true) },
-                                modifier = Modifier.weight(1f),
-                                enabled = canSave,
-                                container = CardBg,
-                                content = Paper,
-                            )
-                        }
-                    } else {
-                        PrimaryButton(
-                            text = "保存",
-                            enabled = canSave,
-                            loading = busy,
-                            onClick = { save(oneSlot = false) },
-                        )
-                    }
+                    PrimaryButton(
+                        text = when (oneSlotChoice) {
+                            null -> "请先在顶部选择建档方式"
+                            true -> "建成 1 件 · $n 版"
+                            false -> "建档 $n 件"
+                        },
+                        enabled = !busy && oneSlotChoice != null,
+                        loading = busy,
+                        onClick = { oneSlotChoice?.let { save(it) } },
+                    )
                 }
             }
         }
+    }
+
+    previewItem?.let { item ->
+        val position = ordered.indexOf(item)
+        fun move(to: Int) {
+            ordered = ordered.toMutableList().apply { removeAt(position); add(to, item) }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { previewItem = null },
+            containerColor = CardBg,
+            title = { Text("第 ${position + 1} / $n 张", color = Paper) },
+            text = {
+                Column {
+                    AsyncImage(model = item.uri, contentDescription = "图片预览", contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().height(220.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (position > 0) {
+                            ChipPill("置顶") { move(0) }
+                            ChipPill("前移") { move(position - 1) }
+                        }
+                        if (position in 0 until n - 1) ChipPill("后移") { move(position + 1) }
+                    }
+                }
+            },
+            confirmButton = { ChipPill("完成", selected = true) { previewItem = null } },
+        )
     }
 
     if (showArtistPicker) {
@@ -698,7 +590,7 @@ fun CaptureScreen(
     }
 
     if (showTagPicker) {
-        TagPickerDialog(
+        TagPicker(
             pool = tagPool0,
             tags = tags,
             current = tagList(tagStr),

@@ -237,7 +237,7 @@ object ArtworkCommands {
     private fun isNonArtRaw(rawKind: String?): Boolean =
         rawKind == ArtKind.NonArt.wire || rawKind == "derived" || rawKind == "fill"
 
-    private fun applyPatch(o: JSONObject, patch: AssignPatch, artists: ArtistBook, tags: TagBook) {
+    private fun applyPatch(o: JSONObject, patch: AssignPatch, artistIds: List<String>, tagIds: List<String>) {
         val isNonArt = isNonArtRaw(o.strOrNull("kind"))
         val isArtwork = !isNonArt
 
@@ -275,8 +275,7 @@ object ArtworkCommands {
         when (patch.tagMode) {
             FieldMode.Skip -> Unit
             FieldMode.Add -> {
-                val fresh = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
-                    .mapNotNull { tags.ensure(it) }
+                val fresh = tagIds
                 if (fresh.isNotEmpty()) {
                     val next = (o.strList("tag_ids") + fresh).distinct()
                     o.put("tag_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
@@ -285,9 +284,7 @@ object ArtworkCommands {
             }
             FieldMode.Remove -> {
                 // 移除时只按已有标签名/别名查 id，绝不调 ensure() 建幽灵标签实体
-                val dropIds = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
-                    .mapNotNull { tags.byName(it)?.id }
-                    .toSet()
+                val dropIds = tagIds.toSet()
                 if (dropIds.isNotEmpty()) {
                     val next = o.strList("tag_ids").filterNot { it in dropIds }
                     o.put("tag_ids", JSONArray().also { a -> next.forEach { a.put(it) } })
@@ -295,8 +292,7 @@ object ArtworkCommands {
                 }
             }
             FieldMode.Replace -> {
-                val fresh = patch.tags.map { it.trim() }.filter { it.isNotEmpty() }
-                    .mapNotNull { tags.ensure(it) }
+                val fresh = tagIds
                 o.put("tag_ids", JSONArray().also { a -> fresh.forEach { a.put(it) } })
                 o.remove("tags")
             }
@@ -307,20 +303,11 @@ object ArtworkCommands {
         }
 
         if (isArtwork) {
-            when {
-                patch.artists != null -> {
-                    val resolved = patch.artists.map { it.trim() }.filter { it.isNotEmpty() }
-                        .mapNotNull { artists.ensure(it) }.distinct()
-                    putArtistsToJson(o, resolved)
-                    o.remove("artist")
-                }
-                patch.artist != null -> {
-                    if (patch.artist.isBlank()) {
-                        putArtistsToJson(o, emptyList())
-                    } else {
-                        val id = artists.ensure(patch.artist)
-                        putArtistsToJson(o, listOfNotNull(id))
-                    }
+            if (patch.artists != null || patch.artist != null) {
+                val oldIds = readArtistIdsFromJson(o)
+                if (oldIds != artistIds) {
+                    val shares = if (oldIds.toSet() == artistIds.toSet()) readArtistPricesFromJson(o) else emptyMap()
+                    putArtistsToJson(o, artistIds, shares)
                     o.remove("artist")
                 }
             }
@@ -345,7 +332,7 @@ object ArtworkCommands {
         }
 
         if (isArtwork) {
-            patch.priceTotal?.let {
+            patch.priceTotal?.takeIf { o.isNull("price_total") || o.optLong("price_total") != it }?.let {
                 o.put("price_total", it)
                 o.remove("artist_prices")
             }
@@ -361,29 +348,59 @@ object ArtworkCommands {
         tax: Taxonomy? = null,
         /** 每写完一件报一次（含读不到的那几件）。默认空实现，老调用点不用改 */
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = assignReviewed(root, ids, patch, artists, tags, tax, null, {}, onProgress = onProgress)
+
+    /** 预览后提交时校验读到的版本。onSuccess 可能从多个 IO 协程调用。 */
+    suspend fun assignReviewed(
+        root: File,
+        ids: List<String>,
+        patch: AssignPatch,
+        artists: ArtistBook,
+        tags: TagBook,
+        tax: Taxonomy?,
+        expectedRevisions: Map<String, Long>?,
+        onSuccess: (String) -> Unit,
+        onEntityFailure: (String) -> Unit = {},
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Int = withContext(Dispatchers.IO) {
         if (patch.isEmpty) return@withContext 0
-        // 先在循环外把实体 ensure 完：避免批量 200 件时每件都重复查/写实体表，也保证并发安全。
-        // 注意：只有 Add / Replace 才建新标签；Remove / Clear 只移除引用，绝不新建实体。
-        if (patch.tagMode == FieldMode.Add || patch.tagMode == FieldMode.Replace) {
-            patch.tags.map { it.trim() }.filter { it.isNotEmpty() }.forEach { tags.ensure(it) }
+        // 一次解析整批引用。创建失败时原稿件一律不动，移除只查询已有 ID。
+        val tagNames = patch.tags.map(String::trim).filter(String::isNotEmpty).distinct()
+        val tagIds = when (patch.tagMode) {
+            FieldMode.Add, FieldMode.Replace -> tagNames.map { tags.ensure(it) ?: run { onEntityFailure("标签「$it」保存失败"); return@withContext 0 } }.distinct()
+            FieldMode.Remove -> tagNames.mapNotNull { tags.byName(it)?.id }.distinct()
+            else -> emptyList()
         }
-        patch.artists?.map { it.trim() }?.filter { it.isNotEmpty() }?.forEach { artists.ensure(it) }
-        patch.artist?.takeIf { it.isNotBlank() }?.let { artists.ensure(it) }
+        val artistIds = (patch.artists ?: listOfNotNull(patch.artist)).map(String::trim)
+            .filter(String::isNotEmpty).distinct().map { artists.ensure(it) ?: run { onEntityFailure("画师「$it」保存失败"); return@withContext 0 } }.distinct()
 
+        fun writeOne(id: String): Boolean {
+            val f = File(dir(root), "$id.json")
+            if (!f.isFile) return false
+            val ok = runCatching {
+                val raw = f.readText()
+                val o = JSONObject(raw)
+                if (expectedRevisions != null && expectedRevisions[id] != o.optLong("rev", 1L)) {
+                    VaultChanges.mark(id)
+                    return@runCatching false
+                }
+                if (o.strOrNull("id") != id) return@runCatching false
+                val before = parseArt(raw) ?: return@runCatching false
+                applyPatch(o, patch, artistIds, tagIds)
+                if (f.readText() != raw) {
+                    VaultChanges.mark(id)
+                    return@runCatching false
+                }
+                if (parseArt(o.toString()) == before) true else commit(root, id, o, tax, origText = raw)
+            }.getOrDefault(false)
+            if (ok) onSuccess(id)
+            return ok
+        }
         val total = ids.size
         if (total < 8) {
             var n = 0
             ids.forEachIndexed { i, id ->
-                val f = File(dir(root), "$id.json")
-                if (f.isFile) {
-                    runCatching {
-                        val raw = f.readText()
-                        val o = JSONObject(raw)
-                        applyPatch(o, patch, artists, tags)
-                        if (commit(root, id, o, tax, origText = raw)) n++
-                    }
-                }
+                if (writeOne(id)) n++
                 onProgress(i + 1, total)
             }
             return@withContext n
@@ -398,15 +415,7 @@ object ArtworkCommands {
             ids.chunked(chunkSize).map { chunk ->
                 async(Dispatchers.IO) {
                     for (id in chunk) {
-                        val f = File(dir(root), "$id.json")
-                        if (f.isFile) {
-                            runCatching {
-                                val raw = f.readText()
-                                val o = JSONObject(raw)
-                                applyPatch(o, patch, artists, tags)
-                                if (commit(root, id, o, tax, origText = raw)) okCount.incrementAndGet()
-                            }
-                        }
+                        if (writeOne(id)) okCount.incrementAndGet()
                         onProgress(done.incrementAndGet(), total)
                     }
                 }
@@ -423,69 +432,98 @@ object ArtworkCommands {
         edits: List<VerEdit>,
         primaryIndex: Int,
         tax: Taxonomy? = null,
+        expected: Art,
+        allowDelete: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (edits.isEmpty()) return@withContext false
-        val o = read(root, artId) ?: return@withContext false
-
-        runCatching {
-            val old = o.optJSONArray("versions") ?: JSONArray()
-            // 按 blob 建池：同一个 blob 出现两次（同图两个标签）也能各取各的
-            val pool = HashMap<String, ArrayDeque<JSONObject>>()
-            for (i in 0 until old.length()) {
-                old.optJSONObject(i)?.let { obj ->
-                    pool.getOrPut(obj.optString("blob")) { ArrayDeque() }
-                        .addLast(JSONObject(obj.toString()))
+        synchronized(versionLock) {
+            runCatching {
+                if (edits.isEmpty() || expected.id != artId) return@runCatching false
+                val file = File(dir(root), "$artId.json")
+                val raw = file.readText()
+                val current = parseArt(raw)
+                if (current == null || current.id != artId || current.revision != expected.revision ||
+                    current.versions != expected.versions) {
+                    VaultChanges.mark(artId)
+                    return@runCatching false
                 }
-            }
-
-            // 主图统一置顶到第 0 位，保证桌面端、Android 详情页/版本管理与 JSON 顺序 100% 一致
-            val safePrimary = primaryIndex.coerceIn(0, edits.lastIndex)
-            val orderedEdits = if (safePrimary == 0) edits else ArrayList<VerEdit>(edits.size).apply {
-                add(edits[safePrimary])
-                edits.forEachIndexed { idx, item -> if (idx != safePrimary) add(item) }
-            }
-            val arr = JSONArray()
-            orderedEdits.forEachIndexed { i, e ->
-                val obj = pool[e.blob]?.removeFirstOrNull() ?: JSONObject().put("blob", e.blob)
-                if (obj.optString("id").isBlank()) obj.put("id", newId())
-                obj.put("label", e.label)
-                obj.put("is_primary", i == 0)
-                obj.put("sort", i)
-                arr.put(obj)
-            }
-
-            o.put("versions", arr)
-            // 先落盘，成功才写回收站快照。
-            // 反过来写的话，写盘失败会留下一条「其实还在槽里」的回收站记录
-            // （恢复时靠去重能兜住，但回收站计数会虚高，而且人眼看不出来）。
-            if (!commit(root, artId, o, tax)) return@runCatching false
-
-            // 被删掉的版本 = 池里没被 edits 消耗的条目，整条进回收站：
-            // 「删除」在这个 App 里一律要有兜底，哪怕只是几行 JSON。
-            val removed = pool.values.flatten()
-            if (removed.isNotEmpty()) {
-                val vTrash = File(root, "meta/artworks/.trash/versions").apply { mkdirs() }
-                removed.forEach { leftover ->
-                    runCatching {
-                        if (leftover.optString("id").isBlank()) leftover.put("id", newId())
-                        val vid = leftover.optString("id")
-                        // 同一个版本可能被删过多次（删 → 回收站恢复 → 再删）。
-                        // 只留**最新一份**快照：否则回收站里会堆一串同 id 的记录，
-                        // 恢复其中一条之后另外几条还在，计数虚高且都指向同一张图。
-                        vTrash.listFiles { f -> f.name.startsWith("$artId.$vid") }?.forEach { it.delete() }
-                        writeJsonAtomic(
-                            File(vTrash, "$artId.$vid.json"),
-                            JSONObject()
-                                .put("type", "version")
-                                .put("art_id", artId)
-                                .put("art_title", o.strOrNull("title").orEmpty())
-                                .put("version", leftover)
-                        )
+                val o = JSONObject(raw)
+                val old = o.getJSONArray("versions")
+                if (old.length() != current.versions.size) return@runCatching false
+                val pool = (0 until old.length()).map { old.getJSONObject(it) }.toMutableList()
+                val legacy = current.versions.any { it.id.isBlank() } ||
+                    current.versions.distinctBy { it.id }.size != old.length()
+                // 旧库先无损补 ID。身份不唯一时禁止通过猜测来删除。
+                if (legacy && edits.size != old.length()) return@runCatching false
+                val ordered = edits.toMutableList()
+                ordered.add(0, ordered.removeAt(primaryIndex.coerceIn(edits.indices)))
+                val arr = JSONArray()
+                for ((i, edit) in ordered.withIndex()) {
+                    val index = pool.indexOfFirst {
+                        it.strOrNull("id").orEmpty() == edit.id && it.strOrNull("blob") == edit.blob
                     }
+                    if (index < 0) return@runCatching false
+                    val obj = pool.removeAt(index)
+                    obj.put("label", edit.label).put("is_primary", i == 0).put("sort", i)
+                    arr.put(obj)
                 }
+                if (pool.isNotEmpty() && !allowDelete) return@runCatching false
+                o.put("versions", arr)
+                val pending = mutableListOf<File>()
+                var committed = false
+                try {
+                    if (pool.isNotEmpty()) {
+                        val trash = File(dir(root), ".trash/versions")
+                        if (!trash.isDirectory && !trash.mkdirs()) return@runCatching false
+                        recoverVersionTrash(root)
+                        for (removed in pool) {
+                            val vid = removed.getString("id")
+                            val stage = File(trash, "$artId.$vid.pending")
+                            val final = File(trash, "$artId.$vid.json")
+                            if (stage.exists() || (final.exists() && !final.isFile)) return@runCatching false
+                            val snapshot = JSONObject().put("type", "version").put("art_id", artId)
+                                .put("art_title", o.strOrNull("title").orEmpty()).put("version", removed)
+                            if (!writeJsonAtomic(stage, snapshot)) return@runCatching false
+                            pending += stage
+                        }
+                    }
+                    if (file.readText() != raw) {
+                        VaultChanges.mark(artId)
+                        return@runCatching false
+                    }
+                    committed = commit(root, artId, o, tax, origText = raw)
+                    committed && pending.all { publishVersionSnapshot(it) }
+                } finally {
+                    if (!committed) pending.forEach { it.delete() }
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    private val versionLock = Any()
+
+    private fun publishVersionSnapshot(stage: File): Boolean {
+        // replaceFileAtomic 失败时会清理传入的临时文件，不能把唯一的恢复记录直接交给它。
+        val dst = File(stage.parentFile, "${stage.nameWithoutExtension}.json")
+        if (dst.isDirectory || !writeJsonAtomic(dst, JSONObject(stage.readText()))) return false
+        stage.delete()
+        return true
+    }
+
+    // 进程可能在稿件提交与快照发布之间退出。仅在原版本确实离开后发布，不把暂存计入回收站。
+    internal fun recoverVersionTrash(root: File) = synchronized(versionLock) {
+        val trash = File(dir(root), ".trash/versions")
+        trash.listFiles { f -> f.isFile && f.extension == "pending" }?.forEach { stage ->
+            runCatching {
+                val snap = JSONObject(stage.readText())
+                val id = snap.getString("art_id")
+                val vid = snap.getJSONObject("version").getString("id")
+                if (stage.name != "$id.$vid.pending") return@runCatching
+                val live = read(root, id)?.getJSONArray("versions") ?: return@runCatching
+                if ((0 until live.length()).any { live.getJSONObject(it).strOrNull("id") == vid }) {
+                    stage.delete()
+                } else publishVersionSnapshot(stage)
             }
-            true
-        }.getOrDefault(false)
+        }
     }
 
     /**

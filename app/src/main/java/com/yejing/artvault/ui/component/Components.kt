@@ -632,7 +632,7 @@ fun ArtCard(
                         Text(
                             "¥$price",
                             style = T.num,
-                            color = Amber,
+                            color = Accent,
                             maxLines = 1,
                             softWrap = false,
                         )

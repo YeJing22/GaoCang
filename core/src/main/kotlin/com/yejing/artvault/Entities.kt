@@ -70,8 +70,9 @@ class ArtistBook private constructor(
         if (k.isEmpty()) return null
         byName(k)?.let { return it.id }
         val e = ArtistEntity(newId(), k)
+        if (!persist(e)) return null
         list = list + e
-        return if (persist(e)) e.id else null
+        return e.id
     }
 
     /** 改名：主名换掉，旧名进别名。稿件一个都不用动——它们只认 id */

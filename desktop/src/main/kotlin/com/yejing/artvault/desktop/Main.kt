@@ -426,6 +426,7 @@ private fun DesktopRootContent(
                                 DesktopNav.Stats -> DesktopStatsView(state)
                                 DesktopNav.Similar -> DesktopSimilarView(state)
                                 DesktopNav.Doctor -> DesktopDoctorView(state)
+                                DesktopNav.Quarantine -> DesktopQuarantineView(state)
                                 DesktopNav.Trash -> DesktopTrashView(state)
                                 DesktopNav.History -> DesktopHistoryView(state)
                             }

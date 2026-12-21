@@ -30,6 +30,7 @@ object Mirror {
 
     /** 镜像根目录名，放在库根下，PC 经 Syncthing 也能直接翻 */
     const val DIR = "相册"
+    private val writer = Dispatchers.IO.limitedParallelism(1)
     private const val MANIFEST = "meta/mirror.json"
     const val KEY_UNSORTED_ART = "__UNSORTED_ART__"
     const val KEY_UNSORTED_NON_ART = "__UNSORTED_NON_ART__"
@@ -146,7 +147,7 @@ object Mirror {
         val rel: String,
         val date: String?,
         val seq: Int = 0,
-        /** 源文件的内容 sha256。**只有 src 真的是 blob 时才有值** —— 回落缩略图时必须为 null */
+        /** 原图内容的 SHA-256。 */
         val sha: String? = null,
     )
 
@@ -157,7 +158,7 @@ object Mirror {
         val mismatch: List<String>,
         /** 目标文件不在 */
         val missing: List<String>,
-        /** 没有 sha 可比（缩略图回落），只比了长度；不算失败，但要报数 */
+        /** 没有 sha 可比（旧库），只比了长度；不算失败，但要报数 */
         val unchecked: Int,
         /** 相册目录里存在、但不在当前导出计划内的多余文件（相对路径） */
         val extra: List<String> = emptyList(),
@@ -215,6 +216,7 @@ object Mirror {
         allArts: List<Art> = arts,
     ): List<Item> {
         val used = HashSet<String>()
+        val owners = readManifest(File(root, MANIFEST)).entries.groupBy { it.value.lowercase() }
         val byId = allArts.associateBy { it.id }
         val nonPetRoleNames = tax.roles.filter { !it.pet }.associate { it.id to it.name }
         return arts.flatMap { art ->
@@ -236,9 +238,9 @@ object Mirror {
             }
 
             art.versions.mapIndexedNotNull { vi, v ->
-                val blobFile = lib.blob(v)
-                val src = blobFile ?: lib.thumb(v)
-                if (!src.isFile) return@mapIndexedNotNull null
+                // 缺失原图仍占用计划位置，防止全量同步误清理已导出文件。
+                val src = lib.blob(v) ?: File(root, "blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+                val key = "${art.id}:${v.id.ifBlank { vi.toString() }}"
 
                 val parts = use.map { field ->
                     when (field) {
@@ -252,19 +254,29 @@ object Mirror {
 
                 val base = (if (parts.isEmpty()) "未命名" else parts.joinToString("_")).take(110)
                 val ext = v.ext.ifBlank { src.extension.ifBlank { "png" } }
-                var name = "$base.$ext"
                 var n = 1
-                while (!used.add("${sanitize(world)}/$name")) {
+                var rel: String
+                while (true) {
+                    val name = if (n == 1) "$base.$ext" else "$base ($n).$ext"
+                    rel = "$DIR/${sanitize(world)}/$name"
+                    val path = rel.lowercase()
+                    val reserved = owners[path]
+                    // 大小写不敏感的存储上沿用原路径，防止随后把刚写出的文件当成旧副本清掉。
+                    if (reserved?.singleOrNull()?.key == key) rel = reserved.single().value
+                    if (path !in used && (reserved?.singleOrNull()?.key == key ||
+                            (reserved == null && !File(root, rel).exists()))) {
+                        used += path
+                        break
+                    }
                     n++
-                    name = "$base ($n).$ext"
                 }
                 Item(
-                    key = "${art.id}:${v.id.ifBlank { vi.toString() }}",
+                    key = key,
                     src = src,
-                    rel = "$DIR/${sanitize(world)}/$name",
+                    rel = rel,
                     date = art.receivedAt,
                     seq = vi,
-                    sha = if (blobFile != null && v.blob.isNotBlank()) v.blob else null,
+                    sha = v.blob.takeIf { it.isNotBlank() },
                 )
             }
         }
@@ -290,7 +302,7 @@ object Mirror {
          */
         shouldStop: () -> Boolean = { false },
     ): Result =
-        withContext(Dispatchers.IO) {
+        withContext(writer) {
             // 先把 blobs/thumbs/meta 藏起来并清掉历史索引，
             // 否则图库里会多出几十个哈希名碎片相册（用户实际踩过）
             runCatching { Gallery.tidy(ctx, root) }
@@ -309,6 +321,7 @@ object Mirror {
                 .getOrElse { return@withContext Result(error = it.message ?: "规划失败") }
             if (items.isEmpty()) return@withContext Result(error = "没有可导出的稿件")
 
+            if (items.any { !it.src.isFile }) return@withContext Result(error = "原图缺失或尚未同步，本次未导出")
             val manifestFile = File(root, MANIFEST)
             val old = readManifest(manifestFile)
             val next = LinkedHashMap<String, String>()
@@ -333,6 +346,7 @@ object Mirror {
                 }.onFailure {
                     failed++
                     failedPaths += it2.rel
+                    old[it2.key]?.let { next[it2.key] = it }
                 }
                 // 每 20 个报一次，太频繁反而拖慢
                 if (idx % 20 == 0 || idx == items.lastIndex) onProgress?.invoke(idx + 1, items.size)
@@ -394,8 +408,8 @@ object Mirror {
                 }
             }
 
-            writeManifest(manifestFile, next)
-            Result(written, skipped, removed, failed, failedPaths = failedPaths.toList())
+            val saved = writeManifest(manifestFile, next)
+            Result(written, skipped, removed, failed, error = if (saved) null else "相册清单保存失败，请重新核对", failedPaths = failedPaths.toList())
         }
 
     /**
@@ -406,13 +420,20 @@ object Mirror {
      *
      * 返回 true 表示真的复制了；false 表示目标已经是最新。
      */
-    private fun place(root: File, item: Item, fresh: MutableList<String>?): Boolean {
+    internal fun place(root: File, item: Item, fresh: MutableList<String>?, force: Boolean = false): Boolean {
         val dst = File(root, item.rel)
         dst.parentFile?.mkdirs()
-        val needCopy = !dst.isFile || dst.length() != item.src.length()
+        val needCopy = force || !dst.isFile || dst.length() != item.src.length() ||
+            !sha256Hex(dst).equals(item.sha ?: sha256Hex(item.src), ignoreCase = true)
         if (needCopy) {
-            item.src.copyTo(dst, overwrite = true)
-            fresh?.add(dst.absolutePath)
+            val tmp = File.createTempFile(".mirror-", ".tmp", dst.parentFile)
+            try {
+                item.src.copyTo(tmp, overwrite = true)
+                check(replaceFileAtomic(tmp, dst)) { "写入相册失败" }
+                fresh?.add(dst.absolutePath)
+            } finally {
+                tmp.delete()
+            }
         }
         // 时间：有精确时刻就用真实时刻，只有日期就取当天 12:00（躲时区）。
         // 同槽各版本按序号逐秒递增 → 图库按时间排序时它们紧挨着、顺序也固定。
@@ -426,7 +447,7 @@ object Mirror {
     /**
      * 单槽 / 单版本导出：和全量镜像**落在同一个「相册」目录、同一套命名**，只是范围更小。
      *
-     * - 目标已是最新（长度一致）→ 计入 skipped，不重复产生副本；
+     * - 目标已是最新（内容一致）→ 计入 skipped，不重复产生副本；
      * - 改了内容 → 覆盖原来那份；
      * - 目标被手动删了 → 重新生成；
      * - 改了标题/版本名导致文件名变化 → 把旧文件删掉（确认没有别的条目还指着它）。
@@ -441,16 +462,19 @@ object Mirror {
         tax: Taxonomy,
         folders: FolderBook,
         fields: List<NameField> = DEFAULT_FIELDS,
-        /** 非空 = 只导这一个版本（ver.id），null = 整个槽 */
-        verId: String? = null,
+        requiredKeys: Set<String>,
         /** 全库稿件（用于解析制品原稿的角色名） */
         allArts: List<Art> = arts,
         /** 进度回调（IO 线程）：多选一次导几百个版本时要让用户看到在动 */
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
-    ): Result = withContext(Dispatchers.IO) {
+    ): Result = withContext(writer) {
         val items = plan(root, lib, arts, tax, folders, fields, allArts = allArts)
-            .let { all -> if (verId == null) all else all.filter { it.key.endsWith(":$verId") } }
+            .filter { it.key in requiredKeys }
+        if (items.mapTo(hashSetOf()) { it.key } != requiredKeys) {
+            return@withContext Result(error = "存在无法读取的版本，本次未导出")
+        }
         if (items.isEmpty()) return@withContext Result(error = "没有可导出的版本")
+        if (items.any { !it.src.isFile }) return@withContext Result(error = "原图缺失或尚未同步，本次未导出")
 
         val manifestFile = File(root, MANIFEST)
         val manifest = LinkedHashMap(readManifest(manifestFile))
@@ -465,8 +489,8 @@ object Mirror {
                 if (place(root, it2, fresh)) written++ else skipped++
                 // 改了标题/版本名 → 文件名变了，旧的那份要删掉，否则会一直留着
                 val prev = manifest[it2.key]
-                if (prev != null && prev != it2.rel) {
-                    val stillUsed = manifest.any { (k, v) -> k != it2.key && v == prev }
+                if (prev != null && !prev.equals(it2.rel, ignoreCase = true)) {
+                    val stillUsed = manifest.any { (k, v) -> k != it2.key && v.equals(prev, ignoreCase = true) }
                     if (!stillUsed) File(root, prev).takeIf { it.isFile }?.delete()
                 }
                 manifest[it2.key] = it2.rel
@@ -487,7 +511,7 @@ object Mirror {
                 )
             }
         }
-        writeManifest(manifestFile, manifest)
+        if (!writeManifest(manifestFile, manifest)) return@withContext Result(written, skipped, failed = failed, error = "相册清单保存失败，请重新核对")
         Result(written = written, skipped = skipped, failed = failed, failedPaths = failedPaths.toList())
     }
 
@@ -514,7 +538,7 @@ object Mirror {
         for (item in items) {
             if (shouldStop()) break
             val dst = File(root, item.rel)
-            if (!dst.isFile) {
+            if (!item.src.isFile || !dst.isFile) {
                 missing += item.rel
                 continue
             }
@@ -752,13 +776,14 @@ object Mirror {
         forceOverwriteRels: Set<String> = emptySet(),
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
         shouldStop: () -> Boolean = { false },
-    ): Result = withContext(Dispatchers.IO) {
+    ): Result = withContext(writer) {
         runCatching { Gallery.tidy(ctx, root) }
         reconcileManifest(root)
 
         val items = runCatching { planWithPolicies(root, lib, arts, tax, folders, fields, policies) }
             .getOrElse { return@withContext Result(error = it.message ?: "规划失败") }
 
+        if (items.any { !it.src.isFile }) return@withContext Result(error = "原图缺失或尚未同步，本次未导出")
         val disabledArtIds = arts.filter { a ->
             effectivePolicy(folderKeyOf(a), a.kind == ArtKind.NonArt, policies) == MirrorFolderPolicy.EXCLUDE
         }.mapTo(HashSet()) { it.id }
@@ -781,21 +806,13 @@ object Mirror {
             }
             runCatching {
                 val forceOv = it2.rel in forceOverwriteRels || it2.rel.replace('\\', '/') in forceOverwriteRels
-                val copied = if (forceOv) {
-                    val dst = File(root, it2.rel)
-                    dst.parentFile?.mkdirs()
-                    it2.src.copyTo(dst, overwrite = true)
-                    fresh.add(dst.absolutePath)
-                    Dates.epochMillis(it2.date)?.let { ms -> dst.setLastModified(ms + it2.seq * 1000L) }
-                    true
-                } else {
-                    place(root, it2, fresh)
-                }
+                val copied = place(root, it2, fresh, forceOv)
                 if (copied) written++ else skipped++
                 next[it2.key] = it2.rel
             }.onFailure {
                 failed++
                 failedPaths += it2.rel
+                old[it2.key]?.let { next[it2.key] = it }
             }
             if (idx % 20 == 0 || idx == items.lastIndex) onProgress?.invoke(idx + 1, items.size)
         }
@@ -865,8 +882,8 @@ object Mirror {
             }
         }
 
-        writeManifest(manifestFile, next)
-        Result(written, skipped, removed, failed, failedPaths = failedPaths.toList())
+        val saved = writeManifest(manifestFile, next)
+        Result(written, skipped, removed, failed, error = if (saved) null else "相册清单保存失败，请重新核对", failedPaths = failedPaths.toList())
     }
 
     /** 直接删除指定相对路径列表（不进系统最近删除），同步清理账本、空目录与 MediaStore */
@@ -989,10 +1006,10 @@ object Mirror {
         }.getOrDefault(emptyMap())
     }
 
-    private fun writeManifest(f: File, map: Map<String, String>) {
+    private fun writeManifest(f: File, map: Map<String, String>): Boolean {
         val o = JSONObject()
         map.forEach { (k, v) -> o.put(k, v) }
-        writeJsonAtomic(f, o)
+        return writeJsonAtomic(f, o)
     }
 
     /** 去掉文件名里的非法字符，压掉多余空格 */

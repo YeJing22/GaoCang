@@ -92,6 +92,8 @@ fun ProfileScreen(
     trashSlots: Int = 0,
     trashVersions: Int = 0,
     onOpenTrash: () -> Unit = {},
+    onOpenQuarantine: () -> Unit = {},
+    quarantineTick: Int = 0,
     onOpenHistory: () -> Unit = {},
     onOpenDoctor: () -> Unit = {},
     onOpenSimilar: () -> Unit = {},
@@ -316,12 +318,41 @@ fun ProfileScreen(
                 }
             }
 
-            SectionLabel("设置与导出")
+            SectionLabel("显示偏好")
             SubGroupCard {
                 SettingRow(
                     "主题配色",
                     trailing = { ValuePill("${themePreset.label} ›") },
                     onClick = { subPage = ProfileSub.Theme },
+                )
+                HairLine(color = OutlineSoft)
+                val displaySummary = buildList {
+                    if (!showCardTitle) add("隐藏标题")
+                    if (hidePrices) add("隐藏金额")
+                    if (!showFilmstrip) add("关胶片条")
+                    if (expandVersions) add("摊开版本")
+                }.joinToString(" · ").ifEmpty { "默认" }
+                SettingRow(
+                    "卡片与列表显示",
+                    sub = "标题 / 金额 / 胶片条 / 摊开版本",
+                    trailing = { ValuePill("$displaySummary ›") },
+                    onClick = onOpenCardDisplay,
+                )
+                HairLine(color = OutlineSoft)
+                SettingRow(
+                    "详情页自动播放 GIF",
+                    trailing = { CompactSwitch(checked = autoPlayGif) },
+                    onClick = { onAutoPlayGif(!autoPlayGif) },
+                )
+            }
+
+            SectionLabel("录入与分类")
+            SubGroupCard {
+                SettingRow(
+                    "屏幕取字",
+                    sub = "无障碍服务 · 手动点悬浮球读一次",
+                    trailing = { ValuePill(if (senseOn) "已开启 ›" else "未开启 ›") },
+                    onClick = { subPage = ProfileSub.ScreenSense },
                 )
                 HairLine(color = OutlineSoft)
                 SettingRow(
@@ -339,14 +370,10 @@ fun ProfileScreen(
                     },
                     onClick = { subPage = ProfileSub.TagGapRules },
                 )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "屏幕取字",
-                    sub = "无障碍服务 · 手动点悬浮球读一次",
-                    trailing = { ValuePill(if (senseOn) "已开启 ›" else "未开启 ›") },
-                    onClick = { subPage = ProfileSub.ScreenSense },
-                )
-                HairLine(color = OutlineSoft)
+            }
+
+            SectionLabel("相册同步")
+            SubGroupCard {
                 SettingRow(
                     "相册与导出",
                     sub = "按文件夹分目录摊开，一个版本一张",
@@ -362,28 +389,9 @@ fun ProfileScreen(
                     },
                     onClick = { subPage = ProfileSub.AlbumExport },
                 )
-                HairLine(color = OutlineSoft)
-                SettingRow(
-                    "详情页自动播放 GIF",
-                    trailing = { CompactSwitch(checked = autoPlayGif) },
-                    onClick = { onAutoPlayGif(!autoPlayGif) },
-                )
-                HairLine(color = OutlineSoft)
-                val displaySummary = buildList {
-                    if (!showCardTitle) add("隐藏标题")
-                    if (hidePrices) add("隐藏金额")
-                    if (!showFilmstrip) add("关胶片条")
-                    if (expandVersions) add("摊开版本")
-                }.joinToString(" · ").ifEmpty { "默认" }
-                SettingRow(
-                    "卡片与列表显示",
-                    sub = "标题 / 金额 / 胶片条 / 摊开版本",
-                    trailing = { ValuePill("$displaySummary ›") },
-                    onClick = onOpenCardDisplay,
-                )
             }
 
-            SectionLabel("数据与维护")
+            SectionLabel("历史与恢复")
             SubGroupCard {
                 SettingRow(
                     "操作历史",
@@ -409,7 +417,10 @@ fun ProfileScreen(
                     enabled = root != null,
                     onClick = if (root != null) onOpenTrash else null,
                 )
-                HairLine(color = OutlineSoft)
+            }
+
+            SectionLabel("索引与维护")
+            SubGroupCard {
                 SettingRow(
                     "视觉识别与索引",
                     sub = "色卡找图与离线 OCR 图上文字识别",
@@ -609,7 +620,7 @@ fun ProfileScreen(
                                     else -> "¥2,880"
                                 },
                                 style = T.titleSm,
-                                color = Amber,
+                                color = Accent,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.weight(1f))
@@ -628,7 +639,7 @@ fun ProfileScreen(
                     ProfileMiniBadge("次要", Accent, AccentC)
                     ProfileMiniBadge("常规", OnMid, CHigh)
                     ProfileMiniBadge("删除", Warn, WarnC)
-                    ProfileMiniBadge("¥ 价格", Amber, AmberC)
+                    ProfileMiniBadge("¥ 价格", Accent, AccentC)
                     ProfileMiniBadge("推断", Mint, MintC)
                 }
             }
@@ -975,6 +986,11 @@ fun ProfileScreen(
             var diskTick by remember { mutableIntStateOf(0) }
             var confirmCleanExtra by remember { mutableStateOf<List<String>?>(null) }
             var cleaningExtra by remember { mutableStateOf(false) }
+            var confirmTemp by remember { mutableStateOf<TempExport.Stats?>(null) }
+            var clearingTemp by remember { mutableStateOf(false) }
+            val tempStats by produceState(TempExport.Stats(), diskTick) {
+                value = TempExport.stats(ctx)
+            }
 
             // 每次进入「相册与导出」自动轻量对账：剔除已被手动删除的文件记录，确保进度与统计真实反映磁盘现状
             androidx.compose.runtime.LaunchedEffect(root, diskTick) {
@@ -1141,6 +1157,36 @@ fun ProfileScreen(
                         trailing = { CompactSwitch(checked = mirrorAutoCleanExtra) },
                         onClick = { onMirrorAutoCleanExtra(!mirrorAutoCleanExtra) },
                     )
+                    HairLine(color = OutlineSoft)
+                    SettingRow(
+                        "清空临时导出副本",
+                        sub = "只清理本机登记在「Pictures/${TempExport.DIR_NAME}」下的置顶发图副本（物理直删，不进最近删除）",
+                        trailing = {
+                            ValuePill(
+                                when {
+                                    clearingTemp -> "清理中…"
+                                    tempStats.count > 0 -> "${tempStats.count} 张 · ${TempExport.formatBytes(tempStats.totalBytes)}"
+                                    else -> "暂无副本"
+                                }
+                            )
+                        },
+                        enabled = !clearingTemp && tempStats.count > 0,
+                        onClick = if (!clearingTemp && tempStats.count > 0) ({ confirmTemp = tempStats }) else null,
+                    )
+                }
+                confirmTemp?.let { confirmed ->
+                    TempClearDialog(confirmed, dismiss = { confirmTemp = null }) {
+                        clearingTemp = true
+                        scope.launch {
+                            try {
+                                val removed = TempExport.clearConfirmed(ctx, confirmed)
+                                toast(ctx, "已清理 $removed 张，保留 ${confirmed.count - removed} 张")
+                            } finally {
+                                clearingTemp = false
+                                diskTick++
+                            }
+                        }
+                    }
                 }
 
                 SectionLabel("镜像清单 · meta/mirror.json")
@@ -1397,12 +1443,12 @@ fun ProfileScreen(
         }
 
         ProfileSub.Maintenance -> {
-            val quarantineStats by produceState(0 to 0L, root, purgeTick) {
+            val quarantineStats by produceState(0 to 0L, root, purgeTick, quarantineTick) {
                 value = withContext(Dispatchers.IO) {
                     val dir = root?.let { File(it, "blobs/.trash") }
                     if (dir == null || !dir.isDirectory) 0 to 0L
                     else {
-                        val files = dir.walkTopDown().filter { it.isFile }.toList()
+                        val files = dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.toList()
                         files.size to files.sumOf { it.length() }
                     }
                 }
@@ -1433,11 +1479,16 @@ fun ProfileScreen(
                     )
                     HairLine(color = OutlineSoft)
                     SettingRow(
-                        "清空隔离区",
-                        sub = "上一项移过去的文件，删了就找不回来",
-                        trailing = { ValuePill("彻底删除 ›", warn = quarantineStats.first > 0) },
+                        "隔离区",
+                        sub = "预览已隔离图片、查看来源、搬回稿库或彻底删除",
+                        trailing = {
+                            ValuePill(
+                                if (quarantineStats.first > 0) "${quarantineStats.first} 张 ›" else "查看 ›",
+                                warn = quarantineStats.first > 0,
+                            )
+                        },
                         enabled = root != null && lib != null && !demo,
-                        onClick = if (root != null && lib != null && !demo) { { showPurgeDelete = true } } else null,
+                        onClick = if (root != null && lib != null && !demo) onOpenQuarantine else null,
                     )
                     HairLine(color = OutlineSoft)
                     SettingRow(
@@ -1474,7 +1525,7 @@ fun ProfileScreen(
                         )
                     }
                     Spacer(Modifier.height(2.dp))
-                    Text("移到隔离区后文件放在 blobs/.trash/，随时可以搬回来。", style = T.micro, color = Muted)
+                    Text("移到隔离区后可在「隔离区」里随时预览、查看来源并一键搬回稿库。", style = T.micro, color = Muted)
                     if (root != null && lib != null && !demo) {
                         Spacer(Modifier.height(4.dp))
                         FlowRow(
@@ -1482,8 +1533,11 @@ fun ProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ChipPill("扫描并隔离无效图", selected = true) { showPurge = true }
+                            ChipPill(
+                                if (quarantineStats.first > 0) "查看隔离区 (${quarantineStats.first})" else "查看隔离区",
+                            ) { onOpenQuarantine() }
                             if (quarantineStats.first > 0) {
-                                ChipPill("彻底删除隔离区") { showPurgeDelete = true }
+                                ChipPill("清空隔离区") { showPurgeDelete = true }
                             }
                         }
                     }

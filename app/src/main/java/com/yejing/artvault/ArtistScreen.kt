@@ -81,7 +81,7 @@ import com.yejing.artvault.ui.component.RoundIconButton
  * 名字、主页都从实体来，**改名只改实体**（旧名自动进别名），一件稿都不用重写。
  */
 @Composable
-fun ArtistScreen(
+internal fun ArtistScreen(
     artistId: String,
     root: File?,
     folders: FolderBook,
@@ -102,6 +102,8 @@ fun ArtistScreen(
     onAddVersion: (String) -> Unit,
     onManageVersions: (String) -> Unit,
     onEdit: (Art) -> Unit,
+    restoreIds: Set<String>? = null,
+    onRestored: () -> Unit = {},
     onAssign: (List<Art>) -> Unit = {},
     onMerge: (List<Art>) -> Unit = {},
     onDelete: (List<Art>) -> Unit,
@@ -117,7 +119,7 @@ fun ArtistScreen(
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
     onFilterWorld: (String) -> Unit = {},
-    savedScrolls: MutableMap<String, Int> = remember { HashMap() },
+    gridSession: GridSession,
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
@@ -159,6 +161,12 @@ fun ArtistScreen(
     val selection = drag.selected
     val selecting = drag.inSelectionMode
     LaunchedEffect(mine) { drag.reconcile(mine) }
+    LaunchedEffect(restoreIds) {
+        val ids = restoreIds ?: return@LaunchedEffect
+        val remaining = mine.filter { it.id in ids }
+        if (remaining.isEmpty()) drag.disableSelectionMode() else drag.updateSelected(remaining)
+        onRestored()
+    }
 
     BackHandler(enabled = selecting) { drag.disableSelectionMode() }
     BackHandler(enabled = !selecting) {
@@ -352,6 +360,7 @@ fun ArtistScreen(
                                     if (drag.isSelected(art)) drag.removeSelected(art)
                                     else drag.addSelected(art)
                                 } else {
+                                    gridSession.open(mine, art.id, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
                                     onOpenId(art.id)
                                 }
                             },
@@ -372,7 +381,7 @@ fun ArtistScreen(
     if (selecting) {
         val openPoster = LocalOpenPoster.current
         SelectionActions(
-            count = selection.size,
+            targets = selection,
             onAssign = { onAssign(selection) },
             onMerge = { onMerge(selection) },
             onDelete = { onDelete(selection) },
@@ -382,24 +391,25 @@ fun ArtistScreen(
         )
     }
 
-    val artistDetailSnap = if (openId != null && mine.any { it.id == openId }) openId else null
+    val detailItems = gridSession.detailItems(mine, openId, gridState) { onOpenId(null) }
+    val artistDetailSnap = if (openId != null && detailItems.any { it.id == openId }) openId else null
     AppSlidePageHost(
         target = artistDetailSnap,
         keyOf = { "artistDetail" },
         modifier = Modifier.fillMaxSize(),
     ) { snapArtId ->
         val did = openId ?: snapArtId
-        val openIdx = mine.indexOfFirst { it.id == did }
-        if (openIdx >= 0 && mine.isNotEmpty()) {
+        val openIdx = detailItems.indexOfFirst { it.id == did }
+        if (openIdx >= 0 && detailItems.isNotEmpty()) {
             DetailScreen(
-                arts = mine,
+                arts = detailItems,
                 lib = lib,
                 tax = tax,
                 names = names,
                 root = root,
                 folders = folders,
                 rangeLabel = "画师: ${entity?.name ?: "未知"}",
-                startIndex = openIdx.coerceIn(0, mine.lastIndex),
+                startIndex = openIdx.coerceIn(0, detailItems.lastIndex),
                 onAddVersion = onAddVersion,
                 onEdit = onEdit,
                 onDelete = { a -> onDelete(listOf(a)) },
@@ -419,7 +429,7 @@ fun ArtistScreen(
                 onOpenArtist = onOpenArtist,
                 onFilterTag = onFilterTag,
                 onFilterWorld = onFilterWorld,
-                savedScrolls = savedScrolls,
+                session = gridSession.detail,
                 onMoveVersionsToArt = onMoveVersionsToArt,
             )
         } else if (openId != null) {

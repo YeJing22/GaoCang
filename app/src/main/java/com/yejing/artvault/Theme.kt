@@ -108,50 +108,50 @@ enum class ThemePreset(
         ),
     ),
 
-    MistBlue(
-        id = "mist_blue",
-        label = "晴岚雾蓝",
-        sub = "浅色 · 雾灰蓝底 + 晴岚靛蓝",
+    SageMist(
+        id = "sage_mist",
+        label = "松烟青雾",
+        sub = "浅色 · 温和灰绿底 + 松青碧",
         palette = ThemePalette(
             isDark = false,
-            ink = Color(0xFFDCE4EE),
-            cardBg = Color(0xFFE9EFF6),
-            cHigh = Color(0xFFD2DCE9),
-            outline = Color(0xFFBAC7D8),
-            outlineSoft = Color(0xFFCBD5E3),
-            paper = Color(0xFF182233),
-            onMid = Color(0xFF44536B),
-            muted = Color(0xFF6E7E96),
-            accent = Color(0xFF3E62C4),
-            accentC = Color(0xFFD4E0F5),
-            accentC2 = Color(0xFFAFC4EA),
+            ink = Color(0xFFEEF2EF),
+            cardBg = Color(0xFFF9FBF9),
+            cHigh = Color(0xFFE2EAE5),
+            outline = Color(0xFFCBD7D0),
+            outlineSoft = Color(0xFFDCE5DF),
+            paper = Color(0xFF182622),
+            onMid = Color(0xFF475C55),
+            muted = Color(0xFF758A83),
+            accent = Color(0xFF2B7A68),
+            accentC = Color(0xFFDDEEE9),
+            accentC2 = Color(0xFFB5D8CE),
             onAccent = Color(0xFFFFFFFF),
-            lilac = Color(0xFF6A5EC9),
-            mint = Color(0xFF1F8A6E),
-            mintC = Color(0x1F1F8A6E),
-            warn = Color(0xFFC94B57),
-            warnC = Color(0x1CC94B57),
-            amber = Color(0xFFB47222),
-            amberC = Color(0x1AB47222),
-            ink60 = Color(0x94141C2A),
-            ink50 = Color(0x80141C2A),
-            grip = Color(0xFFB3C1D4),
-            scrim = Color(0x73101824),
-            panelVeil = Color(0x66141C2A),
-            paper70 = Color(0xB3182233),
-            checkerA = Color(0xFFCFD9E6),
-            checkerB = Color(0xFFE2E9F2),
+            lilac = Color(0xFF6864C4),
+            mint = Color(0xFF248569),
+            mintC = Color(0x1F248569),
+            warn = Color(0xFFC94F4F),
+            warnC = Color(0x1EC94F4F),
+            amber = Color(0xFFC4712D),
+            amberC = Color(0x1AC4712D),
+            ink60 = Color(0x9414201C),
+            ink50 = Color(0x8014201C),
+            grip = Color(0xFFBCCBC3),
+            scrim = Color(0x73101A17),
+            panelVeil = Color(0x6614201C),
+            paper70 = Color(0xB3182622),
+            checkerA = Color(0xFFDFE7E2),
+            checkerB = Color(0xFFEEF3F0),
             rimBrush = Brush.verticalGradient(
                 0f to Color.White.copy(alpha = 0.55f),
-                1f to Color(0xFF182233).copy(alpha = 0.08f),
+                1f to Color(0xFF182622).copy(alpha = 0.08f),
             ),
             chartColors = listOf(
-                Color(0xFF3E62C4),
-                Color(0xFF1F8A6E),
-                Color(0xFFB47222),
-                Color(0xFF667791),
-                Color(0xFFB66D63),
-                Color(0xFF448CA6),
+                Color(0xFF2B7A68),
+                Color(0xFF3A8A94),
+                Color(0xFFC4712D),
+                Color(0xFF6C827B),
+                Color(0xFFB86D62),
+                Color(0xFF5F79B5),
             ),
         ),
     ),
@@ -256,8 +256,10 @@ enum class ThemePreset(
     ;
 
     companion object {
-        fun fromId(id: String?): ThemePreset =
-            entries.firstOrNull { it.id == id } ?: WarmPaper
+        fun fromId(id: String?): ThemePreset = when (id) {
+            "mist_blue" -> SageMist
+            else -> entries.firstOrNull { it.id == id } ?: WarmPaper
+        }
     }
 }
 

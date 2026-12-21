@@ -93,12 +93,13 @@ internal fun SpringModalDialog(
 @Composable
 fun DeleteConfirmCard(
     count: Int,
+    versionCount: Int? = null,
     sample: List<String>,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     AppDialogCard(
-        title = "删除 $count 件稿子？",
+        title = if (versionCount == null) "删除 $count 件稿子？" else "移入回收站 · $count 件共 $versionCount 版？",
         confirmText = "删除",
         onConfirm = onConfirm,
         confirmColor = Warn,

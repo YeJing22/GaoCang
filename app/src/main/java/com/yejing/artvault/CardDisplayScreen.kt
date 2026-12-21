@@ -42,6 +42,8 @@ import com.yejing.artvault.ui.component.SectionLabel
  */
 @Composable
 fun CardDisplayScreen(
+    columns: Int,
+    onColumns: (Int) -> Unit,
     showCardTitle: Boolean,
     onShowCardTitle: (Boolean) -> Unit,
     hidePrices: Boolean,
@@ -88,6 +90,12 @@ fun CardDisplayScreen(
                 .padding(horizontal = 16.dp),
         ) {
             // 实时预览区
+            SectionLabel("稿库列数")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(2, 3).forEach { count ->
+                    com.yejing.artvault.ui.component.ChipPill("${count}列", selected = columns == count) { onColumns(count) }
+                }
+            }
             SectionLabel("实时预览")
             Box(
                 Modifier
@@ -124,7 +132,7 @@ fun CardDisplayScreen(
                             Text(
                                 if (hidePrices) "¥****" else "¥320",
                                 style = T.num,
-                                color = if (hidePrices) Muted else Amber,
+                                color = if (hidePrices) Muted else Accent,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -341,7 +349,7 @@ private fun PreviewArtMiniCard(
                     Text(
                         priceText,
                         style = T.micro,
-                        color = if (hidePrices) Muted else Amber,
+                        color = if (hidePrices) Muted else Accent,
                         maxLines = 1,
                         softWrap = false,
                     )

@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yejing.artvault.ui.component.GI
@@ -169,6 +170,8 @@ fun DoctorScreen(
     onClose: () -> Unit,
     /** 清完悬空引用或校正尺寸后刷新外部库 */
     onChanged: () -> Unit,
+    /** 点击明细中的稿件超链接，直接跳转至该稿件详情页 */
+    onOpenArt: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -435,14 +438,30 @@ fun DoctorScreen(
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         list.forEach { issue ->
-                                            Text(
-                                                "· ${issue.detail}",
-                                                style = T.micro,
-                                                color = Muted,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(top = 4.dp),
-                                            )
+                                            val aid = issue.artId
+                                            if (aid != null) {
+                                                Text(
+                                                    "· ${issue.detail}",
+                                                    style = T.micro.copy(textDecoration = TextDecoration.Underline),
+                                                    color = Accent,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable { onOpenArt(aid) }
+                                                        .padding(vertical = 4.dp),
+                                                )
+                                            } else {
+                                                Text(
+                                                    "· ${issue.detail}",
+                                                    style = T.micro,
+                                                    color = Muted,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 4.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

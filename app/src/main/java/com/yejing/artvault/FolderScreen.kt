@@ -75,7 +75,7 @@ import java.io.File
  * [folderId] 为 null = 「未分类」（`folder_id` 为空），只能浏览，没有改名/删除。
  */
 @Composable
-fun FolderScreen(
+internal fun FolderScreen(
     folderId: String?,
     root: File?,
     folders: FolderBook,
@@ -92,6 +92,8 @@ fun FolderScreen(
     onOpenId: (String?) -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
+    restoreIds: Set<String>? = null,
+    onRestored: () -> Unit = {},
     onAssign: (List<Art>) -> Unit,
     onMerge: (List<Art>) -> Unit,
     onDelete: (List<Art>) -> Unit,
@@ -110,7 +112,7 @@ fun FolderScreen(
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
     onFilterWorld: (String) -> Unit = {},
-    savedScrolls: MutableMap<String, Int> = remember { HashMap() },
+    gridSession: GridSession,
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
@@ -145,11 +147,17 @@ fun FolderScreen(
 
     // 排序/筛选一变，LazyGrid 会锚定旧 key 飞到末尾——和稿库一样强制回顶，顺带清掉选择
     LaunchedEffect(filter) {
-        gridState.scrollToItem(0)
         drag.disableSelectionMode()
+        gridState.scrollToItem(0)
     }
     // 赋值/删除之后列表变了：按 id 对一遍，顺带换成新实例（同稿库）
     LaunchedEffect(shown) { drag.reconcile(shown) }
+    LaunchedEffect(restoreIds) {
+        val ids = restoreIds ?: return@LaunchedEffect
+        val remaining = shown.filter { it.id in ids }
+        if (remaining.isEmpty()) drag.disableSelectionMode() else drag.updateSelected(remaining)
+        onRestored()
+    }
 
     // 多选时返回键先退选择，再退页面（两个 BackHandler 互斥，避免抢彼此的返回）
     BackHandler(enabled = selecting) { drag.disableSelectionMode() }
@@ -252,12 +260,18 @@ fun FolderScreen(
                     }
                 } else {
                     val hidePrices = LocalHidePrices.current
+                    val exportDirLabel = if (folder?.isNonArt == true) {
+                        "非稿件 · 导出目录「${folder.name}」"
+                    } else {
+                        "导出目录「${folder?.name ?: "未分类"}」"
+                    }
                     Text(
                         buildList {
                             // 有筛选时先说「筛出几件」，否则容易以为文件夹里只剩这么点
                             if (shown.size != mine.size) add("筛出 ${shown.size} / ${mine.size} 件")
                             else add("${mine.size} 件")
                             if (priced.isNotEmpty()) add("合计 ${if (hidePrices) "¥****" else "¥${priced.sum()}"}")
+                            add(exportDirLabel)
                         }.joinToString("  ·  "),
                         style = T.label,
                         color = Muted,
@@ -343,6 +357,7 @@ fun FolderScreen(
                                     if (drag.isSelected(art)) drag.removeSelected(art)
                                     else drag.addSelected(art)
                                 } else {
+                                    gridSession.open(shown, art.id, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
                                     onOpenId(art.id)
                                 }
                             },
@@ -374,7 +389,7 @@ fun FolderScreen(
     if (selecting) {
         val openPoster = LocalOpenPoster.current
         SelectionActions(
-            count = selection.size,
+            targets = selection,
             onAssign = { onAssign(selection) },
             onMerge = { onMerge(selection) },
             onDelete = { onDelete(selection) },
@@ -384,24 +399,25 @@ fun FolderScreen(
         )
     }
 
-    val folderDetailSnap = if (openId != null && shown.any { it.id == openId }) openId else null
+    val detailItems = gridSession.detailItems(shown, openId, gridState) { onOpenId(null) }
+    val folderDetailSnap = if (openId != null && detailItems.any { it.id == openId }) openId else null
     AppSlidePageHost(
         target = folderDetailSnap,
         keyOf = { "folderDetail" },
         modifier = Modifier.fillMaxSize(),
     ) { snapArtId ->
         val did = openId ?: snapArtId
-        val openPos = shown.indexOfFirst { it.id == did }
-        if (openPos >= 0 && shown.isNotEmpty()) {
+        val openPos = detailItems.indexOfFirst { it.id == did }
+        if (openPos >= 0 && detailItems.isNotEmpty()) {
             DetailScreen(
-                arts = shown,
+                arts = detailItems,
                 lib = lib,
                 tax = tax,
                 names = names,
                 root = root,
                 folders = folders,
                 rangeLabel = "文件夹: ${folder?.name ?: "未分类"}",
-                startIndex = openPos.coerceIn(0, shown.lastIndex),
+                startIndex = openPos.coerceIn(0, detailItems.lastIndex),
                 onAddVersion = onAddVersion,
                 onEdit = onEdit,
                 onDelete = { a -> onDelete(listOf(a)) },
@@ -421,7 +437,7 @@ fun FolderScreen(
                 onOpenArtist = onOpenArtist,
                 onFilterTag = onFilterTag,
                 onFilterWorld = onFilterWorld,
-                savedScrolls = savedScrolls,
+                session = gridSession.detail,
                 onMoveVersionsToArt = onMoveVersionsToArt,
             )
         } else if (openId != null) {

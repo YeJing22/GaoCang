@@ -1214,9 +1214,13 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                     dateStr.trim().takeIf { it.isNotEmpty() }?.let { add("• 收稿时间 → $it") }
                 }.joinToString("\n")
                 val snapPatch = draftPatch
+                val clearSplitCount = countBatchSplitClears(pickedArts, snapPatch, state.artists)
+                val splitWarn = if (clearSplitCount > 0) {
+                    "\n\n⚠ 注意：本次修改画师或单件价格将清除 $clearSplitCount 件合作稿的既有分账（画师集合与总价均未变的稿件会自动保留分账）。"
+                } else ""
                 state.requestConfirm(
                     title = "确认批量修改 ${ids.size} 件条目",
-                    message = "即将对所选 ${ids.size} 件条目应用以下修改：\n$summaryLines\n\n未选字段保持原值不动，修改后可按 Ctrl+Z 一键撤销。",
+                    message = "即将对所选 ${ids.size} 件条目应用以下修改：\n$summaryLines$splitWarn\n\n未选字段保持原值不动，修改后可按 Ctrl+Z 一键撤销。",
                     confirmLabel = "确认应用 (${ids.size} 件)",
                 ) {
                     state.applyBatchAssign(ids, snapPatch)
@@ -1322,5 +1326,33 @@ private fun BatchModeChips(mode: FieldMode, onChange: (FieldMode) -> Unit) {
         DChip("移除", mode == FieldMode.Remove) { onChange(FieldMode.Remove) }
         DChip("覆盖", mode == FieldMode.Replace) { onChange(FieldMode.Replace) }
         DChip("清空", mode == FieldMode.Clear, excluded = mode == FieldMode.Clear) { onChange(FieldMode.Clear) }
+    }
+}
+
+/** 统计本次批量修改会清空既有合作分账的稿件数量（与 core ArtworkCommands.applyPatch 口径完全一致） */
+internal fun countBatchSplitClears(
+    arts: List<Art>,
+    patch: AssignPatch,
+    artists: com.yejing.artvault.ArtistBook,
+): Int {
+    val artistNames = (patch.artists ?: listOfNotNull(patch.artist))
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+    val touchesArtist = patch.selfMade == true || patch.artists != null || patch.artist != null
+    val hasNewArtist = touchesArtist && patch.selfMade != true && artistNames.any { artists.byName(it) == null }
+    val targetArtistIds = if (touchesArtist && patch.selfMade != true && !hasNewArtist) {
+        artistNames.mapNotNull { artists.byName(it)?.id }.toSet()
+    } else emptySet()
+
+    return arts.count { a ->
+        if (a.kind != ArtKind.Artwork || a.artistPrices.isEmpty()) return@count false
+        val artistClears = when {
+            patch.selfMade == true -> true
+            patch.artists != null || patch.artist != null ->
+                hasNewArtist || targetArtistIds != a.allArtistIds.toSet()
+            else -> false
+        }
+        val priceClears = patch.priceTotal != null && a.priceTotal != patch.priceTotal
+        artistClears || priceClears
     }
 }

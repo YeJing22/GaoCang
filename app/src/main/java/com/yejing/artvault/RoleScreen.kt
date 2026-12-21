@@ -87,6 +87,15 @@ private sealed interface RoleInnerSnap {
     }
 }
 
+// Root 按库和角色持有。临时进入多选或打开批量编辑不改变用户的折叠偏好。
+internal class RolePageState {
+    val grid = GridSession()
+    val selectedTag = mutableStateOf<String?>(null)
+    val showExtra = mutableStateOf(false)
+    val extrasCollapsed = mutableStateOf(false)
+    val outfitsCollapsed = mutableStateOf(false)
+}
+
 /**
  * 单个角色的独立页面。
  *
@@ -94,7 +103,7 @@ private sealed interface RoleInnerSnap {
  * 以及这个角色的稿件浏览都在这里，不再从角色库弹轻量对话框。
  */
 @Composable
-fun RoleScreen(
+internal fun RoleScreen(
     roleId: String,
     root: File?,
     folders: FolderBook,
@@ -116,7 +125,10 @@ fun RoleScreen(
     onAddVersion: (String) -> Unit,
     onManageVersions: (String) -> Unit,
     onEdit: (Art) -> Unit,
-    onAssign: (List<Art>) -> Unit = {},
+    restoreIds: Set<String>? = null,
+    onRestored: () -> Unit = {},
+    pageState: RolePageState,
+    onAssign: (List<Art>) -> Unit,
     onMerge: (List<Art>) -> Unit = {},
     onDelete: (List<Art>) -> Unit,
     onExport: (List<Art>) -> Unit = {},
@@ -131,7 +143,7 @@ fun RoleScreen(
     onOpenArtist: (String) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
     onFilterWorld: (String) -> Unit = {},
-    savedScrolls: MutableMap<String, Int> = remember { HashMap() },
+    gridSession: GridSession,
     petLabel: String = "附属",
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
     onOpenRoleGraph: (String) -> Unit = {},
@@ -146,7 +158,7 @@ fun RoleScreen(
         return
     }
 
-    var selectedTag by remember(roleId) { mutableStateOf<String?>(null) }
+    var selectedTag by pageState.selectedTag
     var menuOpen by remember(roleId) { mutableStateOf(false) }
     var renaming by remember(roleId) { mutableStateOf(false) }
     var confirmDelete by remember(roleId) { mutableStateOf(false) }
@@ -164,10 +176,10 @@ fun RoleScreen(
     val selection = drag.selected
     val selecting = drag.inSelectionMode
 
-    var showExtra by remember(roleId) { mutableStateOf(false) }
+    var showExtra by pageState.showExtra
     /** 折叠关系栏与设定图/服设栏，增大下方稿件网格的可滑动区域 */
-    var extrasCollapsed by remember(roleId) { mutableStateOf(false) }
-    var outfitsCollapsed by remember(roleId) { mutableStateOf(false) }
+    var extrasCollapsed by pageState.extrasCollapsed
+    var outfitsCollapsed by pageState.outfitsCollapsed
     fun hasRole(a: Art): Boolean = roleId in a.roleIds
     val counted = remember(arts, roleId) { arts.filter { hasRole(it) && it.counted } }
     val extra = remember(arts, roleId) { arts.filter { hasRole(it) && !it.counted } }
@@ -182,8 +194,8 @@ fun RoleScreen(
     // 换角色 / 切换筛选项时回顶并退出多选
     LaunchedEffect(roleId) { drag.disableSelectionMode() }
     LaunchedEffect(showExtra, selectedTag) {
-        gridState.scrollToItem(0)
         drag.disableSelectionMode()
+        gridState.scrollToItem(0)
     }
     val tags = remember(roleArts) {
         roleArts.flatMap { names.tagsOf(it.tagIds) }
@@ -197,6 +209,12 @@ fun RoleScreen(
         if (selectedTag == null) roleArts else roleArts.filter { selectedTag in names.tagsOf(it.tagIds) }
     }
     LaunchedEffect(shown) { drag.reconcile(shown) }
+    LaunchedEffect(restoreIds) {
+        val ids = restoreIds ?: return@LaunchedEffect
+        val remaining = shown.filter { it.id in ids }
+        if (remaining.isEmpty()) drag.disableSelectionMode() else drag.updateSelected(remaining)
+        onRestored()
+    }
 
     val target = tax.avatarTarget(role.id)
     val exclude = remember(tax) {
@@ -674,6 +692,7 @@ fun RoleScreen(
                                     if (drag.isSelected(art)) drag.removeSelected(art)
                                     else drag.addSelected(art)
                                 } else {
+                                    gridSession.open(shown, art.id, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
                                     onOpenId(art.id)
                                 }
                             },
@@ -694,7 +713,7 @@ fun RoleScreen(
     if (selecting) {
         val openPoster = LocalOpenPoster.current
         SelectionActions(
-            count = selection.size,
+            targets = selection,
             onAssign = { onAssign(selection) },
             onMerge = { onMerge(selection) },
             onDelete = { onDelete(selection) },
@@ -704,10 +723,11 @@ fun RoleScreen(
         )
     }
 
+    val detailItems = gridSession.detailItems(shown, openId, gridState) { onOpenId(null) }
     val roleInnerSnap: RoleInnerSnap? = when {
         cropUri != null && target != null -> RoleInnerSnap.AvatarCrop(cropUri!!)
         picking -> RoleInnerSnap.AvatarPick
-        openId != null && shown.any { it.id == openId } -> RoleInnerSnap.Detail(openId)
+        openId != null && detailItems.any { it.id == openId } -> RoleInnerSnap.Detail(openId)
         else -> null
     }
     AppSlidePageHost(
@@ -749,17 +769,17 @@ fun RoleScreen(
             }
             is RoleInnerSnap.Detail -> {
                 val did = openId ?: inner.activeArtId
-                val openIdx = shown.indexOfFirst { it.id == did }
-                if (openIdx >= 0 && shown.isNotEmpty()) {
+                val openIdx = detailItems.indexOfFirst { it.id == did }
+                if (openIdx >= 0 && detailItems.isNotEmpty()) {
                     DetailScreen(
-                        arts = shown,
+                        arts = detailItems,
                         lib = lib,
                         tax = tax,
                         names = names,
                         root = root,
                         folders = folders,
                         rangeLabel = "角色: ${role.name}",
-                        startIndex = openIdx.coerceIn(0, shown.lastIndex),
+                        startIndex = openIdx.coerceIn(0, detailItems.lastIndex),
                         onAddVersion = onAddVersion,
                         onEdit = onEdit,
                         onDelete = { a -> onDelete(listOf(a)) },
@@ -779,7 +799,7 @@ fun RoleScreen(
                         onOpenArtist = onOpenArtist,
                         onFilterTag = onFilterTag,
                         onFilterWorld = onFilterWorld,
-                        savedScrolls = savedScrolls,
+                        session = gridSession.detail,
                         onMoveVersionsToArt = onMoveVersionsToArt,
                     )
                 } else if (openId != null) {

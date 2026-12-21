@@ -107,7 +107,7 @@ fun Modifier.listDragSelect(
         }
     }
 
-    pointerInput(Unit) {
+    pointerInput(cellCount, padLeftPx, cellWidthPx) {
         // ── 为什么不再用 detectDragGesturesAfterLongPress ──
         //
         // 它的拖动阶段走通用 `drag(pointerId)`，只认两件事：这一帧能不能拿到该 pointer、

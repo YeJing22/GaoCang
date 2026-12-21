@@ -43,6 +43,7 @@ data class FolderBatchResult(
     val failed: Int,
     val firstError: String? = null,
     val cancelled: Boolean = false,
+    val createdIds: List<String> = emptyList(),
 )
 
 private val BASE_SCAN_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")

@@ -69,13 +69,16 @@ fun appImageLoader(ctx: Context): ImageLoader =
 /**
  * 多版本底部胶片条单图合成缓存：
  *
- * 将最多 4 张次版本缩略图在后台 IO 线程降采样后拼成单张 `260×64`（约 64KB）的 [ImageBitmap]，
- * 使每张多版本卡片从「4 个并发 AsyncImage + 4 层 Box/Clip/Border」降为「1 个轻量 Image」，
- * 彻底消除快速滑动网格时的 Compose 重组与 Coil 并发解码掉帧。
+ * 将最多 4 张次版本缩略图在后台 IO 线程降采样后拼成单张 `520×128`（约 260KB）的 [ImageBitmap]，
+ * 兼顾 2 列大卡 1:1 清晰度与 3/4 列超采样锐度，同时将每张多版本卡片从「4 个并发 AsyncImage + 4 层 Box/Clip/Border」
+ * 降为「1 个轻量 Image」，彻底消除快速滑动网格时的 Compose 重组与 Coil 并发解码掉帧。
  */
 internal object FilmstripCache {
-    // 最多缓存 240 条合成胶片条（~15 MB 峰值内存，命中后 0ms 直接绘制）
-    private val cache = object : LruCache<String, ImageBitmap>(240) {}
+    // 按字节限额缓存（上限 20 MB，约 78 条高分胶片条），避免 OOM 且切换列数零重解
+    private val cache = object : LruCache<String, ImageBitmap>(20 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
+    }
 
     fun getCached(key: String): ImageBitmap? = cache.get(key)
 
@@ -93,10 +96,10 @@ internal object FilmstripCache {
     private fun buildStripBitmap(files: List<File>): Bitmap? {
         val count = files.size.coerceAtMost(4)
         if (count <= 0) return null
-        // 固定 4 槽横条（宽 260px，高 64px，每格 58×58 + 间隔 6px），透明底仅在有图槽位绘制
-        val tile = 58
-        val gap = 6
-        val pad = 3
+        // 固定 4 槽横条（宽 520px，高 128px，每格 116×116 + 间隔 12px，与 260/64 严格等比）
+        val tile = 116
+        val gap = 12
+        val pad = 6
         val w = pad * 2 + tile * 4 + gap * 3
         val h = pad * 2 + tile
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -105,9 +108,9 @@ internal object FilmstripCache {
         val pBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x59FFFFFF
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = 3f
         }
-        val radius = 10f
+        val radius = 20f
         val path = Path()
         val rect = RectF()
         val matrix = Matrix()
@@ -156,7 +159,7 @@ internal object FilmstripCache {
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
     }

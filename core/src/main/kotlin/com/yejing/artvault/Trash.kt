@@ -71,6 +71,7 @@ class Trash(private val root: File) {
     private val liveDir: File get() = File(root, "meta/artworks")
 
     fun list(): List<TrashEntry> {
+        ArtworkCommands.recoverVersionTrash(root)
         val slots = (trashDir.listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray())
             .map { f ->
                 val art = runCatching { parseArt(f.readText()) }.getOrNull()
@@ -145,6 +146,7 @@ class Trash(private val root: File) {
      * 用于首页/「我的」角标，避免每次 `tick` 把回收站所有 JSON 全部反序列化一遍。
      */
     fun fastCounts(): Pair<Int, Int> {
+        ArtworkCommands.recoverVersionTrash(root)
         val slots = trashDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
         val vers = versionsDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
         return slots to vers
@@ -196,8 +198,67 @@ class Trash(private val root: File) {
         }.getOrDefault(false)
     }
 
-    /** 彻底删除：只删这条 JSON，图片文件不动 */
-    fun purge(e: TrashEntry): Boolean = runCatching { e.file.delete() }.getOrDefault(false)
+    /** 彻底删除：只删这条 JSON，图片文件不动；同步将原槽位/版本线索写入隔离区账本 */
+    fun purge(e: TrashEntry, reason: String = "回收站永久删除"): Boolean {
+        val hints = extractHints(e, reason)
+        val deleted = runCatching { e.file.delete() }.getOrDefault(false)
+        if (deleted && hints.isNotEmpty()) {
+            Purge.recordHints(root, hints)
+        }
+        return deleted
+    }
 
-    fun purgeAll(): Int = list().count { purge(it) }
+    fun purgeAll(): Int {
+        val entries = list()
+        val allHints = ArrayList<QuarantineHint>()
+        var count = 0
+        entries.forEach { e ->
+            val hints = extractHints(e, "清空回收站")
+            if (runCatching { e.file.delete() }.getOrDefault(false)) {
+                count++
+                allHints += hints
+            }
+        }
+        if (allHints.isNotEmpty()) {
+            Purge.recordHints(root, allHints)
+        }
+        return count
+    }
+
+    private fun extractHints(e: TrashEntry, reason: String): List<QuarantineHint> = when (e) {
+        is TrashEntry.Slot -> {
+            val art = e.t.art ?: return emptyList()
+            val title = art.title.ifBlank { null }
+            val why = if (e.t.viaMerge) "合并后原槽位清理" else reason
+            art.versions.mapNotNull { v ->
+                if (v.blob.isBlank()) null
+                else QuarantineHint(
+                    sha = v.blob,
+                    reason = why,
+                    artId = art.id,
+                    artTitle = title,
+                    versionLabel = v.label.ifBlank { null },
+                    w = v.w,
+                    h = v.h,
+                    hasAlpha = v.hasAlpha,
+                )
+            }
+        }
+        is TrashEntry.Version -> {
+            val v = e.v.ver
+            if (v.blob.isBlank()) emptyList()
+            else listOf(
+                QuarantineHint(
+                    sha = v.blob,
+                    reason = "$reason（单版本）",
+                    artId = e.v.artId,
+                    artTitle = e.v.artTitle.takeIf { it.isNotBlank() && it != "未命名" },
+                    versionLabel = v.label.ifBlank { null },
+                    w = v.w,
+                    h = v.h,
+                    hasAlpha = v.hasAlpha,
+                ),
+            )
+        }
+    }
 }

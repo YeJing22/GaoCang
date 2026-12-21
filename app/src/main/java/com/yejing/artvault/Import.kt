@@ -410,7 +410,7 @@ suspend fun appendVersions(
         return ImportResult(0, items.size, "写入失败：${it.message}", skipped)
     }
 
-    return ImportResult(done, failed, firstErr, skipped)
+    return ImportResult(done, failed, firstErr, skipped, appendedVersionIds = added.mapTo(hashSetOf()) { it.getString("id") })
 }
 
 /** 取一批图里最早的保存日期，用来预填收稿日期 */
@@ -471,49 +471,38 @@ fun findDuplicateConflicts(
     return hits
 }
 
-/**
- * 「删重并入库」前置清理：把冲突的既有重复项移入回收站（绝不删 blob）。
- * - 整槽只剩重复版本 → 整槽移入 `.trash/`；
- * - 槽内还有其它版本 → 仅摘除重复版本移入 `.trash/versions/`。
- */
-suspend fun removeDuplicateMatches(
+/** 先确认新稿或本次追加的版本确实可读。未提交、冲突或清理失败的旧版本都保留并报告。 */
+internal suspend fun ImportResult.cleanReplacedVersions(
     root: File,
-    hits: List<DupHit>,
-    tax: Taxonomy? = null,
-    /** 加版本场景下不删除目标槽自身 */
-    excludeArtId: String? = null,
-): Int {
-    val dupShasByArt = LinkedHashMap<String, Pair<Art, MutableSet<String>>>()
-    hits.forEach { hit ->
-        hit.matches.forEach { m ->
-            if (m.art.id == excludeArtId) return@forEach
-            val pair = dupShasByArt.getOrPut(m.art.id) { m.art to HashSet() }
-            pair.second.add(hit.sha)
+    matches: List<DupMatch>,
+    tax: Taxonomy?,
+    appendTarget: String? = null,
+): ImportResult {
+    if (matches.isEmpty() || done == 0) return this
+    val replacements = if (appendTarget == null) {
+        createdIds.flatMap { readSavedArt(root, it)?.versions.orEmpty() }
+    } else {
+        readSavedArt(root, appendTarget)?.versions.orEmpty().filter { it.id in appendedVersionIds }
+    }
+    val confirmed = replacements.filter { v ->
+        File(root, "blobs/${v.blob.take(2)}/${v.blob}.${v.ext}").isFile
+    }.mapTo(hashSetOf()) { it.blob }
+    var retained = 0
+    for ((id, group) in matches.groupBy { it.art.id }) {
+        if (id == appendTarget || id in createdIds) continue
+        val before = group.first().art
+        val candidates = group.distinctBy { it.verIndex }
+        val indices = candidates.filter { it.ver.blob in confirmed && before.versions.getOrNull(it.verIndex) == it.ver }
+            .mapTo(hashSetOf()) { it.verIndex }
+        val kept = before.versions.filterIndexed { index, _ -> index !in indices }
+        val ok = if (indices.isEmpty() || readSavedArt(root, id) != before) false
+        else if (kept.isEmpty()) ArtworkCommands.delete(root, listOf(id)).ok
+        else {
+            val edits = kept.map { v -> VerEdit(v.blob, v.label, v.id, v.id) }
+            ArtworkCommands.setVersions(root, id, edits, kept.indexOfFirst { it.isPrimary }.coerceAtLeast(0),
+                tax, before, allowDelete = true)
         }
+        retained += candidates.size - if (ok) indices.size else 0
     }
-    if (dupShasByArt.isEmpty()) return 0
-
-    val wholeSlotIds = ArrayList<String>()
-    var cleaned = 0
-    dupShasByArt.values.forEach { (art, dupShas) ->
-        val remaining = art.versions.filterNot { it.blob in dupShas }
-        if (remaining.isEmpty()) {
-            wholeSlotIds += art.id
-        } else {
-            val edits = remaining.mapIndexed { idx, v ->
-                VerEdit(
-                    blob = v.blob,
-                    label = v.label,
-                    uid = v.id.ifBlank { "${v.blob}_$idx" },
-                    id = v.id,
-                )
-            }
-            if (ArtworkCommands.setVersions(root, art.id, edits, 0, tax)) cleaned++
-        }
-    }
-    if (wholeSlotIds.isNotEmpty()) {
-        val res = ArtworkCommands.delete(root, wholeSlotIds)
-        cleaned += res.moved
-    }
-    return cleaned
+    return copy(retainedDuplicates = retained)
 }

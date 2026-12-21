@@ -7,8 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +27,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +45,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GuessDateHint
 import com.yejing.artvault.ui.component.DateTimeDialog
@@ -59,7 +58,6 @@ import java.io.File
 import java.time.LocalDate
 
 /** 修改一个已有槽的元数据。图片本身不动。 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditScreen(
     art: Art,
@@ -84,6 +82,7 @@ fun EditScreen(
      * 这是对的：用户必须点保存或放弃。
      */
     draft: SenseDraft? = null,
+    initialGap: Gap? = null,
     onBack: () -> Unit,
     onSaved: () -> Unit,
     onLinksChanged: () -> Unit = {},
@@ -93,7 +92,6 @@ fun EditScreen(
     val formScroll = rememberScrollState()
 
     val isArtwork = art.kind == ArtKind.Artwork
-    val userFolders = remember(folders.all) { folders.artworkFolders }
     val nonArtFolders = remember(folders.all) {
         folders.nonArtFolders.ifEmpty {
             folders.ensureSystem()
@@ -128,7 +126,11 @@ fun EditScreen(
     var selfMade by remember(art.id) {
         mutableStateOf(if (isArtwork && draft?.artist != null) false else art.selfMade)
     }
-    var showArtistPicker by remember(art.id) { mutableStateOf(false) }
+    var showArtistPicker by remember(art.id) { mutableStateOf(initialGap == Gap.NoArtist) }
+    val gapFocus = remember(art.id) { FocusRequester() }
+    LaunchedEffect(art.id) {
+        if (initialGap == Gap.NoTitle || (initialGap == Gap.NoPrice && isArtwork)) gapFocus.requestFocus()
+    }
     var showLinkPicker by remember(art.id) { mutableStateOf(false) }
     var platform by remember(art.id) {
         mutableStateOf((if (isArtwork) draft?.platform else null) ?: art.platform)
@@ -142,12 +144,12 @@ fun EditScreen(
     // 两次 Dates.now() 差一秒，一进页面就被判成"已改动"
     val date0 = remember(art.id) { art.receivedAt ?: Dates.now() }
     var date by remember(art.id) { mutableStateOf(draft?.receivedAt ?: date0) }
-    var showDatePicker by remember(art.id) { mutableStateOf(false) }
+    var showDatePicker by remember(art.id) { mutableStateOf(initialGap == Gap.NoTime && art.receivedAt.isNullOrBlank()) }
     /** 用户有没有手动改过日期。没改过就继承原来的「推断」标记 */
     var dateTouched by remember(art.id) { mutableStateOf(draft?.receivedAt != null) }
     // 叫 tagStr 不叫 tags：tags 已经是 TagBook 参数名，遮住它会把 ensure 传成字符串
     var tagStr by remember(art.id) { mutableStateOf(names.tagsOf(art.tagIds).joinToString(" ")) }
-    var showTagPicker by remember(art.id) { mutableStateOf(false) }
+    var showTagPicker by remember(art.id) { mutableStateOf(initialGap == Gap.NoTag) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     /** 类型转换弹窗：稿件 ↔ 非稿件 */
@@ -213,7 +215,6 @@ fun EditScreen(
         )
     }
 
-    val roles = tax.rolesOf(worldId)
     val v = art.primary
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
     val tagPool0 = remember(arts, tags) { tagPool(arts, tags) }
@@ -270,107 +271,9 @@ fun EditScreen(
                     )
                 }
 
-                if (tax.worlds.isEmpty()) {
-                    Spacer(Modifier.height(Space.l))
-                    Text(
-                        "还没有世界观和角色，可以先保存，也能现在去建。",
-                        style = T.label,
-                        color = Amber,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AmberC)
-                            .padding(13.dp),
-                    )
-                } else {
-                    Label("世界观")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        tax.worlds.forEach { w ->
-                            ChipPill(w.name, selected = worldId == w.id) {
-                                // 换世界观不清角色：角色可以跨世界观
-                                worldId = if (worldId == w.id) null else w.id
-                            }
-                        }
-                    }
-                }
-
-                // 角色：稿件与非稿件均可独立编辑
-                if (tax.roles.isNotEmpty()) {
-                    Label("角色（可多选，可跨世界观）")
-                    tax.worlds.forEach { w ->
-                        val rs = tax.rolesOf(w.id)
-                        if (rs.isNotEmpty()) {
-                            GroupHint(w.name)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                rs.forEach { r ->
-                                    ChipPill(r.name, selected = r.id in roleIds) {
-                                        roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val loose = tax.roles.filter { it.worldId == null }
-                    if (loose.isNotEmpty()) {
-                        GroupHint("未归入世界观")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            loose.forEach { r ->
-                                ChipPill(r.name, selected = r.id in roleIds) {
-                                    roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (isArtwork) {
-                    // 归档分类：导出时按它建一级文件夹，排除非稿件分类
-                    Label("文件夹")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        ChipPill("未分类", selected = folderId == null) { folderId = null }
-                        userFolders.forEach { f ->
-                            ChipPill(f.name, selected = folderId == f.id) {
-                                folderId = if (folderId == f.id) null else f.id
-                            }
-                        }
-                    }
-                    if (userFolders.isEmpty()) {
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            "还没有归档分类：在「分类 → 文件夹」里新建",
-                            style = T.micro,
-                            color = Muted,
-                        )
-                    }
-                } else {
-                    // 非稿件二级分类：制品 / 捏人 / 表格 / 自定义
-                    Label("二级分类（导出文件夹）")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        nonArtFolders.forEach { f ->
-                            ChipPill(f.name, selected = folderId == f.id) {
-                                folderId = f.id
-                            }
-                        }
-                    }
-                }
-
                 Label("标题")
-                Field(title, { title = it }, "留空则显示为「未命名」")
+                Field(title, { title = it }, "留空则显示为「未命名」",
+                    modifier = if (initialGap == Gap.NoTitle) Modifier.focusRequester(gapFocus) else Modifier)
 
                 if (isArtwork) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -392,21 +295,12 @@ fun EditScreen(
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label(if (isArtwork) "价格 ¥" else "类型")
+                        Label(if (isArtwork) "价格 ¥" else "非稿件分类")
                         if (isArtwork) {
-                            Field(price, { price = it.filter(Char::isDigit) }, "选填", KeyboardType.Number)
+                            Field(price, { price = it.filter(Char::isDigit) }, "选填", KeyboardType.Number,
+                                modifier = if (initialGap == Gap.NoPrice) Modifier.focusRequester(gapFocus) else Modifier)
                         } else {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(CardBg)
-                                    .padding(horizontal = 13.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text(folders.byId(folderId)?.name ?: "非稿件", style = T.bodySm, color = Muted, maxLines = 1)
-                            }
+                            NonArtCategory(nonArtFolders, folderId) { folderId = it }
                         }
                     }
                     Column(Modifier.weight(1f)) {
@@ -441,8 +335,11 @@ fun EditScreen(
                     )
                 }
 
-                Label("标签")
-                TagField(tagList(tagStr), "选填（点击选择或新建）") { showTagPicker = true }
+                FormClassification(
+                    tax, worldId, { worldId = it },
+                    folders, folderId, { folderId = it }, isArtwork, initialGap,
+                )
+                FormRolesAndTags(tax, roleIds, { roleIds = it }, tagList(tagStr), initialGap) { showTagPicker = true }
 
                 Label("备注")
                 Field(
@@ -601,7 +498,7 @@ fun EditScreen(
     }
 
     if (showTagPicker) {
-        TagPickerDialog(
+        TagPicker(
             pool = tagPool0,
             tags = tags,
             current = tagList(tagStr),
@@ -616,6 +513,20 @@ fun EditScreen(
         )
     }
 
+    var checkDate by remember(art.id) {
+        mutableStateOf(initialGap == Gap.NoTime && art.dateGuessed && !art.receivedAt.isNullOrBlank())
+    }
+    if (checkDate) AlertDialog(
+        onDismissRequest = { checkDate = false }, containerColor = CardBg,
+        title = { Text("确认推断的收稿时间", color = Paper) },
+        text = { Text("$date\n保存修改后生效", color = Muted) },
+        dismissButton = {
+            TextButton(onClick = { checkDate = false; showDatePicker = true }) { Text("修改时间", color = Paper) }
+        },
+        confirmButton = {
+            TextButton(onClick = { checkDate = false; dateTouched = true }) { Text("时间正确", color = Accent) }
+        },
+    )
     if (showDatePicker) {
         DateTimeDialog(
             initial = date,
@@ -650,14 +561,7 @@ fun EditScreen(
                             style = T.bodySm,
                             color = OnMid,
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            nonArtFolders.forEach { f ->
-                                ChipPill(f.name, selected = pickedTarget == f.id) { pickedTarget = f.id }
-                            }
-                        }
+                        NonArtCategory(nonArtFolders, pickedTarget) { pickedTarget = it }
                     } else {
                         Text(
                             "会移出非稿件分类（归入普通稿件的「未分类」），保留世界观、角色、标签、备注、时间与关联。",

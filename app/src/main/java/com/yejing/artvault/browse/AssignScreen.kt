@@ -1,24 +1,23 @@
 package com.yejing.artvault.browse
 
-import com.yejing.artvault.CardBg
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,35 +38,34 @@ import androidx.compose.ui.unit.dp
 import com.yejing.artvault.Accent
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
-import com.yejing.artvault.AssignPatch
 import com.yejing.artvault.ArtistBook
 import com.yejing.artvault.ArtistField
-import com.yejing.artvault.ArtistPickerDialog
+import com.yejing.artvault.AssignPatch
+import com.yejing.artvault.CardBg
 import com.yejing.artvault.DateField
-import com.yejing.artvault.Muted
-import com.yejing.artvault.OnMid
-import com.yejing.artvault.Outline
 import com.yejing.artvault.Field
 import com.yejing.artvault.FieldMode
 import com.yejing.artvault.FolderBook
 import com.yejing.artvault.Ink
+import com.yejing.artvault.Muted
+import com.yejing.artvault.OptionRow
+import com.yejing.artvault.OnMid
 import com.yejing.artvault.Paper
 import com.yejing.artvault.SYS_NON_ART_DERIVED
 import com.yejing.artvault.Space
 import com.yejing.artvault.T
 import com.yejing.artvault.TagBook
-import com.yejing.artvault.TagField
-import com.yejing.artvault.TagPickerDialog
+import com.yejing.artvault.TagPicker
 import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.artistPool
 import com.yejing.artvault.tagPool
-import com.yejing.artvault.ui.component.ChipPill
+import com.yejing.artvault.toast
 import com.yejing.artvault.ui.component.DateTimeDialog
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.Label
 import com.yejing.artvault.ui.component.PrimaryButton
 import com.yejing.artvault.ui.component.RoundIconButton
-import com.yejing.artvault.ui.component.SectionLabel
+import com.yejing.artvault.ui.component.SlidingTabs
 
 /**
  * 批量赋值。只有动过的字段才会出现在 [AssignPatch] 里，
@@ -78,9 +75,9 @@ import com.yejing.artvault.ui.component.SectionLabel
  * 内容一长那根条就跟着一起被推着走；而且整块面板都是下拉手势区，滑到一半想停手很容易误关。
  * 现在跟「编辑」页同一套外壳（左上角关闭、底部主按钮），要退出只有两条路：点 X 或按返回键。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssignScreen(
+    retryNotice: String? = null,
     arts: List<Art>,
     targets: List<Art>,
     tax: Taxonomy,
@@ -88,17 +85,18 @@ fun AssignScreen(
     tags: TagBook,
     folders: FolderBook,
     onApply: (AssignPatch) -> Unit,
-    onConvertToNonArt: (folderId: String) -> Unit = {},
     onBack: () -> Unit,
 ) {
     var worldId by remember { mutableStateOf<String?>(null) }
     /** null = 不改；"" = 清成未分类 */
     var folderPatch by remember { mutableStateOf<String?>(null) }
     var roleMode by remember { mutableStateOf(FieldMode.Skip) }
-    var roleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 追加、移除和覆盖各记一份草稿，切换模式不会把待追加的角色误当成移除目标。
+    val roleDrafts = remember { androidx.compose.runtime.mutableStateMapOf<FieldMode, Set<String>>() }
+    val roleIds = roleDrafts[roleMode].orEmpty()
     var tagMode by remember { mutableStateOf(FieldMode.Skip) }
-    var chosenTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showTagPicker by remember { mutableStateOf(false) }
+    val tagDrafts = remember { androidx.compose.runtime.mutableStateMapOf<FieldMode, List<String>>() }
+    val chosenTags = tagDrafts[tagMode].orEmpty()
     var artistList by remember { mutableStateOf<List<String>>(emptyList()) }
     /** 勾了「自制」：artist_id 置空 + self_made=true，两者必须成对写（见 AssignPatch.selfMade） */
     var selfMade by remember { mutableStateOf(false) }
@@ -107,7 +105,6 @@ fun AssignScreen(
     var date by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var price by remember { mutableStateOf("") }
-    var askConvertNonArt by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val autoFoldRoleGroups = remember(ctx) { com.yejing.artvault.Prefs(ctx).autoFoldRoleTagGroups }
 
@@ -123,27 +120,20 @@ fun AssignScreen(
     }
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
     val targetRoleIds = remember(targets) { targets.flatMapTo(linkedSetOf()) { it.roleIds } }
-    val roles = remember(worldId, roleMode, tax, targetRoleIds) {
-        when {
-            roleMode == FieldMode.Remove -> tax.roles.filter { it.id in targetRoleIds }
-            worldId.isNullOrEmpty() -> tax.roles
-            else -> tax.rolesOf(worldId)
-        }
-    }
+
 
     // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
     val allArtwork = targets.all { it.kind == ArtKind.Artwork }
     val allNonArt = targets.isNotEmpty() && targets.all { it.kind == ArtKind.NonArt }
-    val artworkTargets = remember(targets) { targets.filter { it.kind == ArtKind.Artwork } }
-    val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
-    val canWorldRole = true
+    val groups = listOf("世界观与角色", "标签", "归档", "收稿资料")
+    val pager = rememberPagerState { groups.size }
 
     fun patch() = AssignPatch(
         worldId = worldId,
         folderId = folderPatch,
-        roleMode = roleMode,
+        roleMode = effectiveSelectionMode(roleMode, roleIds),
         roleIds = roleIds.toList(),
-        tagMode = tagMode,
+        tagMode = effectiveSelectionMode(tagMode, chosenTags),
         tags = chosenTags,
         artist = if (selfMade) "" else null,
         artists = when {
@@ -164,6 +154,12 @@ fun AssignScreen(
     )
 
     val draft = patch()
+    val modified = listOf(
+        worldId != null || draft.hasRoleChange, draft.hasTagChange, folderPatch != null,
+        draft.artists != null || draft.platform != null || draft.priceTotal != null || draft.receivedAt != null,
+    )
+    val preview = remember(draft, targets, artists, tags) { draft.preview(targets, artists, tags) }
+    var confirm by remember(draft) { mutableStateOf(false) }
 
     // 自己注册一份返回键：本页是从**多选态**打开的，而 BrowseScreen 的
     // `BackHandler(enabled = selecting)` 注册得比 Root 那个晚、会先吃到返回键，
@@ -173,7 +169,7 @@ fun AssignScreen(
     BackHandler { onBack() }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -184,201 +180,97 @@ fun AssignScreen(
                 RoundIconButton(GI.Close, onClick = onBack, background = Color.Transparent)
                 Spacer(Modifier.width(Space.xxs))
                 Column(Modifier.weight(1f)) {
-                    Text("批量赋值", style = T.titleSm, color = Paper)
+                    Text("批量编辑", style = T.titleSm, color = Paper)
                     Text("已选 ${targets.size} 件 · 没填的项目不动", style = T.micro, color = Muted)
                 }
             }
 
-            Column(
-                Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-            ) {
-                if (!allArtwork) {
-                    Text(
-                        if (allNonArt) "选中的全部是非稿件：可改世界观、角色、标签、非稿件分类与时间。"
-                        else "选中的里面包含非稿件：不记画师、平台与价格，这里可改世界观、角色、标签与时间。",
-                        style = T.micro,
-                        color = Muted,
+            retryNotice?.let {
+                Text(it, Modifier.padding(horizontal = 20.dp), style = T.micro, color = com.yejing.artvault.Warn)
+            }
+            SlidingTabs(groups, pager, modified)
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) { page ->
+                if (page == 0) {
+                    InlineRoleEditor(
+                        tax = tax, worldId = worldId, onWorld = { worldId = it },
+                        mode = roleMode, picked = roleIds, targetRoleIds = targetRoleIds,
+                        onMode = { next ->
+                            if (next == FieldMode.Skip) roleDrafts.clear()
+                            roleMode = next
+                        },
+                        onPick = { roleDrafts[roleMode] = it },
                     )
-                    Spacer(Modifier.height(Space.m))
-                }
-
-                if (canWorldRole) {
-                    SectionLabel("世界观")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        ChipPill("不改", selected = worldId == null) { worldId = null }
-                        ChipPill("清空", selected = worldId == "") {
-                            worldId = if (worldId == "") null else ""
+                } else if (page == 1) {
+                    TagEditorViewport {
+                        Label("标签")
+                        ModeSelector(tagMode) { next ->
+                            if (next == FieldMode.Skip) tagDrafts.clear()
+                            tagMode = next
                         }
-                        tax.worlds.forEach { w ->
-                            ChipPill(w.name, selected = worldId == w.id) {
-                                worldId = if (worldId == w.id) null else w.id
+                        Spacer(Modifier.height(10.dp))
+                        when {
+                            tagMode == FieldMode.Skip -> Text("保留原有标签", style = T.bodySm, color = Muted)
+                            tagMode == FieldMode.Clear -> Text("将清空所选稿件的全部标签", style = T.bodySm, color = com.yejing.artvault.Warn)
+                            tagMode == FieldMode.Remove && targetTagPool.isEmpty() ->
+                                Text("所选稿件没有可移除的标签", style = T.bodySm, color = Muted)
+                            else -> androidx.compose.runtime.key(tagMode) {
+                                val removing = tagMode == FieldMode.Remove
+                                if (tagMode == FieldMode.Replace) {
+                                    Text("选中标签后将替换原有标签", style = T.bodySm, color = com.yejing.artvault.Warn)
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                                val activeRoles = when (draft.roleMode) {
+                                    FieldMode.Replace -> roleIds
+                                    FieldMode.Clear -> emptySet()
+                                    FieldMode.Add -> targetRoleIds + roleIds
+                                    FieldMode.Remove -> targetRoleIds - roleIds
+                                    FieldMode.Skip -> targetRoleIds
+                                }
+                                TagPicker(
+                                    pool = if (removing) targetTagPool else pool,
+                                    tags = tags, current = chosenTags, embedded = true,
+                                    onlyFromPool = removing, allowCreate = !removing,
+                                    tax = tax, activeRoleIds = activeRoles,
+                                    autoFoldIrrelevantRoles = !removing && autoFoldRoleGroups,
+                                    onDismiss = {}, onConfirm = { tagDrafts[tagMode] = it },
+                                )
                             }
                         }
                     }
-
-                    SectionLabel("角色")
-                    ModeRow(roleMode) { next ->
-                        roleMode = next
-                        when (next) {
-                            FieldMode.Skip, FieldMode.Clear -> roleIds = emptySet()
-                            FieldMode.Remove -> roleIds = roleIds.intersect(targetRoleIds)
-                            else -> Unit
-                        }
-                    }
-                    if (roleMode == FieldMode.Clear) {
-                        Spacer(Modifier.height(Space.xs))
-                        Text("将清空所选条目的全部角色", style = T.micro, color = Muted)
-                    } else if (roleMode != FieldMode.Skip) {
-                        Spacer(Modifier.height(Space.s))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            roles.forEach { r ->
-                                ChipPill(r.name, selected = r.id in roleIds) {
-                                    roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
+                } else if (page == 2 && (allArtwork || allNonArt)) {
+                    ArchiveList(arts, folders, allArtwork, folderPatch) { folderPatch = it }
+                } else {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+                        when (page) {
+                            2 -> Text("稿件与非稿件使用不同的归档目录，请分开选择。", Modifier.padding(top = 24.dp), color = Muted)
+                            3 -> {
+                                if (allArtwork) {
+                                    Label(if (artistList.size > 1) "画师（合作 ${artistList.size} 人）" else "画师")
+                                    ArtistField(if (selfMade) "自制" else artistList.joinToString(" / "), "不修改") { showArtistPicker = true }
+                                    PlatformField(arts, platform) { platform = it }
+                                } else {
+                                    Text("包含非稿件，本页仅可修改收稿时间。", Modifier.padding(top = 16.dp), color = Muted)
+                                }
+                                Label("收稿时间")
+                                if (date.isBlank()) ArtistField("", "不修改") { showDatePicker = true }
+                                else {
+                                    DateField(date) { showDatePicker = true }
+                                    TextButton(onClick = { date = "" }) { Text("不修改时间", color = Muted) }
+                                }
+                                if (allArtwork) {
+                                    Label("价格（元）")
+                                    Field(price, { price = it.filter(Char::isDigit) }, "不修改", KeyboardType.Number)
+                                    Text("输入的价格将分别应用到每一件稿件。", Modifier.padding(top = 6.dp), style = T.micro, color = Muted)
                                 }
                             }
                         }
-                        if (roles.isEmpty()) {
-                            Spacer(Modifier.height(Space.xs))
-                            Text(
-                                if (roleMode == FieldMode.Remove) "所选条目还没有可移除的角色" else "这个世界观下还没有角色",
-                                style = T.micro,
-                                color = Muted,
-                            )
-                        }
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
-
-                SectionLabel("标签")
-                ModeRow(tagMode) { next ->
-                    tagMode = next
-                    when (next) {
-                        FieldMode.Skip, FieldMode.Clear -> chosenTags = emptyList()
-                        FieldMode.Remove -> {
-                            val validNames = targetTagPool.mapTo(HashSet()) { it.first }
-                            chosenTags = chosenTags.filter { it in validNames }
-                        }
-                        else -> Unit
-                    }
-                }
-                if (tagMode == FieldMode.Clear) {
-                    Spacer(Modifier.height(Space.xs))
-                    Text("将清空所选条目的全部标签", style = T.micro, color = Muted)
-                } else if (tagMode == FieldMode.Remove && targetTagPool.isEmpty()) {
-                    Spacer(Modifier.height(Space.xs))
-                    Text("所选条目还没有可移除的标签", style = T.micro, color = Muted)
-                } else if (tagMode != FieldMode.Skip) {
-                    Spacer(Modifier.height(Space.s))
-                    TagField(
-                        selected = chosenTags,
-                        placeholder = if (tagMode == FieldMode.Remove) "点击选择要移除的标签" else "点击选择已有标签或新建",
-                    ) { showTagPicker = true }
-                }
-
-                if (allArtwork) {
-                    SectionLabel("文件夹")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        ChipPill("不改", selected = folderPatch == null) { folderPatch = null }
-                        ChipPill("未分类", selected = folderPatch == "") { folderPatch = "" }
-                        folders.all.filter { it.system == null }.forEach { f ->
-                            ChipPill(f.name, selected = folderPatch == f.id) {
-                                folderPatch = if (folderPatch == f.id) null else f.id
-                            }
-                        }
-                    }
-                } else if (allNonArt && nonArtFolders.isNotEmpty()) {
-                    SectionLabel("非稿件分类")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        ChipPill("不改", selected = folderPatch == null) { folderPatch = null }
-                        nonArtFolders.forEach { f ->
-                            ChipPill(f.name, selected = folderPatch == f.id) {
-                                folderPatch = if (folderPatch == f.id) null else f.id
-                            }
-                        }
-                    }
-                }
-
-                SectionLabel("其它")
-                if (allArtwork) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Label(if (artistList.size >= 2 && !selfMade) "画师（合作 ${artistList.size} 人）" else "画师")
-                            val artistSummary = when {
-                                selfMade -> "自制"
-                                artistList.isEmpty() -> ""
-                                else -> artistList.joinToString(" / ")
-                            }
-                            ArtistField(artistSummary, "不改") { showArtistPicker = true }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Label("平台")
-                            Field(platform, { platform = it }, "不改")
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Label("收稿时间")
-                        if (date.isBlank()) {
-                            // 批量赋值里「不改」是常态，所以留一个空态入口：
-                            // 点开选了时间才会写，否则这些稿子的时间不动
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(com.yejing.artvault.CardBg)
-                                    .border(1.dp, com.yejing.artvault.Outline, RoundedCornerShape(12.dp))
-                                    .clickable { showDatePicker = true }
-                                    .padding(horizontal = 13.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text("不改", style = com.yejing.artvault.T.bodySm, color = Muted, maxLines = 1)
-                            }
-                        } else {
-                            DateField(date) { showDatePicker = true }
-                        }
-                    }
-                    if (allArtwork) {
-                        Column(Modifier.weight(1f)) {
-                            Label("价格 ¥")
-                            Field(price, { price = it.filter(Char::isDigit) }, "不改", KeyboardType.Number)
-                        }
-                    }
-                }
-
-                if (artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
-                    SectionLabel("类型转换")
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .clickable { askConvertNonArt = true }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (allArtwork) "批量转为非稿件" else "将其中 ${artworkTargets.size} 件普通稿转为非稿件",
-                            style = T.bodySm,
-                            color = OnMid,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("›", style = T.titleSm, color = Muted)
-                    }
-                }
-
-                Spacer(Modifier.height(Space.xxl))
             }
 
             Box(
@@ -390,17 +282,41 @@ fun AssignScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                PrimaryButton(
-                    text = when {
-                        draft.isEmpty -> "选一项要改的内容"
-                        else -> "应用到 ${targets.size} 件"
-                    },
-                    enabled = !draft.isEmpty,
-                    onClick = { onApply(draft) },
-                )
+                Column {
+                    if (!draft.isEmpty) Text(preview.summary, style = T.micro, color = Muted)
+                    PrimaryButton(
+                        text = when {
+                            draft.isEmpty -> "选一项要改的内容"
+                            preview.changes == 0 -> "没有变化"
+                            retryNotice != null -> "核对并重试 ${targets.size} 件"
+                            else -> "应用到 ${targets.size} 件"
+                        },
+                        enabled = !draft.isEmpty && preview.changes > 0,
+                        onClick = { if (preview.overwrites.isEmpty() && retryNotice == null) onApply(draft) else confirm = true },
+                    )
+                }
             }
         }
     }
+
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        containerColor = CardBg,
+        title = { Text(if (retryNotice != null) "确认重试剩余稿件" else "确认覆盖已有资料", color = Paper) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(preview.summary, color = Muted)
+                if (retryNotice != null) {
+                    Text("已重新读取资料，以下为本次重试范围", color = Muted)
+                    targets.forEach { art ->
+                        Text(art.title.ifBlank { art.id } + if (art in preview.overwrites) " · 覆盖或移除" else "", color = Paper)
+                    }
+                } else preview.overwrites.forEach { Text(it.title.ifBlank { it.id }, color = Paper) }
+            }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("返回检查", color = Muted) } },
+        confirmButton = { TextButton(onClick = { confirm = false; onApply(draft) }) { Text("确认应用", color = com.yejing.artvault.Warn) } },
+    )
 
     if (showArtistPicker) {
         com.yejing.artvault.MultiArtistPickerDialog(
@@ -422,32 +338,6 @@ fun AssignScreen(
         )
     }
 
-    if (showTagPicker) {
-        val isRemoveTag = tagMode == FieldMode.Remove
-        val effRoleIds = when (roleMode) {
-            FieldMode.Replace -> roleIds
-            FieldMode.Clear -> emptySet()
-            FieldMode.Add -> targetRoleIds + roleIds
-            FieldMode.Remove -> targetRoleIds - roleIds
-            FieldMode.Skip -> targetRoleIds
-        }
-        TagPickerDialog(
-            pool = if (isRemoveTag) targetTagPool else pool,
-            tags = tags,
-            current = chosenTags,
-            title = if (isRemoveTag) "选择要移除的标签" else "标签",
-            onlyFromPool = isRemoveTag,
-            allowCreate = !isRemoveTag,
-            tax = tax,
-            activeRoleIds = effRoleIds,
-            autoFoldIrrelevantRoles = !isRemoveTag && autoFoldRoleGroups,
-            onDismiss = { showTagPicker = false },
-            onConfirm = {
-                chosenTags = it
-                showTagPicker = false
-            },
-        )
-    }
 
     if (showDatePicker) {
         DateTimeDialog(
@@ -460,7 +350,17 @@ fun AssignScreen(
         )
     }
 
-    if (askConvertNonArt && artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
+}
+
+@Composable
+internal fun ConvertSelectionDialog(
+    artworkTargets: List<Art>,
+    folders: FolderBook,
+    onDismiss: () -> Unit,
+    onConvertToNonArt: (String) -> Unit,
+) {
+    val nonArtFolders = folders.nonArtFolders
+    if (artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
         var pickedTarget by remember(nonArtFolders) {
             mutableStateOf(
                 folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
@@ -468,12 +368,12 @@ fun AssignScreen(
         }
         val pricedCount = remember(artworkTargets) { artworkTargets.count { it.priceTotal != null } }
         AlertDialog(
-            onDismissRequest = { askConvertNonArt = false },
+            onDismissRequest = onDismiss,
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
             title = { Text("批量转为非稿件（${artworkTargets.size} 件）？", style = T.titleSm, color = Paper) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         buildString {
                             append("选择要归入的非稿件二级分类，保留世界观、角色、标签、备注、时间与关联；不再计入花费统计。")
@@ -484,13 +384,8 @@ fun AssignScreen(
                         style = T.bodySm,
                         color = OnMid,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        nonArtFolders.forEach { f ->
-                            ChipPill(f.name, selected = pickedTarget == f.id) { pickedTarget = f.id }
-                        }
+                    nonArtFolders.forEach { f ->
+                        OptionRow(f.name, f.id == pickedTarget) { pickedTarget = f.id }
                     }
                 }
             },
@@ -499,13 +394,12 @@ fun AssignScreen(
                     enabled = pickedTarget != null,
                     onClick = {
                         val fid = pickedTarget ?: return@TextButton
-                        askConvertNonArt = false
                         onConvertToNonArt(fid)
                     },
                 ) { Text("确认转换", style = T.body, color = Accent) }
             },
             dismissButton = {
-                TextButton(onClick = { askConvertNonArt = false }) {
+                TextButton(onClick = onDismiss) {
                     Text("取消", style = T.body, color = Muted)
                 }
             },
@@ -513,17 +407,13 @@ fun AssignScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+// 键盘或横屏压缩可用空间时允许整块上滑，避免搜索结果被操作栏挤到零高度。
 @Composable
-private fun ModeRow(mode: FieldMode, onChange: (FieldMode) -> Unit) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        ChipPill("不改", selected = mode == FieldMode.Skip) { onChange(FieldMode.Skip) }
-        ChipPill("追加", selected = mode == FieldMode.Add) { onChange(FieldMode.Add) }
-        ChipPill("移除", selected = mode == FieldMode.Remove) { onChange(FieldMode.Remove) }
-        ChipPill("覆盖", selected = mode == FieldMode.Replace) { onChange(FieldMode.Replace) }
-        ChipPill("清空", selected = mode == FieldMode.Clear) { onChange(FieldMode.Clear) }
+private fun TagEditorViewport(content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val viewport = maxHeight.coerceAtLeast(390.dp)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(viewport)) {
+            content()
+        }
     }
 }

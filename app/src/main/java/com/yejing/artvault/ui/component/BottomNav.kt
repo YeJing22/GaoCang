@@ -244,16 +244,18 @@ private fun RowScope.CaptureItem(menuOpen: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * 底栏中央按钮展开的快捷双动作浮层：「新稿入库」与「生成当前海报」。
+ * 底栏中央按钮展开添加来源。
  * 全程由 [FixedMotionScale] 驱动，不依赖系统动画缩放开关。
  */
 @Composable
 fun CenterActionMenuOverlay(
     visible: Boolean,
-    posterCount: Int,
     onDismiss: () -> Unit,
     onNewArtwork: () -> Unit,
-    onGeneratePoster: () -> Unit,
+    onScan: () -> Unit,
+    onAppend: () -> Unit,
+    posterCount: Int,
+    onPoster: () -> Unit,
 ) {
     if (visible) {
         BackHandler(onBack = onDismiss)
@@ -283,7 +285,7 @@ fun CenterActionMenuOverlay(
                 if (visible) detectTapGestures { onDismiss() }
             },
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(start = 20.dp, end = 20.dp, bottom = 86.dp + navBottom)
@@ -294,25 +296,16 @@ fun CenterActionMenuOverlay(
                     scaleY = sc
                     translationY = (1f - p) * 26.dp.toPx()
                 },
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CenterMenuActionCard(
-                icon = GI.Plus,
-                title = "新稿入库",
-                sub = "从相册选图建档",
-                enabled = visible,
-                onClick = onNewArtwork,
-                modifier = Modifier.weight(1f),
-            )
-            CenterMenuActionCard(
-                icon = GI.Image,
-                title = "生成当前海报",
-                sub = if (posterCount > 0) "当前筛选 $posterCount 件" else "当前无筛选稿件",
-                enabled = visible && posterCount > 0,
-                onClick = onGeneratePoster,
-                modifier = Modifier.weight(1f),
-            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CenterMenuActionCard(GI.Plus, "新稿入库", "从相册选择", visible, onNewArtwork, Modifier.weight(1f))
+                CenterMenuActionCard(GI.Grid, "追加版本", "选择已有稿件", visible, onAppend, Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CenterMenuActionCard(GI.Folder, "扫描文件夹", "批量建库", visible, onScan, Modifier.weight(1f))
+                CenterMenuActionCard(GI.Image, "生成海报", "当前 $posterCount 件", visible && posterCount > 0, onPoster, Modifier.weight(1f))
+            }
         }
     }
 }
@@ -340,13 +333,13 @@ private fun CenterMenuActionCard(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .padding(horizontal = 9.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             Modifier
-                .size(36.dp)
+                .size(28.dp)
                 .clip(CircleShape)
                 .background(if (enabled) AccentC else CHigh),
             contentAlignment = Alignment.Center,
@@ -375,8 +368,7 @@ private fun CenterMenuActionCard(
 }
 
 /**
- * 多选动作条（排法 A）：和导航栏同一块底板，保持 4 格宽裕布局：
- * `赋值` ｜ `合并` ｜ `更多`（生成海报 / 导出到相册 / 建立关联）｜ `删除`
+ * 多选：批量编辑、合并、导出、更多。
  */
 @Composable
 fun GaoActionBar(
@@ -388,78 +380,46 @@ fun GaoActionBar(
     modifier: Modifier = Modifier,
     onLink: (() -> Unit)? = null,
     onPoster: (() -> Unit)? = null,
+    onConvert: (() -> Unit)? = null,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
-    val hasMore = onPoster != null || onExport != null || onLink != null
 
     BarShell(modifier) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarAction("赋值", count >= 1, primary = true, Modifier.weight(1f), onAssign)
+            BarAction("批量编辑", count > 0, true, Modifier.weight(1.18f), onAssign)
             Spacer(Modifier.width(4.dp))
-            BarAction("合并", count >= 2, primary = false, Modifier.weight(1f), onMerge)
-            if (hasMore) {
+            BarAction("合并", count >= 2, false, Modifier.weight(1f), onMerge)
+            if (onExport != null) {
                 Spacer(Modifier.width(4.dp))
-                Box(Modifier.weight(1f)) {
-                    BarAction("更多", count >= 1, primary = false, Modifier.fillMaxWidth(), onClick = {
-                        moreOpen = true
-                    })
-                    DropdownMenu(
-                        expanded = moreOpen,
-                        onDismissRequest = { moreOpen = false },
-                        containerColor = CardBg,
-                    ) {
-                        if (onPoster != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "生成海报",
-                                        style = T.bodySm,
-                                        color = Paper,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                },
-                                onClick = {
-                                    moreOpen = false
-                                    onPoster()
-                                },
-                            )
-                        }
-                        if (onExport != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text("导出到相册", style = T.bodySm, color = Paper)
-                                },
-                                onClick = {
-                                    moreOpen = false
-                                    onExport()
-                                },
-                            )
-                        }
-                        if (onLink != null) {
-                            val canLink = count == 2
-                            DropdownMenuItem(
-                                enabled = canLink,
-                                text = {
-                                    Text(
-                                        if (canLink) "建立关联" else "建立关联（需选 2 件）",
-                                        style = T.bodySm,
-                                        color = if (canLink) Paper else Muted,
-                                    )
-                                },
-                                onClick = {
-                                    moreOpen = false
-                                    onLink()
-                                },
-                            )
-                        }
-                    }
-                }
+                BarAction("导出", count > 0, false, Modifier.weight(1f), onExport)
             }
             Spacer(Modifier.width(4.dp))
-            BarAction("删除", count >= 1, primary = false, Modifier.weight(1f), onDelete, danger = true)
+            Box(Modifier.weight(1f)) {
+                BarAction("更多", count > 0, false, Modifier.fillMaxWidth(), { moreOpen = true })
+                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, containerColor = CardBg) {
+                    if (onLink != null) DropdownMenuItem(
+                        enabled = count == 2,
+                        text = { Text(if (count == 2) "建立关联" else "建立关联（需选 2 件）", color = if (count == 2) Paper else Muted) },
+                        onClick = { moreOpen = false; onLink() },
+                    )
+                    if (onPoster != null) DropdownMenuItem(
+                        text = { Text("生成海报", color = Paper) },
+                        onClick = { moreOpen = false; onPoster() },
+                    )
+                    if (onConvert != null) DropdownMenuItem(
+                        text = { Text("转为非稿件", color = Paper) },
+                        onClick = { moreOpen = false; onConvert() },
+                    )
+                    androidx.compose.material3.HorizontalDivider(color = Outline)
+                    DropdownMenuItem(
+                        text = { Text("移入回收站", color = Warn) },
+                        onClick = { moreOpen = false; onDelete() },
+                    )
+                }
+            }
         }
     }
 }

@@ -80,6 +80,8 @@ data class ImportResult(
     val skipped: Int = 0,
     val versions: Int = 0,
     val createdIds: List<String> = emptyList(),
+    val appendedVersionIds: Set<String> = emptySet(),
+    val retainedDuplicates: Int = 0,
 )
 
 /** 一张图落盘后的结果，建新槽和往老槽加版本共用 */

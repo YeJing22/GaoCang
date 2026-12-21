@@ -147,7 +147,7 @@ fun SheetDragHandleScope.MergeSheet(
                             a.priceTotal?.let { if (hidePrices) "¥****" else "¥$it" }
                         }.joinToString(" + "),
                         style = T.micro,
-                        color = Amber,
+                        color = Accent,
                         modifier = Modifier.padding(start = 9.dp),
                     )
                 }
@@ -172,7 +172,7 @@ private fun Note(text: String, accent: Boolean = false) {
         Text(
             text,
             style = T.label,
-            color = if (accent) Amber else Muted,
+            color = if (accent) Accent else Muted,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),

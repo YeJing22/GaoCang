@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -767,6 +769,7 @@ fun AppSpringSegmentBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     height: Dp = 40.dp,
+    dots: List<Boolean> = emptyList(),
 ) {
     if (labels.isEmpty()) return
     val clamped = selectedIndex.coerceIn(0, labels.lastIndex)
@@ -784,7 +787,7 @@ fun AppSpringSegmentBar(
         val segW = maxWidth / labels.size
         val density = LocalDensity.current
         // 弹性滑块底板
-        Box(
+        if (selectedIndex >= 0) Box(
             Modifier
                 .offset { IntOffset((animatedIndex * with(density) { segW.toPx() }).roundToInt(), 0) }
                 .width(segW)
@@ -795,7 +798,7 @@ fun AppSpringSegmentBar(
         )
         Row(Modifier.fillMaxWidth().fillMaxHeight()) {
             labels.forEachIndexed { idx, label ->
-                val sel = idx == clamped
+                val sel = selectedIndex >= 0 && idx == clamped
                 val txtColor by rememberAppColorAsState(if (sel) Accent else Muted, 180)
                 val interaction = remember { MutableInteractionSource() }
                 Box(
@@ -809,13 +812,26 @@ fun AppSpringSegmentBar(
                         ) { onSelect(idx) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        label,
-                        style = T.label,
-                        color = txtColor,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            label,
+                            style = T.label,
+                            color = txtColor,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                        if (dots.getOrNull(idx) == true) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Accent),
+                            )
+                        }
+                    }
                 }
             }
         }

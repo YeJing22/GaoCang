@@ -11,6 +11,16 @@ if (-not (Test-Path "$javaHome\bin\java.exe")) {
 }
 $env:JAVA_HOME = $javaHome
 
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$dialogSrc = Join-Path $root "desktop\src\main\win32\GaoCangDialog.cs"
+if (Test-Path $dialogSrc) {
+    $dialogResDir = Join-Path $root "desktop\src\main\resources\win32"
+    New-Item -ItemType Directory -Force -Path $dialogResDir | Out-Null
+    $dialogExe = Join-Path $dialogResDir "GaoCangDialog.exe"
+    & $csc /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/out:$dialogExe" $dialogSrc
+    if ($LASTEXITCODE -ne 0) { throw "编译原生文件选择器辅助程序 GaoCangDialog.exe 失败" }
+}
+
 Write-Host "[1/5] 同步桌面端运行库 JAR..."
 & .\gradlew.bat --offline :desktop:syncPortableJars
 if ($LASTEXITCODE -ne 0) {

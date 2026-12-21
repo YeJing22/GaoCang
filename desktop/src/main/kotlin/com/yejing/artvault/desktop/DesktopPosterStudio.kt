@@ -82,8 +82,6 @@ import java.util.Random
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -796,16 +794,15 @@ private fun PosterToggleRow(title: String, checked: Boolean, sub: String? = null
 }
 
 private fun pickPosterSaveTarget(pageCount: Int, stamp: String): File? {
-    val chooser = JFileChooser()
     return if (pageCount == 1) {
-        chooser.dialogTitle = "保存超清海报 (PNG)"
-        chooser.selectedFile = File("GaoCang_poster_$stamp.png")
-        chooser.fileFilter = FileNameExtensionFilter("PNG 无损图片 (*.png)", "png")
-        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+        DesktopOsActions.saveFileDialog(
+            title = "保存超清海报 (PNG)",
+            suggestedName = "GaoCang_poster_$stamp.png",
+            filter = "PNG 无损图片 (*.png)|*.png|所有文件 (*.*)|*.*",
+            defaultExt = "png",
+        )
     } else {
-        chooser.dialogTitle = "选择保存 $pageCount 张系列海报的目录"
-        chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+        DesktopOsActions.pickDirectory("选择保存 $pageCount 张系列海报的目录")
     }
 }
 

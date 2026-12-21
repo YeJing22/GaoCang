@@ -29,7 +29,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -76,7 +78,7 @@ import java.io.File
 
 
 /**
- * 分类：**世界观·角色 / 归档** 两段（R5；画师与标签是第三段，下一批加）。
+ * 分类页按世界观与角色、画师、标签、归档文件夹横向分页。识别结果在标签页内独立展示。
  *
  * ## 世界观·角色
  *
@@ -133,15 +135,12 @@ fun TaxonomyScreen(
 
     BackHandler { onBack() }
 
-    var tab by remember { mutableIntStateOf(if (resumeTagPage) 1 else 0) }
     var addWorld by remember { mutableStateOf(false) }
     var orderingWorlds by remember { mutableStateOf(false) }
     var addFolder by remember { mutableStateOf(false) }
     var addNonArtFolder by remember { mutableStateOf(false) }
     var orderingFolders by remember { mutableStateOf(false) }
     var orderingNonArtFolders by remember { mutableStateOf(false) }
-    /** 画师段内部的子段：0 = 画师，1 = 标签，2 = 识别打标 */
-    var entityTab by remember { mutableIntStateOf(if (resumeTagPage) 1 else 0) }
     var visionQuery by remember { mutableStateOf("") }
     var visionShowHidden by remember { mutableStateOf(false) }
     var editingVisionAlias by remember { mutableStateOf<VisionTagger.AggregatedTag?>(null) }
@@ -229,17 +228,20 @@ fun TaxonomyScreen(
         m
     }
 
-    // 画师 / 标签排序与中文拼音分组仅在切到「画师·标签」(tab == 1) 时按需计算，
     val hasVisionTags = remember(root, visionTick) { VisionTagger.hasSyncData(root) }
-    LaunchedEffect(hasVisionTags) {
-        if (!hasVisionTags && entityTab == 2) entityTab = 0
-    }
-    val visionTags = remember(root, arts, tags, visionTick, visionShowHidden, tab, entityTab, hasVisionTags) {
-        if (!hasVisionTags || tab != 1 || entityTab != 2) emptyList()
+    val sections = listOf("世界观·角色", "画师", "标签", "文件夹")
+    val pager = rememberPagerState(initialPage = if (resumeTagPage) 2 else 0) { sections.size }
+    val tab = pager.currentPage
+    var showRecognized by remember(root, hasVisionTags) { mutableStateOf(false) }
+    val visionList = rememberLazyListState()
+    val lists = listOf(rememberLazyListState(), rememberLazyListState(), tagListState, rememberLazyListState())
+    val needVision = showRecognized && (tab == 2 || pager.targetPage == 2 || pager.isScrollInProgress)
+    val visionTags = remember(root, arts, tags, visionTick, visionShowHidden, needVision) {
+        if (!needVision) emptyList()
         else VisionTagger.aggregateTags(ctx, root, arts, tags, showHidden = visionShowHidden)
     }
-    val visionHiddenCount = remember(root, visionTick, tab, entityTab, hasVisionTags) {
-        if (!hasVisionTags || tab != 1 || entityTab != 2) 0
+    val visionHiddenCount = remember(root, visionTick, needVision) {
+        if (!needVision) 0
         else VisionTagger.hiddenCount(ctx, root)
     }
     val filteredVisionTags = remember(visionTags, visionQuery) {
@@ -254,7 +256,7 @@ fun TaxonomyScreen(
         }
     }
     // 避免切到「分类」Tab 首帧在主线程同步跑数百项 ICU Collator 造成转场掉帧
-    val needEntityData = tab == 1
+    val needEntityData = tab in 1..2 || pager.isScrollInProgress
     val artistRows = remember(needEntityData, artists.all, artistWorks) {
         if (!needEntityData) emptyList()
         else artists.all.sortedByDescending { artistWorks.first[it.id] ?: 0 }
@@ -340,12 +342,12 @@ fun TaxonomyScreen(
                     // 单独给一个"新建画师"入口会造出一堆没有任何作品的空画师。
                     val onPlus: (() -> Unit)? = when (tab) {
                         0 -> { { addWorld = true } }
-                        2 -> { { addFolder = true } }
+                        3 -> { { addFolder = true } }
                         else -> null
                     }
                     val onSort: (() -> Unit)? = when {
                         tab == 0 && tax.worlds.size > 1 -> { { orderingWorlds = true } }
-                        tab == 2 && userFolders.size > 1 -> { { orderingFolders = true } }
+                        tab == 3 && userFolders.size > 1 -> { { orderingFolders = true } }
                         else -> null
                     }
                     if (onSort != null) {
@@ -368,29 +370,37 @@ fun TaxonomyScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                AppSpringSegmentBar(
-                    labels = listOf("世界观·角色", "画师·标签", "文件夹"),
-                    selectedIndex = tab,
-                    onSelect = { tab = it },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    height = 42.dp,
-                )
-                Spacer(Modifier.height(Space.m))
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    val compact = maxWidth < 300.dp * LocalDensity.current.fontScale
+                    AppSpringSegmentBar(
+                        labels = if (compact) listOf("世界·角色", "画师", "标签", "文件夹") else sections,
+                        selectedIndex = pager.targetPage,
+                        onSelect = { index -> scope.launch { pager.animateScrollToPage(index) } },
+                        height = 42.dp,
+                    )
+                }
+                Spacer(Modifier.height(Space.s))
             }
         }
 
-        AppDirectionalTabHost(
-            selectedIndex = tab,
+        HorizontalPager(
+            state = pager,
             modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalAlignment = Alignment.Top,
         ) { page ->
-            val visionListState = rememberLazyListState()
-            val defaultListState = rememberLazyListState()
-            val pageListState = when {
-                page == 1 && entityTab == 1 -> tagListState
-                page == 1 && entityTab == 2 -> visionListState
-                else -> defaultListState
-            }
-            Box(Modifier.fillMaxSize()) {
+            val recognized = page == 2 && showRecognized
+            val pageListState = if (recognized) visionList else lists[page]
+            Column(Modifier.fillMaxSize()) {
+                if (page == 2 && hasVisionTags) {
+                    AppSpringSegmentBar(
+                        labels = listOf("我的标签", "识别标签"),
+                        selectedIndex = if (recognized) 1 else 0,
+                        onSelect = { showRecognized = it == 1 },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                androidx.compose.runtime.key(recognized) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(
                 state = pageListState,
                 contentPadding = PaddingValues(
@@ -444,7 +454,7 @@ fun TaxonomyScreen(
                     }
 
                     // ── 画师 / 标签：同一段里两个子段 ──────────────────────
-                    1 -> {
+                    1, 2 -> {
                         val allTagSectionKeys = if (customTagSections != null) {
                             customTagSections.map { (grp, _) -> grp?.let { "grp:${it.id}" } ?: "grp:__ungrouped__" }
                         } else {
@@ -452,18 +462,15 @@ fun TaxonomyScreen(
                         }
                         val allTagSectionsCollapsed =
                             allTagSectionKeys.size > 1 && allTagSectionKeys.all { it in collapsedTagGroupSet }
-                        item {
+                        if (page == 2 && (recognized || allTagSectionKeys.size > 1 || tags.writable)) item(key = "tag_tools") {
                             Row(
-                                Modifier.fillMaxWidth().padding(bottom = Space.m),
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(Space.xs),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val entityLabels = if (hasVisionTags) listOf("画师", "标签", "识别打标") else listOf("画师", "标签")
-                                entityLabels.forEachIndexed { i, label ->
-                                    ChipPill(label, selected = entityTab == i) { entityTab = i }
-                                }
-                                if (entityTab == 2) {
-                                    Spacer(Modifier.weight(1f))
+                                val count = if (recognized) filteredVisionTags.size else tagRows.size
+                                Text("$count 个标签", Modifier.weight(1f), style = T.label, color = Muted)
+                                if (recognized) {
                                     Text(
                                         "视觉索引 ›",
                                         style = T.micro,
@@ -474,9 +481,7 @@ fun TaxonomyScreen(
                                             .clickable(onClick = onOpenVisionIndex)
                                             .padding(horizontal = 9.dp, vertical = 5.dp),
                                     )
-                                }
-                                if (entityTab == 1 && (allTagSectionKeys.size > 1 || tags.writable)) {
-                                    Spacer(Modifier.weight(1f))
+                                } else {
                                     if (allTagSectionKeys.size > 1) {
                                         Text(
                                             if (allTagSectionsCollapsed) "全展" else "全折",
@@ -527,7 +532,7 @@ fun TaxonomyScreen(
                             }
                         }
 
-                        if (entityTab == 0) {
+                        if (page == 1) {
                             if (artistGroups.isEmpty()) {
                                 item {
                                     EmptyHint("还没有画师。\n在稿件的「画师」里输入名字就会自动建档，不用先来这里建。")
@@ -572,7 +577,7 @@ fun TaxonomyScreen(
                                     )
                                 }
                             }
-                        } else if (entityTab == 1) {
+                        } else if (!recognized) {
                             if (tagGroups.isEmpty() && tags.groups.isEmpty()) {
                                 item {
                                     EmptyHint("还没有标签。\n标签在稿件的「标签」里输入就建好了。")
@@ -771,7 +776,7 @@ fun TaxonomyScreen(
                             // ── 识别打标：外置 AI 语义标签聚合管理 ──
                             item(key = "vision_tag_bar") {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(bottom = Space.s),
+                                    Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(Space.xs),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -842,6 +847,15 @@ fun TaxonomyScreen(
                         if (userFolders.isEmpty() && nonArtFolders.isEmpty() && unsorted.isEmpty()) {
                             item {
                                 EmptyHint("还没有文件夹。\n点右上角 ＋ 建一个（比如「原创」「同人」），导相册时按它建目录。")
+                            }
+                        } else {
+                            item(key = "folder_export_hint") {
+                                Text(
+                                    "导出相册时按归档文件夹建一级目录；未归档稿件落入「未分类」",
+                                    style = T.micro,
+                                    color = Muted,
+                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
+                                )
                             }
                         }
                         items(userFolders, key = { it.id }) { f ->
@@ -941,7 +955,7 @@ fun TaxonomyScreen(
                             .padding(top = 4.dp, bottom = 104.dp + navBottom),
                     )
                 }
-                page == 1 && entityTab == 0 && artists.all.isNotEmpty() -> {
+                page == 1 && artists.all.isNotEmpty() -> {
                     ListScrollBar(
                         state = pageListState,
                         unit = "位",
@@ -954,7 +968,7 @@ fun TaxonomyScreen(
                             .padding(top = 4.dp, bottom = 104.dp + navBottom),
                     )
                 }
-                page == 1 && entityTab == 1 -> {
+                page == 2 && !recognized -> {
                     ListScrollBar(
                         state = pageListState,
                         unit = "项",
@@ -967,9 +981,9 @@ fun TaxonomyScreen(
                             .padding(top = 4.dp, bottom = 104.dp + navBottom),
                     )
                 }
-                page == 1 && entityTab == 2 && filteredVisionTags.isNotEmpty() -> {
+                recognized && filteredVisionTags.isNotEmpty() -> {
                     ListScrollBar(
-                        state = visionListState,
+                        state = pageListState,
                         unit = "个",
                         fixedThumb = true,
                         bubbleText = { idx ->
@@ -982,7 +996,7 @@ fun TaxonomyScreen(
                             .padding(top = 4.dp, bottom = 104.dp + navBottom),
                     )
                 }
-                page == 2 -> {
+                page == 3 -> {
                     ListScrollBar(
                         state = pageListState,
                         unit = "个",
@@ -996,6 +1010,8 @@ fun TaxonomyScreen(
                     )
                 }
             }
+            }
+                }
             }
         }
     }
@@ -1613,7 +1629,7 @@ private fun ArtistRow(
             Text(
                 if (spend != null) (if (hidePrices) "¥****" else "¥$spend") else "价格未填",
                 style = T.micro,
-                color = if (spend != null) Amber else Muted,
+                color = if (spend != null) Accent else Muted,
             )
         }
         if (writable) {

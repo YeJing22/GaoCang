@@ -1073,6 +1073,7 @@ fun DesktopSidebar(
                     Triple(DesktopNav.Stats, "账本统计", null),
                     Triple(DesktopNav.Similar, "相似查重", null),
                     Triple(DesktopNav.Doctor, "一致性体检", null),
+                    Triple(DesktopNav.Quarantine, "隔离区", if (state.quarantineCount > 0) "${state.quarantineCount}" else null),
                     Triple(DesktopNav.Trash, "回收站", if (state.trashCount > 0) "${state.trashCount}" else null),
                     Triple(DesktopNav.History, "操作历史", null),
                 )
@@ -1096,7 +1097,7 @@ fun DesktopSidebar(
                                 DIcon(navItem.icon, if (sel) Accent else OnMid, size = 14.dp, filled = sel)
                                 Text(label, color = if (sel) Accent else Paper, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 if (!badge.isNullOrBlank()) {
-                                    Text(badge, color = if (navItem == DesktopNav.Trash) Warn else Muted, fontSize = 10.sp)
+                                    Text(badge, color = if (navItem == DesktopNav.Trash || navItem == DesktopNav.Quarantine) Warn else Muted, fontSize = 10.sp)
                                 }
                             }
                         }
@@ -1217,7 +1218,7 @@ fun DesktopSidebar(
 
         val inToolPage = state.nav in setOf(
             DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
-            DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Trash, DesktopNav.History,
+            DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Quarantine, DesktopNav.Trash, DesktopNav.History,
         )
         Row(
             modifier = Modifier
@@ -1694,7 +1695,7 @@ private fun SidebarToolboxDialog(state: DesktopVaultState, onDismiss: () -> Unit
             Text("工具箱", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             val tools = listOf(
                 DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
-                DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Trash, DesktopNav.History,
+                DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Quarantine, DesktopNav.Trash, DesktopNav.History,
             )
             tools.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

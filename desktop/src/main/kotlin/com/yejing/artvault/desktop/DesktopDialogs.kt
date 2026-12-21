@@ -814,7 +814,7 @@ fun DesktopVersionManagerDialog(
             DButton("取消", onClick = onDismiss)
             DButton("保存", primary = true, onClick = {
                 val hasDeletion = edits.size < art.versions.size
-                state.saveVersions(art.id, edits.toList(), 0, hasDeletion)
+                state.saveVersions(art, edits.toList(), 0, hasDeletion)
                 onDismiss()
             })
         }

@@ -12,8 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.Label
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -194,6 +191,7 @@ internal suspend fun runFolderBatchImport(
     var failed = 0
     var firstErr: String? = null
     var cancelled = false
+    val createdIds = ArrayList<String>()
     val total = images.size
 
     for ((idx, item) in images.withIndex()) {
@@ -234,6 +232,7 @@ internal suspend fun runFolderBatchImport(
                         versions = org.json.JSONArray().put(step.blob.toVersionJson(primary = true)),
                     )
                     if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
+                    createdIds += id
                     done++
                 }
             }
@@ -255,13 +254,13 @@ internal suspend fun runFolderBatchImport(
         failed = failed,
         firstError = firstErr,
         cancelled = cancelled,
+        createdIds = createdIds,
     )
 }
 
 /**
  * 批量扫描文件夹全流程弹窗组（选源文件夹 -> 预扫描与二级参数设置 -> 非图片文件防呆二次确认）。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FolderBatchImportFlow(
     vaultRoot: File,
@@ -425,7 +424,6 @@ private fun SourceFolderPickerDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FolderScanConfigDialog(
     srcDir: File,
@@ -457,7 +455,6 @@ private fun FolderScanConfigDialog(
     var showEmptyAlert by remember { mutableStateOf(false) }
     var showNonImgConfirm by remember { mutableStateOf(false) }
 
-    val userFolders = remember(folders.all) { folders.artworkFolders }
     val artistPool0 = remember(arts, artists) { artistPool(arts, artists) }
     val tagPool0 = remember(arts, tags) { tagPool(arts, tags) }
 
@@ -582,30 +579,11 @@ private fun FolderScanConfigDialog(
                     Column {
                         if (!includeSubdirs || !mapSubfolders || sum?.subDirNames?.isEmpty() == true) {
                             Label("默认归档文件夹")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                ChipPill("未分类", selected = fallbackFolderId == null) { fallbackFolderId = null }
-                                userFolders.forEach { f ->
-                                    ChipPill(f.name, selected = fallbackFolderId == f.id) {
-                                        fallbackFolderId = if (fallbackFolderId == f.id) null else f.id
-                                    }
-                                }
-                            }
+                            ArchiveField(folders, fallbackFolderId) { fallbackFolderId = it }
                         }
                         if (tax.worlds.isNotEmpty()) {
                             Label("统一世界观")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                tax.worlds.forEach { w ->
-                                    ChipPill(w.name, selected = worldId == w.id) {
-                                        worldId = if (worldId == w.id) null else w.id
-                                    }
-                                }
-                            }
+                            FormWorld(tax, worldId) { worldId = it }
                         }
                         Label("统一画师")
                         ArtistField(if (selfMade) "自制" else artist, "选填") { showArtistPicker = true }
@@ -726,7 +704,7 @@ private fun FolderScanConfigDialog(
     }
 
     if (showTagPicker) {
-        TagPickerDialog(
+        TagPicker(
             pool = tagPool0,
             tags = tags,
             current = tagList(tagStr),

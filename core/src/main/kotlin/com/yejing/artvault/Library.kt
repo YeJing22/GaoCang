@@ -155,6 +155,7 @@ data class Art(
     val kind: ArtKind = ArtKind.Artwork,
     val links: List<ArtLink> = emptyList(),
     val rawKind: String? = null,
+    val revision: Long = 1,
 ) {
     val primary: Ver? get() = versions.firstOrNull { it.isPrimary } ?: versions.firstOrNull()
     val allArtistIds: List<String>
@@ -330,6 +331,7 @@ fun parseArt(text: String): Art? {
         },
         links = parsedLinks,
         rawKind = rawKind,
+        revision = o.optLong("rev", 1L),
     )
 }
 
@@ -376,7 +378,7 @@ class Library(
  * 设备本地单文件稿件快照缓存（存设备缓存目录，不碰 `meta/`）。
  */
 object LibraryCache {
-    private const val FILE_NAME = "vault_art_cache_v3.json"
+    private const val FILE_NAME = "vault_art_cache_v4.json"
 
     fun dirStamp(artworksDir: File): Pair<Long, Int> {
         val mtime = artworksDir.lastModified()
@@ -442,6 +444,7 @@ object LibraryCache {
             .put("received_at_guessed", a.dateGuessed)
             .put("starred", a.starred)
             .put("updated_at", a.updatedAt ?: JSONObject.NULL)
+            .put("rev", a.revision)
             .put("price_total", a.priceTotal ?: JSONObject.NULL)
             .put("platform", a.platform)
             .put("artist_id", a.allArtistIds.firstOrNull() ?: JSONObject.NULL)

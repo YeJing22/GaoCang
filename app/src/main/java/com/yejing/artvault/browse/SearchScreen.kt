@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,9 +83,14 @@ fun SearchScreen(
     onQuery: (String) -> Unit,
     results: List<Art>,
     lib: Library,
+    columns: Int = 3,
+    scopeLabel: String? = null,
+    onClearScope: (() -> Unit)? = null,
     onOpen: (Int) -> Unit,
     onOpenFilter: () -> Unit,
     onClose: () -> Unit,
+    onApply: () -> Unit,
+    hasFilters: Boolean,
     history: List<String> = emptyList(),
     onSubmitQuery: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
@@ -97,8 +103,13 @@ fun SearchScreen(
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
     val activeSwatch = remember(selectedColorId) { VisionColor.swatchById(selectedColorId) }
-    val hasCondition = query.isNotBlank() || activeSwatch != null
+    val hasCondition = hasFilters || query.isNotBlank() || activeSwatch != null
+
+    LaunchedEffect(query, selectedColorId, hasFilters, columns, scopeLabel) {
+        gridState.scrollToItem(0)
+    }
 
     // 进来就聚焦：键盘弹起 + 光标闪烁。这一下决定了它「像不像搜索」。
     LaunchedEffect(Unit) {
@@ -229,13 +240,14 @@ fun SearchScreen(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val scopePrefix = scopeLabel?.let { "$it · " } ?: "全库 · "
             Text(
                 when {
                     colorIndexing -> "正在建立色卡索引…"
-                    !hasCondition -> "输入关键词或点选色卡开始搜索"
-                    results.isEmpty() -> "没有匹配的稿件"
-                    activeSwatch != null -> "按「${activeSwatch.label}」色卡匹配 ${results.size} 件"
-                    else -> "${results.size} 件符合条件"
+                    !hasCondition -> "${scopePrefix}输入关键词或点选色卡开始搜索"
+                    results.isEmpty() -> "${scopePrefix}没有匹配的稿件"
+                    activeSwatch != null -> "${scopePrefix}按「${activeSwatch.label}」匹配 ${results.size} 件"
+                    else -> "${scopePrefix}${results.size} 件符合条件"
                 },
                 style = T.micro,
                 color = if (hasCondition && results.isEmpty() && !colorIndexing) Warn else Muted,
@@ -262,6 +274,24 @@ fun SearchScreen(
             )
         }
 
+        if (!colorIndexing) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChipPill("应用到稿库 · ${results.size} 件", selected = true) {
+                    if (query.isNotBlank()) onSubmitQuery(query)
+                    onApply()
+                }
+                if (scopeLabel != null && onClearScope != null) {
+                    ChipPill("搜全库", onClick = onClearScope)
+                }
+                if (activeSwatch != null) {
+                    ChipPill("退出相似度", onClick = { onSelectColor(null) })
+                }
+            }
+        }
         if (!hasCondition && history.isNotEmpty()) {
             Column(
                 Modifier
@@ -316,7 +346,8 @@ fun SearchScreen(
             )
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                state = gridState,
+                columns = GridCells.Fixed(columns.coerceIn(2, 4)),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

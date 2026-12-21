@@ -81,6 +81,7 @@ enum class DesktopNav(val label: String, val icon: DI) {
     Stats("账本统计", DI.Stats),
     Similar("相似图查重", DI.Similar),
     Doctor("一致性体检", DI.Doctor),
+    Quarantine("隔离区", DI.Layers),
     Trash("回收站", DI.Trash),
     History("操作历史", DI.History),
     ;
@@ -296,6 +297,7 @@ class DesktopVaultState(
     var syncNotice by mutableStateOf<String?>(null)
     var lastAutoSaveAt by mutableLongStateOf(0L)
     var trashCount by mutableIntStateOf(0)
+    var quarantineCount by mutableIntStateOf(0)
     var undoHistory by mutableStateOf<List<OpRecord>>(emptyList())
     var dataRevision by mutableIntStateOf(0)
 
@@ -959,6 +961,7 @@ class DesktopVaultState(
             newLib.load().also { LibraryCache.save(cacheDir, dir, artworksDir, it) }
         }
         val (sCount, vCount) = Trash(dir).fastCounts()
+        val qCount = countQuarantineFiles(dir)
         val hist = OperationJournal.history(dir)
 
         withContext(Dispatchers.Main) {
@@ -971,6 +974,7 @@ class DesktopVaultState(
             names = VaultNames(newArtists, newTags)
             arts = loadedArts
             trashCount = sCount + vCount
+            quarantineCount = qCount
             undoHistory = hist
             dataRevision++
         }
@@ -1017,6 +1021,7 @@ class DesktopVaultState(
                 val newFolders = if (reloadEntities) FolderBook.load(dir) else folders
                 val newPresets = if (reloadEntities) FilterPresetBook.load(dir) else filterPresets
                 val (sCount, vCount) = Trash(dir).fastCounts()
+                val qCount = countQuarantineFiles(dir)
                 val hist = OperationJournal.history(dir)
 
                 val editedId = changedIds.firstOrNull { it !in starOnly }
@@ -1040,11 +1045,37 @@ class DesktopVaultState(
                     }
                     if (lightboxArtId != null && lightboxArtId !in liveSet) lightboxArtId = null
                     trashCount = sCount + vCount
+                    quarantineCount = qCount
                     undoHistory = hist
                     dataRevision++
                 }
             }
         }
+    }
+
+    private fun countQuarantineFiles(dir: File): Int {
+        val qDir = File(dir, "blobs/.trash")
+        if (!qDir.isDirectory) return 0
+        return qDir.walkTopDown().count { it.isFile && !it.name.startsWith(".") }
+    }
+
+    fun refreshQuarantineCount() {
+        val dir = root ?: return
+        scope.launch {
+            val qCount = withContext(Dispatchers.IO) { countQuarantineFiles(dir) }
+            quarantineCount = qCount
+        }
+    }
+
+    /** 按稿件 ID 直接打开大图灯箱（用于体检明细、隔离区来源等超链接跳转，关闭灯箱即原路返回） */
+    fun openArtLightboxById(artId: String) {
+        val target = arts.firstOrNull { it.id == artId }
+        if (target == null) {
+            showToast("未找到对应稿件（可能已删除或移入回收站）")
+            return
+        }
+        val pIdx = target.versions.indexOfFirst { it.isPrimary }.coerceAtLeast(0)
+        openLightbox(target.id, pIdx)
     }
 
     // ── 桌面级多选逻辑（单击、多选模式、悬停勾选、拉框框选、Ctrl/Shift、键盘方向键） ──
@@ -1293,19 +1324,19 @@ class DesktopVaultState(
         }
     }
 
-    fun saveVersions(artId: String, edits: List<VerEdit>, primaryIndex: Int, hasDeletion: Boolean) {
+    fun saveVersions(expected: Art, edits: List<VerEdit>, primaryIndex: Int, hasDeletion: Boolean) {
         val dir = root ?: return
         scope.launch {
             VaultWatcher.markLocalWrite()
             val ok = if (hasDeletion) {
-                ArtworkCommands.setVersions(dir, artId, edits, primaryIndex, tax)
+                ArtworkCommands.setVersions(dir, expected.id, edits, primaryIndex, tax, expected, allowDelete = hasDeletion)
             } else {
                 OperationJournal.run(dir, "ver", "调整版本") {
-                    ArtworkCommands.setVersions(dir, artId, edits, primaryIndex, tax)
+                    ArtworkCommands.setVersions(dir, expected.id, edits, primaryIndex, tax, expected, allowDelete = hasDeletion)
                 }
             }
             reloadAfterLocalWrite()
-            showToast(if (ok) "版本已更新" else "版本更新失败")
+            showToast(if (ok) "版本已更新" else "版本已变动或写入失败，已自动刷新，请核对版本与回收站")
         }
     }
 

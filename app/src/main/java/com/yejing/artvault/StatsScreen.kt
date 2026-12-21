@@ -93,8 +93,13 @@ fun StatsScreen(
                 }
             }
             Spacer(Modifier.height(Space.xs))
+            val nonArtCount = arts.size - counted.size
             Text(
-                "共 ${counted.size} 件 · ${tax.roles.size} 个角色 · ${stats.size} 位画师",
+                buildString {
+                    append("统计全库普通稿件 ${counted.size} 件")
+                    if (nonArtCount > 0) append("（不含 $nonArtCount 件非稿件）")
+                    append(" · ${tax.roles.size} 角色 · ${stats.size} 画师")
+                },
                 style = T.label,
                 color = Muted,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -525,7 +530,7 @@ private fun ArtistRow(rank: Int, stat: ArtistStat, lib: Library, onClick: () -> 
         Text(
             "${stat.count}",
             style = T.titleSm.copy(fontFeatureSettings = "tnum"),
-            color = Amber,
+            color = Accent,
             fontWeight = FontWeight.SemiBold,
         )
     }

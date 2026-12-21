@@ -380,9 +380,10 @@ class CoreDataTest {
     fun `themePreset falls back safely and drives top-level tokens`() {
         assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId(null))
         assertEquals(ThemePreset.WarmPaper, ThemePreset.fromId("unknown_id"))
+        assertEquals(ThemePreset.SageMist, ThemePreset.fromId("mist_blue"))
         assertEquals(4, ThemePreset.entries.size)
         assertEquals(
-            listOf(ThemePreset.WarmPaper, ThemePreset.MistBlue, ThemePreset.AmberNight, ThemePreset.SlateBlue),
+            listOf(ThemePreset.WarmPaper, ThemePreset.SageMist, ThemePreset.AmberNight, ThemePreset.SlateBlue),
             ThemePreset.entries,
         )
         ThemePreset.entries.forEach { p ->

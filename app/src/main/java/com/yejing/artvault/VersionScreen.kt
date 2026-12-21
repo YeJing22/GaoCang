@@ -48,7 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.yejing.artvault.ui.component.ExportConfirmDialog
+import com.yejing.artvault.ui.component.ExportChoiceDialog
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
@@ -117,18 +117,18 @@ fun VersionEditor(
 
     // 主图恒为第 0 位：进来就把主图那条排到最前（稳定排序，其余保持原相对顺序）。
     // 这样「主图」不再是一个可能和顺序打架的下标，而就是列表第一位本身。
-    var items by remember(art.id, art.versions) {
+    val savedItems = remember(art.id, art.versions) {
         // uid 当列表 key：blob 可能重复（同一张图被加成两个版本），拿它当 key 会崩「Key was already used」
-        mutableStateOf(
-            art.versions.sortedByDescending { it.isPrimary }
-                .mapIndexed { i, v ->
-                    VerEdit(v.blob, v.label.ifBlank { "未命名" }, uid = "${v.blob}#$i", id = v.id)
-                },
-        )
+        val counts = art.versions.groupingBy { it.id }.eachCount()
+        art.versions.sortedByDescending { it.isPrimary }.mapIndexed { i, v ->
+            val uid = v.id.takeIf { it.isNotBlank() && counts[it] == 1 } ?: "legacy#$i"
+            VerEdit(v.blob, v.label.ifBlank { "未命名" }, uid = uid, id = v.id)
+        }
     }
-    var renaming by remember { mutableStateOf<Int?>(null) }
+    var items by remember(art.id, art.versions) { mutableStateOf(savedItems) }
+    var renameId by remember(art.id) { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<Int?>(null) }
+    var deleting by remember(art.id, art.versions) { mutableStateOf<String?>(null) }
     // 多选态：勾出若干版本拆成新槽。不用长按进多选（长按被拖拽排序占了）
     var internalSelecting by remember(art.id) { mutableStateOf(false) }
     val selecting = externalSelecting ?: internalSelecting
@@ -191,82 +191,12 @@ fun VersionEditor(
         if (d.length == 10) "未命名（$d）" else "未命名"
     }
 
-    // 单版本导出的确认：verId to label；null = 不弹框
-    var askExport by remember { mutableStateOf<Pair<String, String>?>(null) }
-    // 多选态批量删除 / 批量导出确认
-    var askBatchDelete by remember(art.id) { mutableStateOf<List<VerEdit>?>(null) }
-    var askBatchExport by remember(art.id) { mutableStateOf<List<VerEdit>?>(null) }
+    var askExport by remember(art.id) { mutableStateOf<ExportOptions?>(null) }
+    var askBatchDelete by remember(art.id, art.versions) { mutableStateOf<List<VerEdit>?>(null) }
 
-    /**
-     * 单版本导出：落在「相册」下，和全量镜像同一套命名（见 `Mirror.export`）。
-     *
-     * 文案走 [exportVersionMessage] —— 详情页那条「文案阶梯」只留一份，
-     * 这里以前自己抄了一份，已经和它漂了（少了 skipped 分支）。
-     */
-    fun exportOne(verId: String) {
-        val r = root
-        if (r == null) {
-            Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
-            return
-        }
-        scope.launch {
-            // allArts 必须带上原稿，否则制品的导出文件名里角色会变成「未归属」
-            val msg = exportVersionMessage(
-                ctx, r, lib, art, tax, folders, verId,
-                allArts.ifEmpty { listOf(art) },
-            )
-            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /** 多选态批量导出勾选的版本 */
-    fun exportMany(picked: List<VerEdit>) {
-        val r = root
-        if (r == null) {
-            Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val verIds = picked.mapNotNull { item ->
-            item.id.ifBlank { art.versions.firstOrNull { it.blob == item.blob }?.id.orEmpty() }
-                .takeIf { it.isNotBlank() }
-        }.distinct()
-        if (verIds.isEmpty()) {
-            Toast.makeText(ctx, "版本标识缺失，退出「版本管理」再进一次后重试", Toast.LENGTH_LONG).show()
-            return
-        }
-        if (verIds.size == 1) {
-            exportOne(verIds.first())
-            return
-        }
-        scope.launch {
-            var written = 0
-            var skipped = 0
-            var failed = 0
-            var firstError: String? = null
-            val scopeArts = allArts.ifEmpty { listOf(art) }
-            val fields = Mirror.fieldsOf(Prefs(ctx).mirrorNameFields)
-            withContext(Dispatchers.IO) {
-                for (vid in verIds) {
-                    val res = Mirror.export(ctx, r, lib, listOf(art), tax, folders, fields = fields, verId = vid, allArts = scopeArts)
-                    if (res.error != null && firstError == null) firstError = res.error
-                    written += res.written
-                    skipped += res.skipped
-                    failed += res.failed
-                }
-            }
-            val base = when {
-                firstError != null && written == 0 -> "导出失败：$firstError"
-                written == 0 && failed == 0 -> "已是最新，无需重复导出"
-                written == 0 -> "已导出 0 个"
-                skipped == 0 -> "已导出 $written 个"
-                else -> "导出 $written 个，$skipped 个已是最新"
-            }
-            val msg = if (firstError == null && failed > 0) "$base，$failed 个写入失败" else base
-            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-            internalSelecting = false
-            selected = emptySet()
-            onExitSelecting()
-        }
+    fun requestExport(picked: List<VerEdit>) {
+        val title = if (picked.size == 1) "导出「${picked.single().label}」" else "导出选中的 ${picked.size} 版"
+        askExport = ExportOptions(title, listOf(art), folders, selectedIds = picked.map { it.id })
     }
 
     /**
@@ -347,7 +277,7 @@ fun VersionEditor(
                     when {
                         root == null -> Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
                         picked.isEmpty() -> Toast.makeText(ctx, "请先勾选要导出的版本", Toast.LENGTH_SHORT).show()
-                        else -> askBatchExport = picked
+                        else -> requestExport(picked)
                     }
                 }
                 VersionCmdKind.Delete -> {
@@ -379,17 +309,14 @@ fun VersionEditor(
                 if (root == null) {
                     Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
                 } else {
-                    val verId = item.id.ifBlank {
-                        art.versions.firstOrNull { it.blob == item.blob }?.id.orEmpty()
-                    }
-                    askExport = verId to item.label
+                    requestExport(listOf(item))
                 }
             }
             VersionCmdKind.Delete -> {
                 if (items.size <= 1) {
                     Toast.makeText(ctx, "至少保留一个版本", Toast.LENGTH_SHORT).show()
                 } else {
-                    deleting = idx
+                    deleting = item.uid
                 }
             }
             VersionCmdKind.Split -> {
@@ -430,16 +357,20 @@ fun VersionEditor(
                         if (journal) {
                             OperationJournal.run(r, "version", "版本 · $artLabel · $action") {
                                 // 主图永远在 0 号位，所以主图下标恒为 0
-                                applyVersionEdits(r, art.id, next, 0)
+                                applyVersionEdits(r, art.id, next, 0, expected = art, allowDelete = !journal)
                             }
                         } else {
-                            applyVersionEdits(r, art.id, next, 0)
+                            applyVersionEdits(r, art.id, next, 0, expected = art, allowDelete = !journal)
                         }
                     }.getOrElse { false }
                 }
                 withContext(Dispatchers.Main.immediate) {
                     when {
-                        !ok -> Toast.makeText(ctx, "写入失败", Toast.LENGTH_SHORT).show()
+                        !ok -> {
+                            items = savedItems
+                            onChanged()
+                            toast(ctx, "版本已变动或写入失败，已请求刷新，请核对版本与回收站")
+                        }
                         // 删除不弹撤销条，至少要告诉人「去哪找」
                         !journal -> {
                             Toast.makeText(ctx, "已删除，可在「我的 → 回收站」找回", Toast.LENGTH_SHORT).show()
@@ -468,30 +399,23 @@ fun VersionEditor(
         // 一份顺序恰好正确的老数据会永远没有 id，拆版本时只能报「版本标识缺失」。
         val idsOk = stored.all { v -> v.id.isNotBlank() && stored.count { it.id == v.id } == 1 }
         if (ordered && idsOk) return@LaunchedEffect
-        val ok = withContext(Dispatchers.IO) { applyVersionEdits(r, art.id, items, 0) }
+        val ok = withContext(Dispatchers.IO) { applyVersionEdits(r, art.id, items, 0, expected = art) }
         if (ok) onChanged()
     }
 
-    askExport?.let { (verId, label) ->
-        ExportConfirmDialog(
-            title = "导出「$label」？",
-            onCancel = { askExport = null },
-            onConfirm = {
-                askExport = null
-                exportOne(verId)
-            },
-        )
-    }
-
-    askBatchExport?.let { picked ->
-        ExportConfirmDialog(
-            title = "导出选中的 ${picked.size} 个版本？",
-            onCancel = { askBatchExport = null },
-            onConfirm = {
-                askBatchExport = null
-                exportMany(picked)
-            },
-        )
+    askExport?.let { options ->
+        ExportChoiceDialog(options, onCancel = { askExport = null }) { plan ->
+            askExport = null
+            scope.launch {
+                val result = plan.execute(ctx, root, lib, tax, folders, allArts.ifEmpty { listOf(art) })
+                toast(ctx, result.message(plan.destination))
+                if (selecting && result.error == null && result.failed == 0) {
+                    internalSelecting = false
+                    selected = emptySet()
+                    onExitSelecting()
+                }
+            }
+        }
     }
 
     Column(modifier) {
@@ -557,7 +481,7 @@ fun VersionEditor(
                     key = v.uid,
                     enabled = canReorder && i != 0,
                 ) { isDragging ->
-                    val ver = art.versions.firstOrNull { it.blob == v.blob }
+                    val ver = art.versions.firstOrNull { it.id == v.id }
                     val picked = v.uid in selected
                     Row(
                         Modifier
@@ -720,7 +644,7 @@ fun VersionEditor(
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     RowAction("改名", OnMid) {
-                                        renaming = i
+                                        renameId = v.id.ifBlank { v.uid }
                                         renameText = v.label
                                     }
                                     if (items.size > 1) {
@@ -753,7 +677,7 @@ fun VersionEditor(
                                             if (root == null) {
                                                 Toast.makeText(ctx, "演示库不能导出", Toast.LENGTH_SHORT).show()
                                             } else {
-                                                ver?.let { askExport = it.id to v.label }
+                                                requestExport(listOf(v))
                                             }
                                         }
                                         RowAction(
@@ -762,7 +686,7 @@ fun VersionEditor(
                                             bg = if (items.size > 1) WarnC else CardBg,
                                             borderColor = if (items.size > 1) Warn.copy(alpha = 0.35f) else Outline,
                                             enabled = items.size > 1,
-                                        ) { deleting = i }
+                                        ) { deleting = v.uid }
                                     }
                                 }
                             }
@@ -913,10 +837,10 @@ fun VersionEditor(
         )
     }
 
-    val r = renaming
+    val r = renameId?.let { id -> items.indexOfFirst { it.id.ifBlank { it.uid } == id } }
     if (r != null && r in items.indices) {
         AlertDialog(
-            onDismissRequest = { renaming = null },
+            onDismissRequest = { renameId = null },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
             title = { Text("版本名称", style = T.titleSm, color = Paper) },
@@ -949,16 +873,16 @@ fun VersionEditor(
                         items = next
                         commit(next, "改名「$oldName」→「$name」")
                     }
-                    renaming = null
+                    renameId = null
                 }) { Text("保存", style = T.body, color = Accent) }
             },
             dismissButton = {
-                TextButton(onClick = { renaming = null }) { Text("取消", style = T.body, color = Muted) }
+                TextButton(onClick = { renameId = null }) { Text("取消", style = T.body, color = Muted) }
             },
         )
     }
 
-    val d = deleting
+    val d = deleting?.let { uid -> items.indexOfFirst { it.uid == uid } }
     if (d != null && d in items.indices) {
         AlertDialog(
             onDismissRequest = { deleting = null },
