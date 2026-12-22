@@ -37,6 +37,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -83,6 +86,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.yejing.artvault.ui.component.ArtCard
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
@@ -546,15 +550,17 @@ fun RoleGraphScreen(
     petLabel: String = "附属",
     initialFocusRoleId: String? = null,
     initialWorldId: String? = null,
+    initialKind: KindFilter = KindFilter.Artwork,
     onClose: () -> Unit,
     onChanged: () -> Unit,
     onOpenRole: (String) -> Unit,
-    onFilterCoRoles: (Set<String>) -> Unit,
+    onFilterCoRoles: (Set<String>, KindFilter) -> Unit,
 ) {
     BackHandler { onClose() }
     val ctx = LocalContext.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val density = LocalDensity.current
+    val portraits = LocalPortraits.current
 
     var viewMode by remember { mutableIntStateOf(0) } // 0 = 图谱，1 = 列表
     // 默认排除附属角色；附属角色拥有自己独立的关系网（从附属角色页进入时自动切入附属关系网）
@@ -564,16 +570,24 @@ fun RoleGraphScreen(
     var worldFilter by remember(initialWorldId) { mutableStateOf(initialWorldId) }
     var labelFilter by remember { mutableStateOf<String?>(null) }
     var showInferred by remember { mutableStateOf(false) }
-    /** 从某个角色页进入时，默认只看该角色的一度关系网，点胶囊可切回全网 */
-    var focusOnly by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId != null) }
-    val focusRoleName = remember(initialFocusRoleId, tax.roles) {
-        initialFocusRoleId?.let { tax.roleName(it) }
+    /** 同框统计与跳转口径：默认与当前图库范围一致（仅稿件 / 全库），保证图谱上的数字与点进后的结果数严格一致 */
+    var coKind by remember(initialKind) {
+        mutableStateOf(if (initialKind == KindFilter.All) KindFilter.All else KindFilter.Artwork)
+    }
+    /** 聚焦某位角色的一度关系网（支持随时切换聚焦对象，不只限于入口角色） */
+    var focusRoleId by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId) }
+    val focusRoleName = remember(focusRoleId, tax.roles) {
+        focusRoleId?.let { tax.roleName(it) }
     }
     var selectedRoleId by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId) }
+    var inspectingPair by remember { mutableStateOf<Pair<Role, Role>?>(null) }
+    var coPreviewPair by remember { mutableStateOf<Pair<Role, Role>?>(null) }
+    var previewFullArt by remember { mutableStateOf<Art?>(null) }
     var addingRel by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var editingRel by remember { mutableStateOf<RoleRelation?>(null) }
 
-    val coCounts = remember(arts) { computeCoAppearCounts(arts) }
+    val scopedArts = remember(arts, coKind) { arts.filter { coKind.accepts(it) } }
+    val coCounts = remember(scopedArts) { computeCoAppearCounts(scopedArts) }
     val worldColorMap = remember(tax.worlds) {
         tax.worlds.mapIndexed { idx, w -> w.id to WORLD_RING_COLORS[idx % WORLD_RING_COLORS.size] }.toMap()
     }
@@ -601,24 +615,26 @@ fun RoleGraphScreen(
         tax.roles.filter { r -> (petOnly || !r.pet) && (worldFilter == null || r.worldId == worldFilter) }
     }
 
-    val formalEdges = remember(tax.relations, worldRoleIds, petOnly, labelFilter, focusOnly, initialFocusRoleId) {
+    val formalEdges = remember(tax.relations, worldRoleIds, petOnly, labelFilter, focusRoleId) {
+        val fid = focusRoleId
         tax.relations.filter { rel ->
             rel.fromId in worldRoleIds && rel.toId in worldRoleIds &&
                 edgeMatchesNet(rel.fromId, rel.toId) &&
                 (labelFilter == null || rel.label == labelFilter) &&
-                (!focusOnly || initialFocusRoleId == null || rel.fromId == initialFocusRoleId || rel.toId == initialFocusRoleId)
+                (fid == null || rel.fromId == fid || rel.toId == fid)
         }
     }
     val existingPairs = remember(tax.relations) {
         tax.relations.mapTo(HashSet()) { pairKey(it.fromId, it.toId) }
     }
-    val inferredPairs = remember(coCounts, worldRoleIds, petOnly, existingPairs, showInferred, focusOnly, initialFocusRoleId) {
+    val inferredPairs = remember(coCounts, worldRoleIds, petOnly, existingPairs, showInferred, focusRoleId) {
+        val fid = focusRoleId
         if (!showInferred) emptyList()
         else coCounts.entries
             .filter { (k, cnt) ->
                 cnt >= 2 && k.first in worldRoleIds && k.second in worldRoleIds &&
                     edgeMatchesNet(k.first, k.second) && k !in existingPairs &&
-                    (!focusOnly || initialFocusRoleId == null || k.first == initialFocusRoleId || k.second == initialFocusRoleId)
+                    (fid == null || k.first == fid || k.second == fid)
             }
             .sortedByDescending { it.value }
             .take(30)
@@ -643,9 +659,12 @@ fun RoleGraphScreen(
         tax.roles.filter { it.id in connectedRoleIds }
     }
 
-    // 无独立头像时的兜底缩略图（取该角色最近一张有图的稿件缩略图）
-    val fallbackThumbByRole = remember(arts, graphRoles, lib) {
-        val need = graphRoles.filter { tax.avatarFile(it) == null }.mapTo(HashSet()) { it.id }
+    // 角色头像优先走头像轮换器（PortraitWheel），无头像时兜底最近一张有图的稿件缩略图
+    val portraitFiles = graphRoles.associate { r ->
+        r.id to (portraits?.source(r.id) ?: tax.avatarFile(r))
+    }
+    val fallbackThumbByRole = remember(arts, graphRoles, portraitFiles, lib) {
+        val need = graphRoles.filter { portraitFiles[it.id] == null }.mapTo(HashSet()) { it.id }
         val out = HashMap<String, File>()
         if (need.isNotEmpty()) {
             for (a in arts.sortedByDescending { Dates.sortKey(it.receivedAt) }) {
@@ -659,31 +678,39 @@ fun RoleGraphScreen(
         out
     }
 
-    // 异步解码并缓存图谱节点的圆形头像 ImageBitmap（仅解码当前画布上的角色，内存极轻）
+    // 异步解码并缓存图谱节点的圆形头像 ImageBitmap（随头像路径/修改时间自动更新）
     val avatarBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
-    LaunchedEffect(graphRoles, fallbackThumbByRole) {
-        val toLoad = graphRoles.filter { it.id !in avatarBitmaps }
+    val avatarKeys = remember { mutableStateMapOf<String, String>() }
+    LaunchedEffect(graphRoles, portraitFiles, fallbackThumbByRole) {
+        val toLoad = graphRoles.mapNotNull { r ->
+            val f = portraitFiles[r.id] ?: fallbackThumbByRole[r.id] ?: return@mapNotNull null
+            val sig = "${f.absolutePath}:${f.lastModified()}"
+            if (avatarKeys[r.id] == sig && r.id in avatarBitmaps) null else Triple(r.id, f, sig)
+        }
         if (toLoad.isEmpty()) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
-            toLoad.mapNotNull { r ->
-                val f = tax.avatarFile(r) ?: fallbackThumbByRole[r.id] ?: return@mapNotNull null
-                decodeCircleAvatar(f)?.let { r.id to it }
+            toLoad.mapNotNull { (id, f, sig) ->
+                decodeCircleAvatar(f)?.let { Triple(id, it, sig) }
             }
         }
-        loaded.forEach { (id, bmp) -> avatarBitmaps[id] = bmp }
+        loaded.forEach { (id, bmp, sig) ->
+            avatarBitmaps[id] = bmp
+            avatarKeys[id] = sig
+        }
     }
 
     // 节点坐标表（按 density 换算真实 dp，确保高分屏头像之间留足舒适间距）
     val nodePos = remember { mutableStateMapOf<String, Offset>() }
     val dpScale = density.density
-    LaunchedEffect(graphRoles, formalEdges, inferredPairs, focusOnly, initialFocusRoleId) {
+    LaunchedEffect(graphRoles, formalEdges, inferredPairs, focusRoleId) {
         val n = graphRoles.size
         if (n == 0) return@LaunchedEffect
         // 聚焦单角色时：把中心角色固定在 (0, 0)，邻居均匀排在 145dp 外圈，视觉最舒展
-        if (focusOnly && initialFocusRoleId != null && graphRoles.any { it.id == initialFocusRoleId }) {
-            val others = graphRoles.filter { it.id != initialFocusRoleId }
+        val fid = focusRoleId
+        if (fid != null && graphRoles.any { it.id == fid }) {
+            val others = graphRoles.filter { it.id != fid }
             val ringR = max(145f, others.size * 30f).coerceAtMost(240f) * dpScale
-            nodePos[initialFocusRoleId] = Offset.Zero
+            nodePos[fid] = Offset.Zero
             others.forEachIndexed { idx, r ->
                 val angle = (2.0 * PI * idx / max(1, others.size)) - PI / 2.0
                 nodePos[r.id] = Offset((ringR * cos(angle)).toFloat(), (ringR * sin(angle)).toFloat())
@@ -804,15 +831,15 @@ fun RoleGraphScreen(
             }
         }
 
-        // 附属角色独立关系网切换 + 只看当前角色 + 世界观 + 同框发现筛选条
+        // 附属角色独立关系网切换 + 聚焦 + 同框线索 + 统计口径 + 世界观筛选条
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (initialFocusRoleId != null && focusRoleName != null) {
+            if (focusRoleId != null && focusRoleName != null) {
                 item {
-                    ChipPill("只看 $focusRoleName", selected = focusOnly) {
-                        focusOnly = !focusOnly
+                    ChipPill("只看 $focusRoleName ×", selected = true) {
+                        focusRoleId = null
                         nodePos.clear()
                     }
                 }
@@ -822,7 +849,7 @@ fun RoleGraphScreen(
                     ChipPill("主角色", selected = !petOnly) {
                         if (petOnly) {
                             petOnly = false
-                            focusOnly = false
+                            focusRoleId = null
                             selectedRoleId = null
                             labelFilter = null
                             nodePos.clear()
@@ -833,7 +860,7 @@ fun RoleGraphScreen(
                     ChipPill(petLabel, selected = petOnly) {
                         if (!petOnly) {
                             petOnly = true
-                            focusOnly = false
+                            focusRoleId = null
                             selectedRoleId = null
                             labelFilter = null
                             nodePos.clear()
@@ -842,7 +869,15 @@ fun RoleGraphScreen(
                 }
             }
             item {
-                ChipPill("同框推断", selected = showInferred) { showInferred = !showInferred }
+                ChipPill("同框线索", selected = showInferred) { showInferred = !showInferred }
+            }
+            item {
+                ChipPill(
+                    text = if (coKind == KindFilter.All) "范围：全库" else "范围：稿件",
+                    selected = coKind == KindFilter.All,
+                ) {
+                    coKind = if (coKind == KindFilter.All) KindFilter.Artwork else KindFilter.All
+                }
             }
             item {
                 ChipPill("全部世界观", selected = worldFilter == null) { worldFilter = null }
@@ -919,6 +954,14 @@ fun RoleGraphScreen(
                     typeface = Typeface.DEFAULT_BOLD
                 }
             }
+            val mintArgb = Mint.toArgb()
+            val clueLabelPaint = remember(mintArgb) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = mintArgb
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.DEFAULT
+                }
+            }
             val pillPaint = remember(cardArgb) {
                 Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardArgb }
             }
@@ -991,19 +1034,42 @@ fun RoleGraphScreen(
                         }
                     }
 
-                    // 1) 同框推断虚线
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                    // 1) 同框推断线索（细点虚线 + 选中节点时在中点标明「同框 N」，与手工正式关系视觉区隔）
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5f * density.density, 6f * density.density), 0f)
                     inferredPairs.forEach { (u, v, cnt) ->
                         val pu = nodePos[u]?.let(::toScreen) ?: return@forEach
                         val pv = nodePos[v]?.let(::toScreen) ?: return@forEach
                         val focus = selId == null || u == selId || v == selId
                         drawLine(
-                            color = mintColor.copy(alpha = if (focus) 0.55f else 0.14f),
+                            color = mintColor.copy(alpha = if (focus) 0.58f else 0.14f),
                             start = pu,
                             end = pv,
-                            strokeWidth = (1.5f + min(cnt, 8) * 0.25f) * density.density,
+                            strokeWidth = 1.6f * density.density,
                             pathEffect = dashEffect,
                         )
+                        if (selId != null && focus) {
+                            val mid = Offset((pu.x + pv.x) / 2f, (pu.y + pv.y) / 2f)
+                            val clueTxt = "同框 $cnt"
+                            clueLabelPaint.textSize = 10f * density.density
+                            val tw = clueLabelPaint.measureText(clueTxt)
+                            val padX = 6f * density.density
+                            val padY = 3.5f * density.density
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                mid.x - tw / 2f - padX,
+                                mid.y - clueLabelPaint.textSize / 2f - padY,
+                                mid.x + tw / 2f + padX,
+                                mid.y + clueLabelPaint.textSize / 2f + padY,
+                                10f,
+                                10f,
+                                pillPaint,
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                clueTxt,
+                                mid.x,
+                                mid.y + clueLabelPaint.textSize * 0.35f,
+                                clueLabelPaint,
+                            )
+                        }
                     }
 
                     // 2) 正式关系连线（固定统一线宽 + 支持实线 / 虚线 / 双线 + 精准实心三角箭头 + 琥珀色标签胶囊）
@@ -1191,7 +1257,16 @@ fun RoleGraphScreen(
                 val selRole = selectedRoleId?.let { id -> graphRoles.firstOrNull { it.id == id } }
                 if (selRole != null) {
                     val myRels = formalEdges.filter { it.fromId == selRole.id || it.toId == selRole.id }
+                    val myGroupedPeers = remember(myRels, selRole.id, roleById) {
+                        val map = LinkedHashMap<String, MutableList<RoleRelation>>()
+                        myRels.forEach { rel ->
+                            val otherId = if (rel.fromId == selRole.id) rel.toId else rel.fromId
+                            map.getOrPut(otherId) { ArrayList() }.add(rel)
+                        }
+                        map.entries.mapNotNull { (oid, list) -> roleById[oid]?.let { it to list } }
+                    }
                     val myInferred = inferredPairs.filter { it.first == selRole.id || it.second == selRole.id }
+                    val isFocused = focusRoleId == selRole.id
                     Column(
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -1203,7 +1278,7 @@ fun RoleGraphScreen(
                             .padding(14.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val av = tax.avatarFile(selRole)
+                            val av = tax.portrait(selRole)
                             Box(
                                 Modifier
                                     .size(38.dp)
@@ -1226,11 +1301,32 @@ fun RoleGraphScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(selRole.name, style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${tax.worldName(selRole.worldId) ?: "未归入世界观"} · ${myRels.size} 条关系",
+                                    buildString {
+                                        append(tax.worldName(selRole.worldId) ?: "未归入世界观")
+                                        append(" · ${myRels.size} 条关系")
+                                        if (myInferred.isNotEmpty()) append(" · ${myInferred.size} 条线索")
+                                    },
                                     style = T.micro,
                                     color = Muted,
                                 )
                             }
+                            Text(
+                                if (isFocused) "全网" else "聚焦",
+                                style = T.micro,
+                                color = if (isFocused) Paper else OnMid,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(CHigh)
+                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                    .clickable {
+                                        focusRoleId = if (isFocused) null else selRole.id
+                                        nodePos.clear()
+                                        pan = Offset.Zero
+                                        scale = 1f
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 "角色页 ›",
                                 style = T.micro,
@@ -1242,43 +1338,60 @@ fun RoleGraphScreen(
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
-                        if (myRels.isNotEmpty() || myInferred.isNotEmpty()) {
+                        if (myGroupedPeers.isNotEmpty() || myInferred.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(myRels, key = { it.id }) { rel ->
-                                    val otherId = if (rel.fromId == selRole.id) rel.toId else rel.fromId
-                                    val otherName = tax.roleName(otherId) ?: "未知"
-                                    val co = coCounts[pairKey(selRole.id, otherId)] ?: 0
+                                items(myGroupedPeers, key = { "peer_${it.first.id}" }) { (other, rels) ->
+                                    val co = coCounts[pairKey(selRole.id, other.id)] ?: 0
+                                    val labelSummary = rels.map { it.label }.distinct().joinToString("/")
                                     Row(
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(CHigh)
                                             .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                if (co > 0) onFilterCoRoles(setOf(selRole.id, otherId))
-                                                else selectedRoleId = otherId
-                                            }
+                                            .clickable { inspectingPair = selRole to other }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(rel.label, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
-                                        Text(" · $otherName", style = T.micro, color = Paper)
+                                        Text(labelSummary, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
+                                        Text(" · ${other.name}", style = T.micro, color = Paper)
                                         if (co > 0) Text(" ($co)", style = T.micro, color = Muted)
                                     }
                                 }
                                 items(myInferred, key = { "inf_${it.first}_${it.second}" }) { (a, b, cnt) ->
                                     val otherId = if (a == selRole.id) b else a
-                                    val otherName = tax.roleName(otherId) ?: "未知"
+                                    val otherRole = roleById[otherId]
+                                    val otherName = otherRole?.name ?: tax.roleName(otherId) ?: "未知"
                                     Row(
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(MintC)
-                                            .border(0.8.dp, Mint.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                            .clickable(enabled = root != null) { addingRel = selRole.id to otherId }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .border(0.8.dp, Mint.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("同框 $cnt · $otherName ＋", style = T.micro, color = Mint)
+                                        Text(
+                                            "线索 $cnt · $otherName",
+                                            style = T.micro,
+                                            color = Mint,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    if (otherRole != null) coPreviewPair = selRole to otherRole
+                                                    else onFilterCoRoles(setOf(selRole.id, otherId), coKind)
+                                                }
+                                                .padding(start = 10.dp, end = if (root != null) 6.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+                                        )
+                                        if (root != null) {
+                                            Box(Modifier.width(1.dp).height(12.dp).background(Mint.copy(alpha = 0.3f)))
+                                            Text(
+                                                "＋",
+                                                style = T.micro,
+                                                color = Mint,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clickable { addingRel = selRole.id to otherId }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1306,6 +1419,16 @@ fun RoleGraphScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (formalEdges.isNotEmpty()) {
+                        item(key = "formal_hdr") {
+                            Text(
+                                "已确认关系 · ${formalEdges.size}",
+                                style = T.micro,
+                                color = Muted,
+                                modifier = Modifier.padding(bottom = 2.dp, start = 4.dp),
+                            )
+                        }
+                    }
                     items(formalEdges, key = { it.id }) { rel ->
                         val rA = tax.roles.firstOrNull { it.id == rel.fromId } ?: return@items
                         val rB = tax.roles.firstOrNull { it.id == rel.toId } ?: return@items
@@ -1316,9 +1439,7 @@ fun RoleGraphScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(CardBg)
                                 .border(0.8.dp, OutlineSoft, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    if (root != null) editingRel = rel
-                                }
+                                .clickable { inspectingPair = rA to rB }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1356,7 +1477,7 @@ fun RoleGraphScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(CHigh)
                                         .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                        .clickable { onFilterCoRoles(setOf(rA.id, rB.id)) }
+                                        .clickable { coPreviewPair = rA to rB }
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
@@ -1365,7 +1486,7 @@ fun RoleGraphScreen(
                     if (inferredPairs.isNotEmpty()) {
                         item(key = "inf_hdr") {
                             Text(
-                                "同框自动发现（同框 ≥ 2 张，点右侧一键转正）",
+                                "同框线索（未建关系 · ≥ 2 张，不自动转正）",
                                 style = T.micro,
                                 color = Mint,
                                 modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
@@ -1390,14 +1511,17 @@ fun RoleGraphScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    "同框 $cnt",
+                                    "同框 $cnt ›",
                                     style = T.micro,
-                                    color = Muted,
+                                    color = OnMid,
                                     modifier = Modifier
-                                        .clickable { onFilterCoRoles(setOf(a, b)) }
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CHigh)
+                                        .clickable { coPreviewPair = rA to rB }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                                 if (root != null) {
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         "建关系",
                                         style = T.micro,
@@ -1410,6 +1534,200 @@ fun RoleGraphScreen(
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    inspectingPair?.let { (cur, other) ->
+        val pairRels = remember(tax.relations, cur.id, other.id) {
+            tax.relationsOf(cur.id).filter { it.fromId == other.id || it.toId == other.id }
+        }
+        val co = coCounts[pairKey(cur.id, other.id)] ?: 0
+        RoleRelationInspectDialog(
+            currentRole = cur,
+            otherRole = other,
+            relations = pairRels,
+            coCount = co,
+            tax = tax,
+            canEdit = root != null,
+            onDismiss = { inspectingPair = null },
+            onOpenOther = {
+                inspectingPair = null
+                onOpenRole(other.id)
+            },
+            onOpenCoArts = {
+                inspectingPair = null
+                coPreviewPair = cur to other
+            },
+            onAddMore = {
+                inspectingPair = null
+                addingRel = cur.id to other.id
+            },
+            onEdit = { rel ->
+                inspectingPair = null
+                editingRel = rel
+            },
+            onDelete = { rel ->
+                if (tax.deleteRelation(rel.id)) {
+                    toast(ctx, "已删除关系")
+                    if (pairRels.size <= 1) inspectingPair = null
+                    onChanged()
+                } else {
+                    toast(ctx, "删除失败")
+                }
+            },
+        )
+    }
+
+    // 原地同框作品预览覆盖层：返回键直回当前图谱（保留缩放/平移/选中节点），右上角可建关系或去图库筛选
+    coPreviewPair?.let { (rA, rB) ->
+        BackHandler {
+            if (previewFullArt != null) previewFullArt = null else coPreviewPair = null
+        }
+        val pairArts = remember(scopedArts, rA.id, rB.id) {
+            scopedArts
+                .filter { rA.id in it.roleIds && rB.id in it.roleIds }
+                .sortedByDescending { Dates.sortKey(it.receivedAt) }
+        }
+        val hasFormal = pairKey(rA.id, rB.id) in existingPairs
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .pointerInput(Unit) { detectTapGestures {} },
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton(GI.Back, onClick = { coPreviewPair = null }, background = Color.Transparent)
+                    Spacer(Modifier.width(Space.xs))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${rA.name} × ${rB.name}",
+                            style = T.titleSm,
+                            color = Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${if (coKind == KindFilter.All) "全库" else "稿件"}同框 · ${pairArts.size} 件",
+                            style = T.micro,
+                            color = Muted,
+                        )
+                    }
+                    if (!hasFormal && root != null) {
+                        Text(
+                            "＋建关系",
+                            style = T.micro,
+                            color = Mint,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MintC)
+                                .clickable { addingRel = rA.id to rB.id }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        "去图库 ›",
+                        style = T.micro,
+                        color = Accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentC)
+                            .clickable {
+                                coPreviewPair = null
+                                onFilterCoRoles(setOf(rA.id, rB.id), coKind)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+                HairLine(color = OutlineSoft)
+                if (pairArts.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        EmptyState(title = "当前范围暂无同框作品", sub = "可切换「范围：全库」查看")
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 10.dp,
+                            bottom = 24.dp + navBottom,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        gridItems(pairArts, key = { it.id }) { art ->
+                            ArtCard(
+                                art = art,
+                                lib = lib,
+                                onClick = { previewFullArt = art },
+                            )
+                        }
+                    }
+                }
+            }
+
+            previewFullArt?.let { art ->
+                val ver = art.primary
+                val imgFile = remember(ver?.blob, ver?.ext) { ver?.let { lib.image(it) } }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.92f))
+                        .clickable { previewFullArt = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (imgFile != null) {
+                        AsyncImage(
+                            model = imgFile,
+                            contentDescription = art.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 64.dp, horizontal = 8.dp),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RoundIconButton(
+                            GI.Back,
+                            onClick = { previewFullArt = null },
+                            tint = Color.White,
+                            background = Color.White.copy(alpha = 0.14f),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                art.title.ifBlank { "未命名" },
+                                style = T.bodySm,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val dt = Dates.display(art.receivedAt)
+                            if (dt.isNotBlank()) {
+                                Text(dt, style = T.micro, color = Color.White.copy(alpha = 0.7f))
                             }
                         }
                     }

@@ -154,12 +154,12 @@ fun GaoBottomBar(
     val animSlot by rememberAppFloatAsState(slot.toFloat(), GlideSpring)
     val density = LocalDensity.current
     val homeDest = remember(galleryScope) {
-        val icon = when (galleryScope) {
-            GalleryScope.Artworks -> GI.Grid
-            GalleryScope.Reference -> GI.Bookmark
-            GalleryScope.Showcase -> GI.Star
+        when (galleryScope) {
+            GalleryScope.Artworks -> NavDest(GI.Image, "稿件")
+            GalleryScope.Reference -> NavDest(GI.Bookmark, "参考")
+            GalleryScope.Showcase -> NavDest(GI.Star, "展厅")
+            GalleryScope.All -> NavDest(GI.Grid, "图库")
         }
-        NavDests[0].copy(icon = icon)
     }
 
     BarShell(modifier) {
@@ -215,14 +215,71 @@ private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Un
                 MorphNavIcon(icon = dest.icon, tint = tint)
             }
             Spacer(Modifier.height(1.dp))
-            Text(
-                dest.label,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                color = tint,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            MorphNavLabel(
+                label = dest.label,
+                tint = tint,
+                selected = selected,
             )
         }
+    }
+}
+
+/** 导航文字平滑过渡：与 [MorphNavIcon] 同步由 [FixedMotionScale] 驱动，旧字轻滑淡出、新字淡入 */
+@Composable
+private fun MorphNavLabel(label: String, tint: Color, selected: Boolean) {
+    var shown by remember { mutableStateOf(label) }
+    var prev by remember { mutableStateOf<String?>(null) }
+    val progress = remember { FloatAnimatable(1f) }
+    val density = LocalDensity.current
+    val slidePx = with(density) { 5.dp.toPx() }
+
+    LaunchedEffect(label) {
+        if (label != shown) {
+            prev = shown
+            shown = label
+            progress.snapTo(0f)
+            withContext(FixedMotionScale) {
+                progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 420f))
+            }
+            prev = null
+        }
+    }
+
+    val p = progress.value.coerceIn(0f, 1f)
+    val fw = if (selected) FontWeight.Medium else FontWeight.Normal
+    Box(contentAlignment = Alignment.Center) {
+        val outgoing = prev
+        if (outgoing != null && p < 0.99f) {
+            val outAlpha = (1f - p * 1.5f).coerceIn(0f, 1f)
+            if (outAlpha > 0.01f) {
+                Text(
+                    outgoing,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = tint,
+                    fontWeight = fw,
+                    maxLines = 1,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = outAlpha
+                        translationY = -slidePx * p
+                    },
+                )
+            }
+        }
+        val inAlpha = if (outgoing != null) ((p - 0.14f) / 0.86f).coerceIn(0f, 1f) else 1f
+        val inOffsetY = if (outgoing != null) slidePx * (1f - p) else 0f
+        Text(
+            shown,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            color = tint,
+            fontWeight = fw,
+            maxLines = 1,
+            modifier = Modifier.graphicsLayer {
+                alpha = inAlpha
+                translationY = inOffsetY
+            },
+        )
     }
 }
 

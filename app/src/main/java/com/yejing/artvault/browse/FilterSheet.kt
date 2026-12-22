@@ -355,6 +355,14 @@ fun FilterSheet(
                         onKind = { kind = it },
                         starredOnly = starredOnly,
                         onToggleStarred = { starredOnly = !starredOnly },
+                        showExcludePets = tax.roles.any { it.pet },
+                        excludePets = excludePets,
+                        onToggleExcludePets = {
+                            excludePets = !excludePets
+                            if (excludePets) roleIds = roleIds.filterNotTo(linkedSetOf()) { id ->
+                                tax.roles.any { it.id == id && it.pet }
+                            }
+                        },
                         gaps = gaps,
                         onOpenGaps = { showGapPicker = true },
                         lockFolder = lockFolder,
@@ -899,6 +907,9 @@ private fun BasicFilterPage(
     onKind: (KindFilter) -> Unit,
     starredOnly: Boolean,
     onToggleStarred: () -> Unit,
+    showExcludePets: Boolean,
+    excludePets: Boolean,
+    onToggleExcludePets: () -> Unit,
     gaps: Set<com.yejing.artvault.Gap>,
     onOpenGaps: () -> Unit,
     lockFolder: Boolean,
@@ -961,6 +972,14 @@ private fun BasicFilterPage(
             verticalAlignment = Alignment.CenterVertically) {
             Text("只看星标", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
             CompactSwitch(starredOnly)
+        }
+        if (showExcludePets) {
+            HairLine(color = OutlineSoft)
+            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(onClick = onToggleExcludePets),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("不含任何附属角色", style = T.bodySm, color = if (excludePets) Warn else Paper, modifier = Modifier.weight(1f))
+                CompactSwitch(excludePets)
+            }
         }
         HairLine(color = OutlineSoft)
         Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {

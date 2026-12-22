@@ -406,7 +406,7 @@ internal fun DetailScreen(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    rangeLabel ?: if (filter.isEmpty) "筛选: 全部稿件" else "筛选: ${filter.condCount} 项",
+                    rangeLabel ?: if (filter.isEmpty) filter.kind.label else "筛选 ${filter.condCount} 项",
                     style = T.micro,
                     color = barInk70,
                     maxLines = 1,

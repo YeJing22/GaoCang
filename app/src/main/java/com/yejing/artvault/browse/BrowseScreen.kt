@@ -240,6 +240,7 @@ fun BrowseScreen(
                 GalleryScope.Artworks -> arts.filter { it.kind == ArtKind.Artwork }
                 GalleryScope.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
                 GalleryScope.Reference -> arts.filter { it.reference || it.id in referenceLinkStats }
+                GalleryScope.All -> arts
             }
         }
     }
@@ -930,8 +931,8 @@ private fun GalleryScopeTabs(
 ) {
     val entries = GalleryScope.entries
     val selectedIdx = entries.indexOf(selected).coerceAtLeast(0)
-    val lefts = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
-    val widths = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
+    val lefts = remember(entries.size) { androidx.compose.runtime.mutableStateListOf<Float>().apply { repeat(entries.size) { add(0f) } } }
+    val widths = remember(entries.size) { androidx.compose.runtime.mutableStateListOf<Float>().apply { repeat(entries.size) { add(0f) } } }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val insetPx = with(density) { 10.dp.toPx() }
     val minBarPx = with(density) { 18.dp.toPx() }

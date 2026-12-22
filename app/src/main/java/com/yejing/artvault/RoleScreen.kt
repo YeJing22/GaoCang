@@ -151,7 +151,7 @@ internal fun RoleScreen(
     petLabel: String = "附属",
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
     onOpenRoleGraph: (String) -> Unit = {},
-    onFilterCoRoles: (Set<String>) -> Unit = {},
+    onFilterCoRoles: (Set<String>, KindFilter) -> Unit = { _, _ -> },
 ) {
     var deleting by remember(roleId) { mutableStateOf(false) }
     val role = tax.roles.firstOrNull { it.id == roleId }
@@ -937,8 +937,9 @@ internal fun RoleScreen(
         val pairRels = remember(tax.relations, roleId, other.id) {
             tax.relationsOf(roleId).filter { it.fromId == other.id || it.toId == other.id }
         }
-        val co = remember(arts, roleId, other.id) {
-            arts.count { roleId in it.roleIds && other.id in it.roleIds }
+        val coKind = if (showExtra) KindFilter.All else KindFilter.Artwork
+        val co = remember(arts, roleId, other.id, coKind) {
+            arts.count { coKind.accepts(it) && roleId in it.roleIds && other.id in it.roleIds }
         }
         RoleRelationInspectDialog(
             currentRole = role,
@@ -954,7 +955,7 @@ internal fun RoleScreen(
             },
             onOpenCoArts = {
                 inspectingOther = null
-                onFilterCoRoles(setOf(roleId, other.id))
+                onFilterCoRoles(setOf(roleId, other.id), coKind)
             },
             onAddMore = {
                 inspectingOther = null

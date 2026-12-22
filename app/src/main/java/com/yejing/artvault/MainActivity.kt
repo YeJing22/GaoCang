@@ -2342,6 +2342,7 @@ private fun Root(
                     petLabel = petLabel,
                     initialFocusRoleId = focusRoleId,
                     initialWorldId = initWorldId,
+                    initialKind = filter.kind,
                     onClose = { roleGraphTarget = null },
                     onChanged = { tick++ },
                     onOpenRole = { rId ->
@@ -2349,9 +2350,10 @@ private fun Root(
                         roleOpenId = null
                         roleViewId = rId
                     },
-                    onFilterCoRoles = { rIds ->
+                    onFilterCoRoles = { rIds, coKind ->
                         roleGraphTarget = null
-                        filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, sort = filter.sort))
+                        galleryScope = GalleryScope.Artworks
+                        filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, kind = coKind, sort = filter.sort))
                     },
                 )
             }
@@ -2409,8 +2411,9 @@ private fun Root(
             onMoveVersionsToArt = ::enterMoveVersions,
                 petLabel = petLabel,
                 onOpenRoleGraph = { rId -> roleGraphTarget = rId to null },
-                onFilterCoRoles = { rIds ->
-                    filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, sort = filter.sort))
+                onFilterCoRoles = { rIds, coKind ->
+                    galleryScope = GalleryScope.Artworks
+                    filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, kind = coKind, sort = filter.sort))
                 },
             )
 
@@ -2486,25 +2489,43 @@ private fun Root(
                 val did = visibleDetailId ?: snap.activeArtId
                 val dIdx = detailResults.indexOfFirst { it.id == did }
                 val dSolo = if (dIdx < 0) s.arts.firstOrNull { it.id == did } else null
-                if (dIdx >= 0 || dSolo != null) {
+                // 退出转场期间 detailId 已置空、resultSession 随之清空，不能让退出帧瞬间回落成「关联查看」：
+                // 记住退出前最后一份有效列表与范围标签，退场动画期间保持冻结。
+                var frozenArts by remember(snap.routeKey) { mutableStateOf<List<Art>>(emptyList()) }
+                var frozenIdx by remember(snap.routeKey) { mutableIntStateOf(0) }
+                var frozenLabel by remember(snap.routeKey) { mutableStateOf<String?>(null) }
+                val liveLabel = when {
+                    dIdx < 0 -> "关联查看"
+                    customDetailLabel != null -> customDetailLabel
+                    appliedColor != null -> VisionColor.swatchById(appliedColor)?.let { "${it.label} · 相似度" }
+                    batchOnly -> "本批入库"
+                    filter.gaps.size == 1 -> filter.gaps.first().label
+                    galleryScope != GalleryScope.Artworks && filter.isEmpty -> galleryScope.label
+                    else -> null
+                }
+                if (detailId != null && (dIdx >= 0 || dSolo != null)) {
+                    frozenArts = if (dIdx >= 0) detailResults else listOf(dSolo!!)
+                    frozenIdx = if (dIdx >= 0) dIdx else 0
+                    frozenLabel = liveLabel
+                }
+                val renderArts = if (detailId != null) {
+                    if (dIdx >= 0) detailResults else dSolo?.let(::listOf).orEmpty()
+                } else {
+                    frozenArts.ifEmpty { dSolo?.let(::listOf).orEmpty() }
+                }
+                val renderIdx = if (detailId != null) (if (dIdx >= 0) dIdx else 0) else frozenIdx.coerceIn(0, (renderArts.size - 1).coerceAtLeast(0))
+                val renderLabel = if (detailId != null) liveLabel else frozenLabel
+                if (renderArts.isNotEmpty()) {
                 DetailScreen(
-                arts = if (dIdx >= 0) detailResults else listOf(dSolo!!),
+                arts = renderArts,
                 lib = s.lib,
                 tax = s.tax,
                 names = names!!,
                 root = s.root,
                 folders = s.folders,
                 filter = filter,
-                rangeLabel = when {
-                    dIdx < 0 -> "关联查看"
-                    customDetailLabel != null -> customDetailLabel
-                    appliedColor != null -> VisionColor.swatchById(appliedColor)?.let { "${it.label} · 相似度" }
-                    batchOnly -> "本批入库"
-                    filter.gaps.size == 1 -> filter.gaps.first().label
-                    galleryScope != GalleryScope.Artworks && filter.isEmpty -> "图库 · ${galleryScope.label}"
-                    else -> null
-                },
-                startIndex = if (dIdx >= 0) dIdx else 0,
+                rangeLabel = renderLabel,
+                startIndex = renderIdx,
                 onAddVersion = { id ->
                     mediaMode = MediaMode.AddVersion(id)
                     showMedia = true
