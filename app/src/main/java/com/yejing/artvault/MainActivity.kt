@@ -480,6 +480,7 @@ private fun Root(
     var linkedArtId by remember { mutableStateOf<String?>(null) }
     var showMedia by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var mediaDraftPicked by remember { mutableStateOf<List<String>>(emptyList()) }
     /** 屏幕取字识别完，等用户选「新建一稿 / 套用到已有」的那一份 */
     var senseAsk by remember { mutableStateOf<SenseDraft?>(null) }
     /**
@@ -1002,14 +1003,16 @@ private fun Root(
             // 批量赋值已经是整页二级界面（2026-11-19），返回键要留在这一页，不能落到 else -> tab = 0
             assignTargets != null -> leaveAssign()
             editId != null -> editId = null
-            // 建档页退回媒体选择器，保留已选意图（mediaMode 不清）
+            // 建档页退回媒体选择器，保留已选意图与已选图片
             picked != null -> {
+                mediaDraftPicked = picked.orEmpty().map { it.uri.toString() }
                 picked = null
                 showMedia = true
             }
             showMedia -> {
                 showMedia = false
                 mediaMode = null
+                mediaDraftPicked = emptyList()
             }
             showDirPicker -> showDirPicker = false
             showFolderScan -> showFolderScan = false
@@ -1730,6 +1733,7 @@ private fun Root(
                             tab = it
                         },
                         menuOpen = centerMenuOpen,
+                        galleryScope = galleryScope,
                         onCapture = { centerMenuOpen = !centerMenuOpen },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -2120,14 +2124,16 @@ private fun Root(
                     allowKindSwitch = !isNewDerived,
                     onOpenExistingArt = { artId ->
                         picked = null
+                        mediaDraftPicked = emptyList()
                         showMedia = false
                         mediaMode = null
                         senseCaptureDraft = null
                         SenseHandoff.draft = null
                         detailId = artId
                     },
-                    onBack = {
-                        // 退回选图时不置空 mediaMode，保留制品意图
+                    onBack = { remaining ->
+                        // 退回选图时不置空 mediaMode，保留制品意图与当前已选图片
+                        mediaDraftPicked = remaining.map { it.uri.toString() }
                         picked = null
                         showMedia = true
                     },
@@ -2136,6 +2142,7 @@ private fun Root(
                         batchOnly = false
                         showReceipt = false
                         picked = null
+                        mediaDraftPicked = emptyList()
                         showMedia = false
                         mediaMode = null
                         // 用掉了就清掉：否则下次「＋」建档会莫名其妙带上一次的价格/画师
@@ -2154,9 +2161,11 @@ private fun Root(
                 onOpenFolderScan = if (mediaMode == MediaMode.NewArtwork && senseCaptureDraft == null && !s.demo && s.root != null) {
                     { requestFolderScan(s) }
                 } else null,
+                initialPicked = mediaDraftPicked,
                 onClose = {
                     showMedia = false
                     mediaMode = null
+                    mediaDraftPicked = emptyList()
                     // 没选图就退出 = 放弃这次识别结果，别留着让下一次建档吃进去
                     senseCaptureDraft = null
                     SenseHandoff.draft = null
@@ -2192,6 +2201,7 @@ private fun Root(
                         }
                     } else {
                         picked = list
+                        mediaDraftPicked = list.map { it.uri.toString() }
                         showMedia = false
                     }
                 },
@@ -2203,6 +2213,7 @@ private fun Root(
                 android.util.Log.d("GaoCangBack", "mediaPicker")
                 showMedia = false
                 mediaMode = null
+                mediaDraftPicked = emptyList()
                 senseCaptureDraft = null
                 SenseHandoff.draft = null
             }

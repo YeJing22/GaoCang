@@ -246,12 +246,14 @@ fun MediaPickerScreen(
     excludeDirs: List<File> = emptyList(),
     /** 本地文件夹批量扫描入口（仅新建普通稿件模式传入，追加版本/建制品不传） */
     onOpenFolderScan: (() -> Unit)? = null,
+    /** 从建档页退回时保留上一次已选图片 URI 顺序 */
+    initialPicked: List<String> = emptyList(),
 ) {
     val ctx = LocalContext.current
     var all by remember { mutableStateOf<List<MediaItem>?>(null) }
     var bucket by remember { mutableStateOf<String?>(null) }
     var showFolderSheet by remember { mutableStateOf(false) }
-    var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    var picked by remember(initialPicked) { mutableStateOf(initialPicked) }
     var previewItem by remember { mutableStateOf<MediaItem?>(null) }
     var permTick by remember { mutableIntStateOf(0) }
 

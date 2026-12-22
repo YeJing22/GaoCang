@@ -77,14 +77,27 @@ internal fun writeThumb(bmp: Bitmap, dst: File) {
 }
 
 /** 一张图落盘后的结果，建新槽和往老槽加版本共用 */
-private data class Stored(
+internal data class StoredBlob(
     val sha: String,
     val ext: String,
     val w: Int,
     val h: Int,
     val alpha: Boolean,
     val srcName: String,
-)
+) {
+    fun toVersionJson(primary: Boolean, label: String? = null): JSONObject = JSONObject()
+        .put("id", newId())
+        .put("blob", sha)
+        .put("label", label ?: if (alpha) "透明底" else "带背景")
+        .put("ext", ext)
+        .put("w", w)
+        .put("h", h)
+        .put("has_alpha", alpha)
+        .put("is_primary", primary)
+        .put("src_name", srcName)
+}
+
+private typealias Stored = StoredBlob
 
 /**
  * 把选中项写进 blobs/ 和 thumbs/，返回可写进 JSON 的版本字段。
@@ -150,16 +163,7 @@ private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
     return Stored(sha, ext, w, h, alpha, item.name)
 }
 
-private fun Stored.toJson(primary: Boolean, label: String? = null): JSONObject = JSONObject()
-    .put("id", newId())
-    .put("blob", sha)
-    .put("label", label ?: if (alpha) "透明底" else "带背景")
-    .put("ext", ext)
-    .put("w", w)
-    .put("h", h)
-    .put("has_alpha", alpha)
-    .put("is_primary", primary)
-    .put("src_name", srcName)
+private fun Stored.toJson(primary: Boolean, label: String? = null): JSONObject = toVersionJson(primary, label)
 
 // writeJsonAtomic 已迁入 :core/AtomicIo.kt 共享
 
@@ -345,10 +349,119 @@ suspend fun importVersions(
 }
 
 /** 版本名：文件名含中文才用（`带背景.png` → `带背景`），否则交给默认的「透明底 / 带背景」 */
-private fun versionLabel(srcName: String): String? {
+internal fun versionLabelForName(srcName: String): String? {
     val base = srcName.substringBeforeLast('.', srcName).trim()
     if (base.isEmpty() || base.length > 24) return null
     return base.takeIf { Regex("[\\u3400-\\u4dbf\\u4e00-\\u9fff]").containsMatchIn(it) }
+}
+
+private fun versionLabel(srcName: String): String? = versionLabelForName(srcName)
+
+/** 逐件独立表单批量建档：每件作品使用自己的图片列表与独立 [ImportForm]，仍共享同一去重集合与原子写盘。 */
+internal suspend fun importPerWorkForms(
+    ctx: Context,
+    root: File,
+    entries: List<Pair<List<MediaItem>, ImportForm>>,
+    artists: ArtistBook,
+    tags: TagBook,
+    knownBlobs: Set<String>,
+    tax: Taxonomy? = null,
+): ImportResult {
+    val cr = ctx.contentResolver
+    File(root, "meta/artworks").mkdirs()
+    val seen = hashSetOf<String>()
+    var failed = 0
+    var skipped = 0
+    var firstErr: String? = null
+    val created = mutableListOf<String>()
+    var totalVersions = 0
+    val now = Dates.now()
+
+    for ((items, form) in entries) {
+        val stored = mutableListOf<StoredBlob>()
+        for (item in items) {
+            runCatching { storeOne(cr, root, item) }
+                .onSuccess { blob ->
+                    if (blob.sha !in knownBlobs && seen.add(blob.sha)) {
+                        stored += blob
+                    } else {
+                        skipped++
+                    }
+                }
+                .onFailure {
+                    failed++
+                    if (firstErr == null) firstErr = it.message ?: it::class.simpleName
+                }
+        }
+        if (stored.isEmpty()) continue
+
+        val (artistIds, shares) = resolveFormArtists(form, artists)
+        if (!form.selfMade && form.kind == ArtKind.Artwork && form.effectiveArtistNames.any { artists.byName(it) == null }) {
+            failed++
+            if (firstErr == null) firstErr = "无法保存画师档案"
+            continue
+        }
+        val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().mapNotNull {
+            tags.ensure(it)
+        }
+        runCatching {
+            val versions = JSONArray()
+            stored.forEachIndexed { idx, blob ->
+                val label = if (stored.size > 1) versionLabelForName(blob.srcName) else null
+                versions.put(blob.toVersionJson(primary = idx == 0, label = label))
+            }
+            val id = newId()
+            val row = newArtJson(
+                id = id,
+                form = form,
+                artistId = artistIds.firstOrNull(),
+                tagIds = tagIds,
+                now = now,
+                price = form.priceTotal,
+                versions = versions,
+                artistIds = artistIds,
+                artistPrices = shares,
+            )
+            check(ArtworkCommands.commit(root, id, row, tax, bumpRev = false)) { "写盘失败" }
+            totalVersions += stored.size
+            created += id
+        }.onFailure {
+            failed++
+            if (firstErr == null) firstErr = it.message ?: "写入失败"
+        }
+    }
+
+    return ImportResult(
+        done = created.size,
+        failed = failed,
+        firstError = firstErr,
+        skipped = skipped,
+        versions = if (totalVersions > created.size) totalVersions else 0,
+        createdIds = created,
+    )
+}
+
+/** 按 [ImportGrouping] 方案将多张图片批量建档（支持每张一件 / 一件多版 / 混合分组） */
+internal suspend fun importNewWorks(
+    ctx: Context,
+    root: File,
+    items: List<MediaItem>,
+    plan: ImportGrouping,
+    form: ImportForm,
+    artists: ArtistBook,
+    tags: TagBook,
+    knownBlobs: Set<String>,
+    tax: Taxonomy? = null,
+): ImportResult {
+    val cr = ctx.contentResolver
+    File(root, "meta/artworks").mkdirs()
+    var firstErr: String? = null
+    val stored = items.map { item ->
+        runCatching { storeOne(cr, root, item) }
+            .onFailure { if (firstErr == null) firstErr = it.message ?: it::class.simpleName }
+            .getOrNull()
+    }
+    return commitGroupedImport(root, plan, stored, form, artists, tags, knownBlobs, tax, firstErr)
 }
 
 /**

@@ -59,6 +59,7 @@ import com.yejing.artvault.AccentC2
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.FixedMotionScale
+import com.yejing.artvault.GalleryScope
 import com.yejing.artvault.GlideSpring
 import com.yejing.artvault.Ink
 import com.yejing.artvault.Muted
@@ -145,12 +146,21 @@ fun GaoBottomBar(
     onSelect: (Int) -> Unit,
     onCapture: () -> Unit,
     menuOpen: Boolean = false,
+    galleryScope: GalleryScope = GalleryScope.Artworks,
     modifier: Modifier = Modifier,
 ) {
-    // 5 等分槽位：[稿库=0, 分类=1, 录入=2, 账本=3, 我的=4]
+    // 5 等分槽位：[图库=0, 副库=1, 录入=2, 分类=3, 我的=4]
     val slot = if (selected < 2) selected else selected + 1
     val animSlot by rememberAppFloatAsState(slot.toFloat(), GlideSpring)
     val density = LocalDensity.current
+    val homeDest = remember(galleryScope) {
+        val icon = when (galleryScope) {
+            GalleryScope.Artworks -> GI.Grid
+            GalleryScope.Reference -> GI.Bookmark
+            GalleryScope.Showcase -> GI.Star
+        }
+        NavDests[0].copy(icon = icon)
+    }
 
     BarShell(modifier) {
         BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight()) {
@@ -174,7 +184,7 @@ fun GaoBottomBar(
                 Modifier.fillMaxWidth().fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NavItem(NavDests[0], selected == 0) { onSelect(0) }
+                NavItem(homeDest, selected == 0) { onSelect(0) }
                 NavItem(NavDests[1], selected == 1) { onSelect(1) }
                 CaptureItem(menuOpen = menuOpen, onClick = onCapture)
                 NavItem(NavDests[2], selected == 2) { onSelect(2) }
@@ -202,7 +212,7 @@ private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Un
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
-                GIcon(dest.icon, tint, size = 20.dp)
+                MorphNavIcon(icon = dest.icon, tint = tint)
             }
             Spacer(Modifier.height(1.dp))
             Text(
@@ -212,6 +222,57 @@ private fun RowScope.NavItem(dest: NavDest, selected: Boolean, onClick: () -> Un
                 color = tint,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             )
+        }
+    }
+}
+
+/** 导航图标平滑过渡：由 [FixedMotionScale] 驱动，无视系统动画缩放设置，旧图标轻缩淡出、新图标弹性放大淡入 */
+@Composable
+private fun MorphNavIcon(icon: GI, tint: Color) {
+    var shown by remember { mutableStateOf(icon) }
+    var prev by remember { mutableStateOf<GI?>(null) }
+    val progress = remember { FloatAnimatable(1f) }
+
+    LaunchedEffect(icon) {
+        if (icon != shown) {
+            prev = shown
+            shown = icon
+            progress.snapTo(0f)
+            withContext(FixedMotionScale) {
+                progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))
+            }
+            prev = null
+        }
+    }
+
+    val p = progress.value.coerceIn(0f, 1f)
+    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        val outgoing = prev
+        if (outgoing != null && p < 0.99f) {
+            val outAlpha = (1f - p * 1.45f).coerceIn(0f, 1f)
+            val outScale = 1f - 0.28f * p
+            if (outAlpha > 0.01f) {
+                Box(
+                    Modifier.graphicsLayer {
+                        alpha = outAlpha
+                        scaleX = outScale
+                        scaleY = outScale
+                    },
+                ) {
+                    GIcon(outgoing, tint, size = 20.dp)
+                }
+            }
+        }
+        val inAlpha = if (outgoing != null) ((p - 0.12f) / 0.88f).coerceIn(0f, 1f) else 1f
+        val inScale = if (outgoing != null) 0.68f + 0.32f * p else 1f
+        Box(
+            Modifier.graphicsLayer {
+                alpha = inAlpha
+                scaleX = inScale
+                scaleY = inScale
+            },
+        ) {
+            GIcon(shown, tint, size = 20.dp)
         }
     }
 }
