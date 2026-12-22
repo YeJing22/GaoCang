@@ -77,6 +77,10 @@ private sealed interface RoleInnerSnap {
         override val key = "roleDetail"
         override val rank = 10
     }
+    data object PortraitStudio : RoleInnerSnap {
+        override val key = "rolePortraitStudio"
+        override val rank = 15
+    }
     data object AvatarPick : RoleInnerSnap {
         override val key = "roleAvatarPick"
         override val rank = 20
@@ -163,8 +167,11 @@ internal fun RoleScreen(
     var renaming by remember(roleId) { mutableStateOf(false) }
     var confirmDelete by remember(roleId) { mutableStateOf(false) }
     var moving by remember(roleId) { mutableStateOf(false) }
+    var portraitStudioOpen by remember(roleId) { mutableStateOf(false) }
+    var cropAsCandidate by remember(roleId) { mutableStateOf(false) }
     var picking by remember(roleId) { mutableStateOf(false) }
     var cropUri by remember(roleId) { mutableStateOf<android.net.Uri?>(null) }
+    val portraits = LocalPortraits.current
     var addingRelTarget by remember(roleId) { mutableStateOf<String?>(null) }
     var addingRel by remember(roleId) { mutableStateOf(false) }
     var inspectingOther by remember(roleId) { mutableStateOf<Role?>(null) }
@@ -274,10 +281,19 @@ internal fun RoleScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("更改头像", style = T.bodySm, color = if (target != null) Paper else Muted) },
+                            text = { Text("头像轮换", style = T.bodySm, color = if (portraits != null) Paper else Muted) },
+                            enabled = portraits != null,
+                            onClick = {
+                                menuOpen = false
+                                portraitStudioOpen = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("更换原头像", style = T.bodySm, color = if (target != null) Paper else Muted) },
                             enabled = target != null,
                             onClick = {
                                 menuOpen = false
+                                cropAsCandidate = false
                                 picking = true
                             },
                         )
@@ -346,10 +362,17 @@ internal fun RoleScreen(
                     .size(56.dp)
                     .clip(CircleShape)
                     .background(AccentC)
-                    .clickable(enabled = !selecting && target != null) { picking = true },
+                    .clickable(enabled = !selecting && (portraits != null || target != null)) {
+                        if (portraits != null) {
+                            portraitStudioOpen = true
+                        } else {
+                            cropAsCandidate = false
+                            picking = true
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                val avatar = tax.avatarFile(role)
+                val avatar = tax.portrait(role)
                 if (avatar != null) {
                     AsyncImage(
                         model = rememberFileImageModel(avatar),
@@ -444,7 +467,7 @@ internal fun RoleScreen(
                     ) {
                         items(visiblePeers.size, key = { visiblePeers[it].first.id }) { idx ->
                             val (other, rels) = visiblePeers[idx]
-                            val av = tax.avatarFile(other)
+                            val av = tax.portrait(other)
                             val mergedLabel = rels.map { it.label }.distinct().joinToString(" / ")
                             Row(
                                 Modifier
@@ -729,8 +752,9 @@ internal fun RoleScreen(
 
     val detailItems = gridSession.detailItems(shown, openId, gridState) { onOpenId(null) }
     val roleInnerSnap: RoleInnerSnap? = when {
-        cropUri != null && target != null -> RoleInnerSnap.AvatarCrop(cropUri!!)
+        cropUri != null && (if (cropAsCandidate) portraits != null else target != null) -> RoleInnerSnap.AvatarCrop(cropUri!!)
         picking -> RoleInnerSnap.AvatarPick
+        portraitStudioOpen && portraits != null -> RoleInnerSnap.PortraitStudio
         openId != null && detailItems.any { it.id == openId } -> RoleInnerSnap.Detail(openId)
         else -> null
     }
@@ -742,14 +766,23 @@ internal fun RoleScreen(
     ) { inner ->
         when (inner) {
             is RoleInnerSnap.AvatarCrop -> {
-                if (target != null) {
+                val cropTarget = if (cropAsCandidate) portraits?.candidate(role.id) else target
+                if (cropTarget != null) {
                     AvatarCropScreen(
                         uri = inner.uri,
-                        target = target,
+                        target = cropTarget,
                         onCancel = { cropUri = null },
-                        onSaved = {
-                            tax.setAvatar(role.id, "avatars/${it.name}")
-                            onChanged()
+                        onSaved = { savedFile ->
+                            if (cropAsCandidate && portraits != null) {
+                                scope.launch {
+                                    if (!portraits.edit(role.id) { it.add(savedFile.name) }) {
+                                        toast(ctx, "候选头像保存失败")
+                                    }
+                                }
+                            } else {
+                                tax.setAvatar(role.id, "avatars/${savedFile.name}")
+                                onChanged()
+                            }
                             cropUri = null
                         },
                     )
@@ -770,6 +803,23 @@ internal fun RoleScreen(
                 if (LocalPageActive.current) {
                     BackHandler { picking = false }
                 }
+            }
+            RoleInnerSnap.PortraitStudio -> {
+                PortraitStudio(
+                    tax = tax,
+                    role = role,
+                    arts = arts,
+                    lib = lib,
+                    onAlbum = { asCandidate ->
+                        cropAsCandidate = asCandidate
+                        picking = true
+                    },
+                    onCrop = { uri ->
+                        cropAsCandidate = true
+                        cropUri = uri
+                    },
+                    close = { portraitStudioOpen = false },
+                )
             }
             is RoleInnerSnap.Detail -> {
                 val did = openId ?: inner.activeArtId

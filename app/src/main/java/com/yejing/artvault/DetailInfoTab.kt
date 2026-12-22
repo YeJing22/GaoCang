@@ -284,7 +284,7 @@ internal fun InfoTab(
 
                 1 -> {
                     val r = roleItems[0]
-                    val avatar = tax.avatarFile(r)
+                    val avatar = tax.portrait(r)
                     val cnt = roleCounts[r.id]
                     Row(
                         Modifier
@@ -370,7 +370,7 @@ internal fun InfoTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         roleItems.forEach { r ->
-                            val avatar = tax.avatarFile(r)
+                            val avatar = tax.portrait(r)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier

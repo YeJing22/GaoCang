@@ -55,7 +55,7 @@ internal fun RoleChoice(tax: Taxonomy, role: Role, checked: Boolean, toggle: (Bo
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Checkbox(checked, onCheckedChange = null,
             colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = Muted, checkmarkColor = OnAccent))
-        val avatar = remember(role) { tax.avatarFile(role) }
+        val avatar = tax.portrait(role)
         Box(Modifier.size(32.dp).clip(CircleShape).background(CHigh), contentAlignment = Alignment.Center) {
             if (avatar == null) Text(role.name.take(1), color = Muted, style = T.label)
             else AsyncImage(rememberFileImageModel(avatar), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

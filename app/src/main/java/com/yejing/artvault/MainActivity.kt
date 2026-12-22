@@ -1050,7 +1050,9 @@ private fun Root(
         }
     }
 
+    val portraits = rememberPortraits(if (s0?.demo == true) null else s0?.root, s0?.tax)
     CompositionLocalProvider(
+        LocalPortraits provides portraits,
         LocalConvertSelection provides if (s0?.folders?.nonArtFolders.isNullOrEmpty()) null else {
             { selected: List<Art> -> convertTargets = selected.filter { it.kind == ArtKind.Artwork } }
         },

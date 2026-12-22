@@ -403,7 +403,7 @@ fun RoleRelationInspectDialog(
         shape = RoundedCornerShape(24.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val av = tax.avatarFile(otherRole)
+                val av = tax.portrait(otherRole)
                 Box(
                     Modifier
                         .size(36.dp)

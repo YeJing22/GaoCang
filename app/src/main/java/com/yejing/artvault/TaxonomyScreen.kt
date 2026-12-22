@@ -2032,10 +2032,11 @@ private fun WorldCard(
             rows.forEachIndexed { idx, row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { r ->
+                        val av = tax.portrait(r)
                         RoleCell(
                             role = r,
-                            avatar = tax.avatarFile(r),
-                            avatarStamp = tax.avatarFile(r)?.lastModified() ?: 0L,
+                            avatar = av,
+                            avatarStamp = av?.lastModified() ?: 0L,
                             thumb = roleThumb[r.id],
                             works = roleWorks(r),
                             onClick = { onOpenRole(r.id) },

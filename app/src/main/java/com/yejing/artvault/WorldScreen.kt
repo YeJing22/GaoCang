@@ -227,7 +227,7 @@ fun WorldScreen(
                 items(roles, key = { it.id }) { r ->
                     RoleTile(
                         role = r,
-                        avatar = tax.avatarFile(r),
+                        avatar = tax.portrait(r),
                         count = counts[r.id] ?: 0,
                         onClick = { onOpenRole(r.id) },
                     )

@@ -49,7 +49,7 @@ internal fun Filter.pickRole(role: Role, exclude: Boolean): Filter {
 
 @Composable
 internal fun RolePortrait(tax: Taxonomy, role: Role, modifier: Modifier = Modifier) {
-    val file = tax.avatarFile(role)
+    val file = tax.portrait(role)
     Box(modifier.clip(CircleShape).background(AccentC), contentAlignment = Alignment.Center) {
         Text(role.name.take(1), color = Accent, style = T.title)
         if (file != null) {
