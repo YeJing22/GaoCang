@@ -91,6 +91,7 @@ import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
+import com.yejing.artvault.ui.component.PrimaryButton
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -146,9 +147,17 @@ private fun decodeCircleAvatar(file: File, sizePx: Int = 144): ImageBitmap? = ru
     out.asImageBitmap()
 }.getOrNull()
 
+/** 关系网内的单层互斥弹出态：保证任意时刻最多只叠加一层，按一次返回必回主界面，绝不套娃。 */
+private sealed interface GraphLayer {
+    data class Inspect(val current: Role, val other: Role) : GraphLayer
+    data class Add(val fromId: String?, val toId: String?) : GraphLayer
+    data class Edit(val relation: RoleRelation) : GraphLayer
+    data class CoArts(val a: Role, val b: Role) : GraphLayer
+}
+
 /**
  * 角色关系新增 / 编辑弹窗（角色页与角色关系网共用）。
- * - [editing] 非空为编辑已有关系；为空为新建关系（[fixedFromId] 为发起角色，[initialTargetId] 可预填目标角色）。
+ * 复用项目统一的 [AppSpringSegmentBar] / [ChipPill] / [PrimaryButton] 与卡片间距规范。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -189,26 +198,42 @@ fun RoleRelationEditDialog(
         }
     }
     val canSave = fromId.isNotBlank() && toId.isNotBlank() && fromId != toId && label.trim().isNotEmpty()
+    val lineStyleValues = listOf("solid", "dashed", "double")
+    val lineStyleLabels = listOf("实线", "虚线", "双线")
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(22.dp),
         title = {
-            Text(
-                if (editing != null) "编辑角色关系" else "添加角色关系",
-                style = T.titleSm,
-                color = Paper,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (editing != null) "编辑角色关系" else "添加角色关系",
+                    style = T.titleSm,
+                    color = Paper,
+                    modifier = Modifier.weight(1f),
+                )
+                if (editing != null && onDelete != null) {
+                    Text(
+                        "删除",
+                        style = T.label,
+                        color = Warn,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
         },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (editing == null && fixedFromId == null) {
-                    Text("角色 A（发起方）", style = T.micro, color = Muted)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("发起角色", style = T.label, color = OnMid)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(rolePool, key = { "from_${it.id}" }) { r ->
                             ChipPill(r.name, selected = fromId == r.id) {
                                 fromId = r.id
@@ -219,31 +244,33 @@ fun RoleRelationEditDialog(
                 }
                 if (editing == null) {
                     Text(
-                        if (fixedFromId != null) "选择关联角色" else "角色 B（对象）",
-                        style = T.micro,
-                        color = Muted,
+                        if (fixedFromId != null) "关联角色" else "对象角色",
+                        style = T.label,
+                        color = OnMid,
                     )
                     if (rolePool.size > 8) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Ink)
-                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .border(0.8.dp, Outline, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (roleQuery.isEmpty()) Text("筛选角色名…", style = T.micro, color = Muted)
+                            if (roleQuery.isEmpty()) Text("筛选角色名…", style = T.bodySm, color = Muted)
                             BasicTextField(
                                 value = roleQuery,
                                 onValueChange = { roleQuery = it },
                                 singleLine = true,
-                                textStyle = T.micro.copy(color = Paper),
+                                textStyle = T.bodySm.copy(color = Paper),
                                 cursorBrush = SolidColor(Accent),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(selectableTargets, key = { "to_${it.id}" }) { r ->
                             ChipPill(r.name, selected = toId == r.id) { toId = r.id }
                         }
@@ -251,24 +278,48 @@ fun RoleRelationEditDialog(
                 } else {
                     val aName = tax.roleName(if (directed && reversed) editing.toId else editing.fromId) ?: "未知角色"
                     val bName = tax.roleName(if (directed && reversed) editing.fromId else editing.toId) ?: "未知角色"
-                    Text(
-                        "$aName ${if (directed) "→" else "↔"} $bName",
-                        style = T.bodySm,
-                        color = Paper,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CHigh)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "$aName  ${if (directed) "→" else "↔"}  $bName",
+                            style = T.bodySm,
+                            color = Paper,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (directed) {
+                            Text(
+                                "互换",
+                                style = T.micro,
+                                color = Accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(AccentC)
+                                    .clickable { reversed = !reversed }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
 
-                Text("关系标签", style = T.micro, color = Muted)
+                Text("关系标签", style = T.label, color = OnMid)
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Ink)
-                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .border(0.8.dp, Outline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (label.isEmpty()) Text("点下方预设或输入自定义关系词", style = T.micro, color = Muted)
+                    if (label.isEmpty()) Text("点下方预设或输入自定义关系", style = T.bodySm, color = Muted)
                     BasicTextField(
                         value = label,
                         onValueChange = { label = it.take(12) },
@@ -279,79 +330,81 @@ fun RoleRelationEditDialog(
                     )
                 }
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     (DEFAULT_ROLE_RELATION_LABELS + customPool).forEach { preset ->
-                        val sel = label.trim() == preset
+                        ChipPill(
+                            text = preset,
+                            selected = label.trim() == preset,
+                        ) {
+                            label = preset
+                            if (preset in setOf("师徒", "主仆")) directed = true
+                            else if (preset in setOf("CP", "亲友", "搭档", "亲属", "敌对")) directed = false
+                        }
+                    }
+                }
+
+                Text("方向", style = T.label, color = OnMid)
+                AppSpringSegmentBar(
+                    labels = listOf("双向对称", "单向箭头"),
+                    selectedIndex = if (directed) 1 else 0,
+                    onSelect = { idx ->
+                        directed = idx == 1
+                        if (!directed) reversed = false
+                    },
+                    height = 38.dp,
+                )
+                if (directed && fromId.isNotBlank() && toId.isNotBlank() && editing == null) {
+                    val fName = tax.roleName(if (reversed) toId else fromId) ?: "A"
+                    val tName = tax.roleName(if (reversed) fromId else toId) ?: "B"
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("$fName → $tName", style = T.label, color = Paper, modifier = Modifier.weight(1f))
                         Text(
-                            preset,
+                            "互换方向",
                             style = T.micro,
-                            color = if (sel) OnAccent else OnMid,
+                            color = Accent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(if (sel) Accent else CHigh)
-                                .border(0.8.dp, if (sel) Accent else Outline, RoundedCornerShape(50))
-                                .clickable {
-                                    label = preset
-                                    if (preset in setOf("师徒", "主仆")) directed = true
-                                    else if (preset in setOf("CP", "亲友", "搭档", "亲属", "敌对")) directed = false
-                                }
+                                .background(AccentC)
+                                .clickable { reversed = !reversed }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChipPill("无向（对称）", selected = !directed) {
-                        directed = false
-                        reversed = false
-                    }
-                    ChipPill("单向箭头", selected = directed) { directed = true }
-                    if (directed && fromId.isNotBlank() && toId.isNotBlank()) {
-                        ChipPill("互换方向", selected = reversed) { reversed = !reversed }
-                    }
-                }
-                if (directed && fromId.isNotBlank() && toId.isNotBlank()) {
-                    val fName = tax.roleName(if (reversed) toId else fromId) ?: "A"
-                    val tName = tax.roleName(if (reversed) fromId else toId) ?: "B"
-                    Text(
-                        if (editing == null) "方向：$fName → $tName（可再添加一条反向单向关系）"
-                        else "方向：$fName → $tName",
-                        style = T.micro,
-                        color = Amber,
-                    )
-                }
+                Text("连线样式", style = T.label, color = OnMid)
+                AppSpringSegmentBar(
+                    labels = lineStyleLabels,
+                    selectedIndex = lineStyleValues.indexOf(lineStyle).coerceAtLeast(0),
+                    onSelect = { lineStyle = lineStyleValues[it] },
+                    height = 38.dp,
+                )
 
-                Text("连线样式", style = T.micro, color = Muted)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ChipPill("实线", selected = lineStyle == "solid") { lineStyle = "solid" }
-                    ChipPill("虚线", selected = lineStyle == "dashed") { lineStyle = "dashed" }
-                    ChipPill("双线", selected = lineStyle == "double") { lineStyle = "double" }
-                }
-
-                Text("备注（选填）", style = T.micro, color = Muted)
+                Text("备注（选填）", style = T.label, color = OnMid)
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Ink)
-                        .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .border(0.8.dp, Outline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (note.isEmpty()) Text("例如：第三章相识、同宿舍", style = T.micro, color = Muted)
+                    if (note.isEmpty()) Text("例如：第三章相识、同宿舍", style = T.bodySm, color = Muted)
                     BasicTextField(
                         value = note,
                         onValueChange = { note = it.take(60) },
                         singleLine = true,
-                        textStyle = T.micro.copy(color = Paper),
+                        textStyle = T.bodySm.copy(color = Paper),
                         cursorBrush = SolidColor(Accent),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -359,33 +412,39 @@ fun RoleRelationEditDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = canSave,
-                onClick = {
-                    val actualFrom = if (directed && reversed) toId else fromId
-                    val actualTo = if (directed && reversed) fromId else toId
-                    onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim(), lineStyle)
-                },
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("保存", style = T.body, color = if (canSave) Accent else Muted)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CHigh)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("取消", style = T.label, color = OnMid)
+                }
+                PrimaryButton(
+                    text = "保存",
+                    enabled = canSave,
+                    onClick = {
+                        val actualFrom = if (directed && reversed) toId else fromId
+                        val actualTo = if (directed && reversed) fromId else toId
+                        onConfirm(actualFrom, actualTo, label.trim(), directed, note.trim(), lineStyle)
+                    },
+                    modifier = Modifier.weight(1.4f).height(42.dp),
+                )
             }
         },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (editing != null && onDelete != null) {
-                    TextButton(onClick = onDelete) {
-                        Text("删除", style = T.body, color = Warn)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("取消", style = T.body, color = Muted)
-                }
-            }
-        },
+        dismissButton = {},
     )
 }
 
-/** 角色页点击某位关联角色后的合并操作框：同时列出两人间全部关系（支持双单向各自编辑/删除/补充）+ 直达角色页 / 看同框稿 */
+/** 角色页 / 关系网点击某位关联角色后的合并操作框：列出两人间全部关系 + 直达同框稿 / 角色页。 */
 @Composable
 fun RoleRelationInspectDialog(
     currentRole: Role,
@@ -404,13 +463,13 @@ fun RoleRelationInspectDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(22.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val av = tax.portrait(otherRole)
                 Box(
                     Modifier
-                        .size(36.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(AccentC),
                     contentAlignment = Alignment.Center,
@@ -429,12 +488,29 @@ fun RoleRelationInspectDialog(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(otherRole.name, style = T.titleSm, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("与「${currentRole.name}」的 ${relations.size} 条关系", style = T.micro, color = Muted)
+                    Text(
+                        "${relations.size} 条关系 · 同框 $coCount 件",
+                        style = T.micro,
+                        color = Muted,
+                    )
+                }
+                if (canEdit) {
+                    Text(
+                        "＋补充",
+                        style = T.micro,
+                        color = Accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentC)
+                            .clickable(onClick = onAddMore)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 relations.forEach { rel ->
                     val dirDesc = when {
                         !rel.directed -> "${currentRole.name} ↔ ${otherRole.name}"
@@ -450,12 +526,21 @@ fun RoleRelationInspectDialog(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Ink)
-                            .border(0.8.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .background(CHigh)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(rel.label, style = T.bodySm, color = Amber, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                rel.label,
+                                style = T.label,
+                                color = Accent,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(AccentC)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
                             if (styleBadge != null) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(styleBadge, style = T.micro, color = Muted)
@@ -464,73 +549,57 @@ fun RoleRelationInspectDialog(
                             if (canEdit) {
                                 Text(
                                     "编辑",
-                                    style = T.micro,
-                                    color = Accent,
-                                    modifier = Modifier.clickable { onEdit(rel) }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = T.label,
+                                    color = OnMid,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onEdit(rel) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                                 Text(
                                     "删除",
-                                    style = T.micro,
+                                    style = T.label,
                                     color = Warn,
-                                    modifier = Modifier.clickable { onDelete(rel) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onDelete(rel) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
                                 )
                             }
                         }
                         Text(dirDesc, style = T.micro, color = Muted)
                         if (rel.note.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(rel.note, style = T.micro, color = OnMid)
+                            Text(rel.note, style = T.bodySm, color = OnMid)
                         }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AccentC)
-                            .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
-                            .clickable(enabled = coCount > 0) { onOpenCoArts() }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (coCount > 0) "看同框稿 ($coCount)" else "暂无同框稿",
-                            style = T.label,
-                            color = if (coCount > 0) Accent else Muted,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .clickable { onOpenOther() }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("进入角色页", style = T.label, color = Paper)
                     }
                 }
             }
         },
         confirmButton = {
-            if (canEdit) {
-                TextButton(onClick = onAddMore) {
-                    Text("＋补充关系", style = T.label, color = Accent, fontWeight = FontWeight.Medium)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CHigh)
+                        .clickable(onClick = onOpenOther),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("角色页", style = T.label, color = Paper, fontWeight = FontWeight.Medium)
                 }
+                PrimaryButton(
+                    text = if (coCount > 0) "看同框稿 ($coCount)" else "暂无同框稿",
+                    enabled = coCount > 0,
+                    onClick = onOpenCoArts,
+                    modifier = Modifier.weight(1.4f).height(42.dp),
+                )
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", style = T.label, color = Muted)
-            }
-        },
+        dismissButton = {},
     )
 }
 
@@ -580,11 +649,9 @@ fun RoleGraphScreen(
         focusRoleId?.let { tax.roleName(it) }
     }
     var selectedRoleId by remember(initialFocusRoleId) { mutableStateOf(initialFocusRoleId) }
-    var inspectingPair by remember { mutableStateOf<Pair<Role, Role>?>(null) }
-    var coPreviewPair by remember { mutableStateOf<Pair<Role, Role>?>(null) }
+    // 单层互斥弹层：查看关系 / 新增关系 / 编辑关系 / 原地同框预览，同一时间最多只开一个
+    var layer by remember { mutableStateOf<GraphLayer?>(null) }
     var previewFullArt by remember { mutableStateOf<Art?>(null) }
-    var addingRel by remember { mutableStateOf<Pair<String?, String?>?>(null) }
-    var editingRel by remember { mutableStateOf<RoleRelation?>(null) }
 
     val scopedArts = remember(arts, coKind) { arts.filter { coKind.accepts(it) } }
     val coCounts = remember(scopedArts) { computeCoAppearCounts(scopedArts) }
@@ -823,7 +890,7 @@ fun RoleGraphScreen(
                         .clip(RoundedCornerShape(50))
                         .background(AccentC)
                         .border(1.dp, AccentC2, RoundedCornerShape(50))
-                        .clickable { addingRel = selectedRoleId to null }
+                        .clickable { layer = GraphLayer.Add(selectedRoleId, null) }
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                 ) {
                     Text("＋关系", style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
@@ -1339,22 +1406,23 @@ fun RoleGraphScreen(
                             )
                         }
                         if (myGroupedPeers.isNotEmpty() || myInferred.isNotEmpty()) {
-                            Spacer(Modifier.height(10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.height(12.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(myGroupedPeers, key = { "peer_${it.first.id}" }) { (other, rels) ->
                                     val co = coCounts[pairKey(selRole.id, other.id)] ?: 0
                                     val labelSummary = rels.map { it.label }.distinct().joinToString("/")
                                     Row(
                                         Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .heightIn(min = 40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(CHigh)
-                                            .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                            .clickable { inspectingPair = selRole to other }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .border(0.8.dp, Outline, RoundedCornerShape(12.dp))
+                                            .clickable { layer = GraphLayer.Inspect(selRole, other) }
+                                            .padding(horizontal = 13.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(labelSummary, style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
-                                        Text(" · ${other.name}", style = T.micro, color = Paper)
+                                        Text(labelSummary, style = T.label, color = Accent, fontWeight = FontWeight.SemiBold)
+                                        Text(" · ${other.name}", style = T.label, color = Paper)
                                         if (co > 0) Text(" ($co)", style = T.micro, color = Muted)
                                     }
                                 }
@@ -1364,33 +1432,38 @@ fun RoleGraphScreen(
                                     val otherName = otherRole?.name ?: tax.roleName(otherId) ?: "未知"
                                     Row(
                                         Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .heightIn(min = 40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(MintC)
-                                            .border(0.8.dp, Mint.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                                            .border(0.8.dp, Mint.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            "线索 $cnt · $otherName",
-                                            style = T.micro,
-                                            color = Mint,
-                                            modifier = Modifier
+                                        Box(
+                                            Modifier
+                                                .heightIn(min = 40.dp)
                                                 .clickable {
-                                                    if (otherRole != null) coPreviewPair = selRole to otherRole
-                                                    else onFilterCoRoles(setOf(selRole.id, otherId), coKind)
+                                                    if (otherRole != null) {
+                                                        previewFullArt = null
+                                                        layer = GraphLayer.CoArts(selRole, otherRole)
+                                                    } else {
+                                                        onFilterCoRoles(setOf(selRole.id, otherId), coKind)
+                                                    }
                                                 }
-                                                .padding(start = 10.dp, end = if (root != null) 6.dp else 10.dp, top = 6.dp, bottom = 6.dp),
-                                        )
+                                                .padding(start = 13.dp, end = if (root != null) 10.dp else 13.dp, top = 8.dp, bottom = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text("线索 $cnt · $otherName", style = T.label, color = Mint)
+                                        }
                                         if (root != null) {
-                                            Box(Modifier.width(1.dp).height(12.dp).background(Mint.copy(alpha = 0.3f)))
-                                            Text(
-                                                "＋",
-                                                style = T.micro,
-                                                color = Mint,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clickable { addingRel = selRole.id to otherId }
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                            )
+                                            Box(Modifier.width(1.dp).height(18.dp).background(Mint.copy(alpha = 0.3f)))
+                                            Box(
+                                                Modifier
+                                                    .size(width = 40.dp, height = 40.dp)
+                                                    .clickable { layer = GraphLayer.Add(selRole.id, otherId) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text("＋", style = T.bodySm, color = Mint, fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 }
@@ -1439,7 +1512,7 @@ fun RoleGraphScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(CardBg)
                                 .border(0.8.dp, OutlineSoft, RoundedCornerShape(14.dp))
-                                .clickable { inspectingPair = rA to rB }
+                                .clickable { layer = GraphLayer.Inspect(rA, rB) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1477,8 +1550,11 @@ fun RoleGraphScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(CHigh)
                                         .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                        .clickable { coPreviewPair = rA to rB }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        .clickable {
+                                            previewFullArt = null
+                                            layer = GraphLayer.CoArts(rA, rB)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -1517,8 +1593,11 @@ fun RoleGraphScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(CHigh)
-                                        .clickable { coPreviewPair = rA to rB }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .clickable {
+                                            previewFullArt = null
+                                            layer = GraphLayer.CoArts(rA, rB)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                                 if (root != null) {
                                     Spacer(Modifier.width(6.dp))
@@ -1530,8 +1609,8 @@ fun RoleGraphScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
                                             .background(MintC)
-                                            .clickable { addingRel = a to b }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            .clickable { layer = GraphLayer.Add(a, b) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
                                 }
                             }
@@ -1542,242 +1621,248 @@ fun RoleGraphScreen(
         }
     }
 
-    inspectingPair?.let { (cur, other) ->
-        val pairRels = remember(tax.relations, cur.id, other.id) {
-            tax.relationsOf(cur.id).filter { it.fromId == other.id || it.toId == other.id }
-        }
-        val co = coCounts[pairKey(cur.id, other.id)] ?: 0
-        RoleRelationInspectDialog(
-            currentRole = cur,
-            otherRole = other,
-            relations = pairRels,
-            coCount = co,
-            tax = tax,
-            canEdit = root != null,
-            onDismiss = { inspectingPair = null },
-            onOpenOther = {
-                inspectingPair = null
-                onOpenRole(other.id)
-            },
-            onOpenCoArts = {
-                inspectingPair = null
-                coPreviewPair = cur to other
-            },
-            onAddMore = {
-                inspectingPair = null
-                addingRel = cur.id to other.id
-            },
-            onEdit = { rel ->
-                inspectingPair = null
-                editingRel = rel
-            },
-            onDelete = { rel ->
-                if (tax.deleteRelation(rel.id)) {
-                    toast(ctx, "已删除关系")
-                    if (pairRels.size <= 1) inspectingPair = null
-                    onChanged()
-                } else {
-                    toast(ctx, "删除失败")
-                }
-            },
-        )
-    }
-
-    // 原地同框作品预览覆盖层：返回键直回当前图谱（保留缩放/平移/选中节点），右上角可建关系或去图库筛选
-    coPreviewPair?.let { (rA, rB) ->
-        BackHandler {
-            if (previewFullArt != null) previewFullArt = null else coPreviewPair = null
-        }
-        val pairArts = remember(scopedArts, rA.id, rB.id) {
-            scopedArts
-                .filter { rA.id in it.roleIds && rB.id in it.roleIds }
-                .sortedByDescending { Dates.sortKey(it.receivedAt) }
-        }
-        val hasFormal = pairKey(rA.id, rB.id) in existingPairs
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Ink)
-                .pointerInput(Unit) { detectTapGestures {} },
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RoundIconButton(GI.Back, onClick = { coPreviewPair = null }, background = Color.Transparent)
-                    Spacer(Modifier.width(Space.xs))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "${rA.name} × ${rB.name}",
-                            style = T.titleSm,
-                            color = Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "${if (coKind == KindFilter.All) "全库" else "稿件"}同框 · ${pairArts.size} 件",
-                            style = T.micro,
-                            color = Muted,
-                        )
-                    }
-                    if (!hasFormal && root != null) {
-                        Text(
-                            "＋建关系",
-                            style = T.micro,
-                            color = Mint,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(MintC)
-                                .clickable { addingRel = rA.id to rB.id }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        "去图库 ›",
-                        style = T.micro,
-                        color = Accent,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(AccentC)
-                            .clickable {
-                                coPreviewPair = null
-                                onFilterCoRoles(setOf(rA.id, rB.id), coKind)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-                HairLine(color = OutlineSoft)
-                if (pairArts.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        EmptyState(title = "当前范围暂无同框作品", sub = "可切换「范围：全库」查看")
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 10.dp,
-                            bottom = 24.dp + navBottom,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        gridItems(pairArts, key = { it.id }) { art ->
-                            ArtCard(
-                                art = art,
-                                lib = lib,
-                                onClick = { previewFullArt = art },
-                            )
-                        }
-                    }
-                }
+    when (val active = layer) {
+        is GraphLayer.Inspect -> {
+            val cur = active.current
+            val other = active.other
+            val pairRels = remember(tax.relations, cur.id, other.id) {
+                tax.relationsOf(cur.id).filter { it.fromId == other.id || it.toId == other.id }
             }
-
-            previewFullArt?.let { art ->
-                val ver = art.primary
-                val imgFile = remember(ver?.blob, ver?.ext) { ver?.let { lib.image(it) } }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.92f))
-                        .clickable { previewFullArt = null },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (imgFile != null) {
-                        AsyncImage(
-                            model = imgFile,
-                            contentDescription = art.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 64.dp, horizontal = 8.dp),
-                        )
+            val co = coCounts[pairKey(cur.id, other.id)] ?: 0
+            RoleRelationInspectDialog(
+                currentRole = cur,
+                otherRole = other,
+                relations = pairRels,
+                coCount = co,
+                tax = tax,
+                canEdit = root != null,
+                onDismiss = { layer = null },
+                onOpenOther = {
+                    layer = null
+                    onOpenRole(other.id)
+                },
+                onOpenCoArts = {
+                    previewFullArt = null
+                    layer = GraphLayer.CoArts(cur, other)
+                },
+                onAddMore = { layer = GraphLayer.Add(cur.id, other.id) },
+                onEdit = { rel -> layer = GraphLayer.Edit(rel) },
+                onDelete = { rel ->
+                    if (tax.deleteRelation(rel.id)) {
+                        toast(ctx, "已删除关系")
+                        if (pairRels.size <= 1) layer = null
+                        onChanged()
+                    } else {
+                        toast(ctx, "删除失败")
                     }
+                },
+            )
+        }
+
+        is GraphLayer.CoArts -> {
+            val rA = active.a
+            val rB = active.b
+            BackHandler {
+                if (previewFullArt != null) previewFullArt = null else layer = null
+            }
+            val pairArts = remember(scopedArts, rA.id, rB.id) {
+                scopedArts
+                    .filter { rA.id in it.roleIds && rB.id in it.roleIds }
+                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
+            }
+            val hasFormal = pairKey(rA.id, rB.id) in existingPairs
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Ink)
+                    .pointerInput(Unit) { detectTapGestures {} },
+            ) {
+                Column(Modifier.fillMaxSize()) {
                     Row(
                         Modifier
-                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RoundIconButton(
-                            GI.Back,
-                            onClick = { previewFullArt = null },
-                            tint = Color.White,
-                            background = Color.White.copy(alpha = 0.14f),
-                        )
-                        Spacer(Modifier.width(10.dp))
+                        RoundIconButton(GI.Back, onClick = { layer = null }, background = Color.Transparent)
+                        Spacer(Modifier.width(Space.xs))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                art.title.ifBlank { "未命名" },
-                                style = T.bodySm,
-                                color = Color.White,
+                                "${rA.name} × ${rB.name}",
+                                style = T.titleSm,
+                                color = Paper,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val dt = Dates.display(art.receivedAt)
-                            if (dt.isNotBlank()) {
-                                Text(dt, style = T.micro, color = Color.White.copy(alpha = 0.7f))
+                            Text(
+                                "${if (coKind == KindFilter.All) "全库" else "稿件"}同框 · ${pairArts.size} 件",
+                                style = T.micro,
+                                color = Muted,
+                            )
+                        }
+                        if (!hasFormal && root != null) {
+                            Text(
+                                "＋建关系",
+                                style = T.micro,
+                                color = Mint,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MintC)
+                                    .clickable {
+                                        previewFullArt = null
+                                        layer = GraphLayer.Add(rA.id, rB.id)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            "去图库 ›",
+                            style = T.micro,
+                            color = Accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(AccentC)
+                                .clickable {
+                                    previewFullArt = null
+                                    layer = null
+                                    onFilterCoRoles(setOf(rA.id, rB.id), coKind)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    HairLine(color = OutlineSoft)
+                    if (pairArts.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            EmptyState(title = "当前范围暂无同框作品", sub = "可切换「范围：全库」查看")
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = 24.dp + navBottom,
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            gridItems(pairArts, key = { it.id }) { art ->
+                                ArtCard(
+                                    art = art,
+                                    lib = lib,
+                                    onClick = { previewFullArt = art },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                previewFullArt?.let { art ->
+                    val ver = art.primary
+                    val imgFile = remember(ver?.blob, ver?.ext) { ver?.let { lib.image(it) } }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.92f))
+                            .clickable { previewFullArt = null },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (imgFile != null) {
+                            AsyncImage(
+                                model = imgFile,
+                                contentDescription = art.title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 64.dp, horizontal = 8.dp),
+                            )
+                        }
+                        Row(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RoundIconButton(
+                                GI.Back,
+                                onClick = { previewFullArt = null },
+                                tint = Color.White,
+                                background = Color.White.copy(alpha = 0.14f),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    art.title.ifBlank { "未命名" },
+                                    style = T.bodySm,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val dt = Dates.display(art.receivedAt)
+                                if (dt.isNotBlank()) {
+                                    Text(dt, style = T.micro, color = Color.White.copy(alpha = 0.7f))
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    addingRel?.let { (fromInit, toInit) ->
-        RoleRelationEditDialog(
-            tax = tax,
-            fixedFromId = fromInit,
-            initialTargetId = toInit,
-            rolePool = scopedRoles,
-            onDismiss = { addingRel = null },
-            onConfirm = { fId, tId, lbl, dir, nt, style ->
-                addingRel = null
-                if (tax.addRelation(fId, tId, lbl, dir, nt, style) != null) {
-                    toast(ctx, "已添加关系：$lbl")
-                    onChanged()
-                } else {
-                    toast(ctx, "添加失败，检查库目录是否可写")
-                }
-            },
-        )
-    }
+        is GraphLayer.Add -> {
+            RoleRelationEditDialog(
+                tax = tax,
+                fixedFromId = active.fromId,
+                initialTargetId = active.toId,
+                rolePool = scopedRoles,
+                onDismiss = { layer = null },
+                onConfirm = { fId, tId, lbl, dir, nt, style ->
+                    layer = null
+                    if (tax.addRelation(fId, tId, lbl, dir, nt, style) != null) {
+                        toast(ctx, "已添加关系：$lbl")
+                        onChanged()
+                    } else {
+                        toast(ctx, "添加失败，检查库目录是否可写")
+                    }
+                },
+            )
+        }
 
-    editingRel?.let { rel ->
-        RoleRelationEditDialog(
-            tax = tax,
-            editing = rel,
-            onDelete = {
-                editingRel = null
-                if (tax.deleteRelation(rel.id)) {
-                    toast(ctx, "已删除关系")
-                    onChanged()
-                } else {
-                    toast(ctx, "删除失败")
-                }
-            },
-            onDismiss = { editingRel = null },
-            onConfirm = { fId, tId, lbl, dir, nt, style ->
-                editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt, style, fId, tId)) {
-                    toast(ctx, "已更新关系")
-                    onChanged()
-                } else {
-                    toast(ctx, "更新失败")
-                }
-            },
-        )
+        is GraphLayer.Edit -> {
+            val rel = active.relation
+            RoleRelationEditDialog(
+                tax = tax,
+                editing = rel,
+                onDelete = {
+                    layer = null
+                    if (tax.deleteRelation(rel.id)) {
+                        toast(ctx, "已删除关系")
+                        onChanged()
+                    } else {
+                        toast(ctx, "删除失败")
+                    }
+                },
+                onDismiss = { layer = null },
+                onConfirm = { fId, tId, lbl, dir, nt, style ->
+                    layer = null
+                    if (tax.updateRelation(rel.id, lbl, dir, nt, style, fId, tId)) {
+                        toast(ctx, "已更新关系")
+                        onChanged()
+                    } else {
+                        toast(ctx, "更新失败")
+                    }
+                },
+            )
+        }
+
+        null -> Unit
     }
 }
