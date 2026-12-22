@@ -31,6 +31,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -225,10 +226,11 @@ internal fun ArtPage(
             vPager = vPager,
             bg = bg,
             onBgChange = onBgChange,
+            scrollPx = { scroll.value },
             onOpenViewer = { onOpenViewer(vPager.currentPage) },
         )
 
-        // 版本条（R4）：左侧常驻弹性版本胶囊（版本模式下与下方列表实时同步选中态），右侧「管理 ↔ 完成」
+        // 版本条（R4）：图片下方直接进入最简洁的版本条 + 管理，零额外高度浪费
         VersionStrip(
             versions = versions,
             current = vPager.currentPage,
@@ -392,6 +394,7 @@ private fun ImageBlock(
     vPager: PagerState,
     bg: BgMode,
     onBgChange: (BgMode) -> Unit,
+    scrollPx: () -> Int,
     onOpenViewer: () -> Unit,
 ) {
     if (versions.isEmpty()) return
@@ -507,22 +510,18 @@ private fun ImageBlock(
                     },
             )
 
-            // 下面两个浮层必须声明在手势层**之后**：同层兄弟里后声明的在上层，才收得到点击。
-            // 早先试过把它们放在手势层之前，结果点不动（事件被手势层整块接走了）。
-            // 它们各自只占一小块，不 matchParentSize —— 尺寸小就不会挡住图区的点击和翻页。
-            FileChip(
-                v = versions.getOrNull(vPager.currentPage),
-                lib = lib,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, bottom = 12.dp),
-            )
+            // 画布右下角轻半透明三圆点底色切换（声明在手势层之后，体积小不挡画面、一点即切；
+            // 页面上滑看下方信息时随滚动淡出，避免滚到顶部时与顶栏收藏/全屏按钮重叠）
+            val fadeRangePx = with(LocalDensity.current) { 96.dp.toPx() }
             BgSwitchCompact(
                 bg = bg,
                 onChange = onBgChange,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 12.dp),
+                    .padding(end = 12.dp, bottom = 12.dp)
+                    .graphicsLayer {
+                        alpha = (1f - scrollPx() / fadeRangePx).coerceIn(0f, 1f)
+                    },
             )
         }
     }
@@ -703,87 +702,73 @@ private const val HD_MAX_EDGE = 4096
 /** 单张高清层的字节上限。底图 + 缩略图还叠在上面，留够余量。 */
 private const val HD_MAX_BYTES = 24L * 1024L * 1024L
 
-/**
- * 图内左下角的文件信息胶囊：`PNG · 1250×900 · 2.33 MB`。
- *
- * 以前是图片下方独立一行（三个带标题的小格），占 56dp 高度但信息就三个值。
- * 压成一颗胶囊贴在图上，省掉整行，同时也让「这张图什么格式」和图片本身挨着。
- */
-@Composable
-private fun FileChip(v: Ver?, lib: Library, modifier: Modifier = Modifier) {
-    val sizeText by produceState("", v?.blob, v?.ext) {
-        value = withContext(Dispatchers.IO) {
-            val n = v?.let { lib.blob(it)?.length() } ?: 0L
-            formatFileSize(n)
-        }
-    }
-    val parts = buildList {
-        v?.ext?.uppercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (v != null && v.w > 0) add("${v.w}×${v.h}")
-        if (sizeText.isNotBlank()) add(sizeText)
-    }
-    if (parts.isEmpty()) return
-    val isDark = ThemeState.palette.isDark
-    Text(
-        parts.joinToString(" · "),
-        style = T.num,
-        color = Paper,
-        modifier = modifier
-            .background(
-                if (isDark) Color.Black.copy(alpha = 0.55f) else CardBg.copy(alpha = 0.88f),
-                RoundedCornerShape(50),
-            )
-            .then(
-                if (isDark) Modifier else Modifier.border(0.8.dp, Outline, RoundedCornerShape(50))
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
-}
-
-/**
- * 图内右下角的底衬切换。三个选项挤在一颗胶囊里，选中项用实心反色。
- *
- * 为什么能浮在图上：它在手势层之后声明（上层），且尺寸只有内容那么大，
- * 所以既收得到点击，也不会把整块图区的点击/翻页吃掉。
- */
+/** 画布右下角轻半透明三圆点底色切换：微缩棋盘格 / 实心黑圆 / 实心白圆，选中带主色外环 */
 @Composable
 private fun BgSwitchCompact(bg: BgMode, onChange: (BgMode) -> Unit, modifier: Modifier = Modifier) {
     val isDark = ThemeState.palette.isDark
     Row(
         modifier
-            .background(
-                if (isDark) Color.Black.copy(alpha = 0.55f) else CardBg.copy(alpha = 0.88f),
-                RoundedCornerShape(50),
-            )
-            .then(
-                if (isDark) Modifier else Modifier.border(0.8.dp, Outline, RoundedCornerShape(50))
-            )
-            .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .height(30.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (isDark) Color.Black.copy(alpha = 0.48f) else CardBg.copy(alpha = 0.86f))
+            .border(0.8.dp, if (isDark) Color.White.copy(alpha = 0.16f) else OutlineSoft, RoundedCornerShape(50))
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         BgMode.entries.forEach { m ->
             val on = m == bg
-            Text(
-                bgName(m),
-                style = T.micro,
-                color = when {
-                    on && isDark -> Ink
-                    on -> OnAccent
-                    isDark -> Paper.copy(alpha = 0.8f)
-                    else -> OnMid
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        when {
-                            on && isDark -> Paper
-                            on -> Accent
-                            else -> Color.Transparent
-                        }
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (on) 1.8.dp else 0.dp,
+                        color = if (on) Accent else Color.Transparent,
+                        shape = CircleShape,
                     )
                     .clickable { onChange(m) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (m) {
+                    BgMode.Checker -> {
+                        androidx.compose.foundation.Canvas(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .border(0.6.dp, Outline, CircleShape),
+                        ) {
+                            val halfW = size.width / 2f
+                            val halfH = size.height / 2f
+                            val c1 = Color(0xFFD8D5CE)
+                            val c2 = Color(0xFFF7F6F2)
+                            drawRect(c1, Offset(0f, 0f), androidx.compose.ui.geometry.Size(halfW, halfH))
+                            drawRect(c2, Offset(halfW, 0f), androidx.compose.ui.geometry.Size(halfW, halfH))
+                            drawRect(c2, Offset(0f, halfH), androidx.compose.ui.geometry.Size(halfW, halfH))
+                            drawRect(c1, Offset(halfW, halfH), androidx.compose.ui.geometry.Size(halfW, halfH))
+                        }
+                    }
+                    BgMode.Black -> {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(Color(0xFF1A1A1A))
+                                .border(0.6.dp, Outline, CircleShape),
+                        )
+                    }
+                    BgMode.White -> {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(Color(0xFFFFFFFF))
+                                .border(0.8.dp, Outline, CircleShape),
+                        )
+                    }
+                }
+            }
         }
     }
 }

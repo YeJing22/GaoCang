@@ -410,8 +410,7 @@ internal fun InfoTab(
                     }
                 }
             }
-            HairLine(color = OutlineSoft)
-            // 创作者 + 世界观：单画师保持双栏紧凑排版；合作多画师独立成行展示每人份额与主页入口
+            // 创作者：单画师与合作多画师均采用通栏排版；世界观下沉到底部铭牌，避免 2 列与下方 3 列竖线错位
             val allArtists = art.allArtistIds
             val artistId = allArtists.firstOrNull()
             val artistOk = !art.selfMade && artistId != null && artistName.isNotBlank() && artistName != VaultNames.MISSING
@@ -424,6 +423,7 @@ internal fun InfoTab(
             val worldClickable = worldId != null && world != null
             val hidePricesHere = LocalHidePrices.current
             if (isArtwork && !art.selfMade && allArtists.size >= 2) {
+                HairLine(color = OutlineSoft)
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -497,88 +497,32 @@ internal fun InfoTab(
                         }
                     }
                 }
-                HairLine(color = OutlineSoft)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
-                            else Modifier,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Text("世界观设定", style = T.micro, color = Muted, maxLines = 1)
-                    Spacer(Modifier.height(Space.xs))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            world ?: "未归属",
-                            style = T.bodySm,
-                            color = if (world == null) Muted else Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (worldClickable) {
-                            Text(" ›", style = T.bodySm, color = Muted)
-                        }
-                    }
-                }
             } else if (isArtwork) {
+                HairLine(color = OutlineSoft)
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .heightIn(min = 72.dp),
+                        .then(
+                            if (artistOk) Modifier.clickable { onOpenArtist(artistId) }
+                            else Modifier,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .then(
-                                if (artistOk) Modifier.clickable { onOpenArtist(artistId) }
-                                else Modifier,
-                            )
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "创作者",
-                                style = T.micro,
-                                color = Muted,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (artistHome != null && !art.selfMade) {
-                                Spacer(Modifier.width(Space.xs))
-                                Text(
-                                    "主页↗",
-                                    style = T.micro,
-                                    color = OnMid,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(CHigh)
-                                        .clickable {
-                                            if (root == null) {
-                                                demoLinkTip = true
-                                            } else if (!ArtistLink.open(ctx, artistHome)) {
-                                                toast(ctx, "打不开这个链接，检查一下地址")
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "创作者",
+                            style = T.micro,
+                            color = Muted,
+                            maxLines = 1,
+                        )
                         Spacer(Modifier.height(Space.xs))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 artistLabel,
                                 style = T.bodySm,
                                 color = if (artistName.isBlank() && !art.selfMade) Muted else Paper,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -588,69 +532,108 @@ internal fun InfoTab(
                             }
                         }
                     }
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(OutlineSoft))
+                    if (artistHome != null && !art.selfMade) {
+                        Spacer(Modifier.width(Space.s))
+                        Text(
+                            "主页 ↗",
+                            style = T.micro,
+                            color = OnMid,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(CHigh)
+                                .clickable {
+                                    if (root == null) {
+                                        demoLinkTip = true
+                                    } else if (!ArtistLink.open(ctx, artistHome)) {
+                                        toast(ctx, "打不开这个链接，检查一下地址")
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+            val activeVer = remember(art.versions, verId) {
+                art.versions.firstOrNull { it.id == verId } ?: art.primary
+            }
+            val activeFileSize by produceState("", activeVer?.blob, activeVer?.ext) {
+                value = withContext(Dispatchers.IO) {
+                    val n = activeVer?.let { lib.blob(it)?.length() } ?: 0L
+                    formatFileSize(n)
+                }
+            }
+            if (activeVer != null) {
+                HairLine(color = OutlineSoft)
+                // 文件规格三栏参数带：居中短竖线分隔，比贯通格线更轻盈
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(
                         Modifier
                             .weight(1f)
-                            .fillMaxHeight()
-                            .then(
-                                if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
-                                else Modifier,
-                            )
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.Center,
+                            .padding(start = 16.dp, end = 10.dp),
                     ) {
-                        Text(
-                            "世界观设定",
-                            style = T.micro,
-                            color = Muted,
-                            maxLines = 1,
-                        )
+                        Text("文件大小", style = T.micro, color = Muted, maxLines = 1)
                         Spacer(Modifier.height(Space.xs))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                world ?: "未归属",
-                                style = T.bodySm,
-                                color = if (world == null) Muted else Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (worldClickable) {
-                                Text(" ›", style = T.bodySm, color = Muted)
-                            }
-                        }
-                    }
-                }
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
-                            else Modifier,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Text("世界观设定", style = T.micro, color = Muted, maxLines = 1)
-                    Spacer(Modifier.height(Space.xs))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            world ?: "未归属",
+                            activeFileSize.ifBlank { "—" },
                             style = T.bodySm,
-                            color = if (world == null) Muted else Paper,
+                            color = if (activeFileSize.isBlank()) Muted else Paper,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (worldClickable) {
-                            Text(" ›", style = T.bodySm, color = Muted)
+                    }
+                    Box(Modifier.width(1.dp).height(24.dp).background(OutlineSoft))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Text("图片尺寸", style = T.micro, color = Muted, maxLines = 1)
+                        Spacer(Modifier.height(Space.xs))
+                        Text(
+                            if (activeVer.w > 0 && activeVer.h > 0) "${activeVer.w}×${activeVer.h}" else "—",
+                            style = T.bodySm,
+                            color = if (activeVer.w > 0 && activeVer.h > 0) Paper else Muted,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(Modifier.width(1.dp).height(24.dp).background(OutlineSoft))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .padding(start = 12.dp, end = 16.dp),
+                    ) {
+                        Text("文件格式", style = T.micro, color = Muted, maxLines = 1)
+                        Spacer(Modifier.height(Space.xs))
+                        val extText = activeVer.ext.uppercase().takeIf { it.isNotBlank() }
+                        if (extText != null) {
+                            Text(
+                                extText,
+                                style = T.micro,
+                                color = Paper,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(CHigh)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Text("—", style = T.bodySm, color = Muted, maxLines = 1)
                         }
                     }
                 }
             }
             HairLine(color = OutlineSoft)
-            // 铭牌：文件夹单独占一行，已导出版本右侧提供「在相册中打开」，最右箭头可展开查看 ULID。
+            // 铭牌：左侧文件夹，右侧短竖线隔开世界观（靠右对齐、可点筛选），已导出版本提供「在相册中打开」，最右箭头展开 ULID。
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -659,14 +642,42 @@ internal fun InfoTab(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "文件夹：$folderName",
-                    style = T.micro,
-                    color = Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "文件夹：$folderName",
+                        style = T.micro,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (world != null) {
+                        Box(
+                            Modifier
+                                .padding(horizontal = 10.dp)
+                                .width(1.dp)
+                                .height(12.dp)
+                                .background(OutlineSoft),
+                        )
+                        Text(
+                            "世界观：$world",
+                            style = T.micro,
+                            color = if (worldClickable) OnMid else Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
+                                    else Modifier,
+                                ),
+                        )
+                    }
+                }
                 val targetFile = exportedFile
                 if (targetFile != null) {
                     Spacer(Modifier.width(Space.s))
