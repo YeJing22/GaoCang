@@ -108,12 +108,3 @@ internal data class ExportRequest(val artId: String, val versionId: String) {
 }
 
 internal fun Art.requestAt(index: Int) = versions.getOrNull(index)?.let { ExportRequest(id, it.id) }
-
-internal fun importPriceHint(total: Long, n: Int, oneSlot: Boolean?): String {
-    if (oneSlot == null) return "本批 ¥$total · 请先选择建档方式"
-    if (oneSlot) return "1 件共 ¥$total · 各版本不重复计价"
-    val each = total / n
-    val remainder = total % n
-    val split = if (remainder == 0L) "每件 ¥$each" else "首件 ¥${each + remainder}，其余每件 ¥$each"
-    return "预计 $split · 去重后按实际入库张数重新分摊"
-}

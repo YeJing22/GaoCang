@@ -5,7 +5,7 @@ import java.io.File
 /**
  * 批量操作的写盘层。两条铁律：
  * 1. 只改传入的字段，其它字段（包括别的工具写的不认识的键）原样保留 —— 先读再改再写。
- * 2. 会减少条目数量的操作（合并）不真删文件，一律进 meta/artworks/.trash/。
+ * 2. 主动删除进回收站，手机合并占操作历史一步。
  */
 
 /** 每个字段的意图。Skip = 不动；Remove = 移除所选项；Clear = 清空全部 */
@@ -87,14 +87,16 @@ suspend fun assignBatch(
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ): Int = ArtworkCommands.assign(root, ids, patch, artists, tags, tax, onProgress)
 
-/** 合并成同一槽；被并掉的槽进回收站并打上「来自合并」标记 */
+/** 无冲突时可直接合并，存在多笔价格或关系歧义时必须经过预览选择。 */
 suspend fun mergeArts(
     root: File,
     ids: List<String>,
     primaryId: String,
     tax: Taxonomy? = null,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-): MergeResult = ArtworkCommands.merge(root, ids, primaryId, tax, onProgress)
+): MergeResult = runCatching {
+    mergeArts(root, previewMerge(root, ids, primaryId), MergeChoices(), tax, onProgress)
+}.getOrElse { MergeResult(false, error = it.message ?: "无法核验合并资料") }
 
 /** 删除整槽：JSON 进回收站，图片永不动 */
 suspend fun deleteArts(

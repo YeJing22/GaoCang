@@ -253,6 +253,7 @@ data class Screen(
     val tags: TagBook,
     /** 归档分类仓库（导出目录用，和世界观无关） */
     val folders: FolderBook,
+    val recoveryBlocked: Boolean = false,
 )
 
 private fun hasAllFiles(): Boolean =
@@ -269,11 +270,19 @@ private suspend fun load(ctx: Context, prefs: Prefs, useCache: Boolean = true): 
     // 「演示数据 + 真实 root」的混合态（演示模式里 root 必须是 null，见下面）。
     if (root != null) {
         // 先把上次没走完的操作回滚掉，再读库——否则会把「合并到一半」的状态读进内存
-        OperationJournal.recover(root)
-        runCatching { cleanStaleStagingParts(root) }
+        val recovered = OperationJournal.recover(root)
+        val blocked = OperationJournal.isBlocked(root)
+        if (!blocked) runCatching { cleanStaleStagingParts(root) }
         val artworksDir = File(root, "meta/artworks")
         val lib = Library(artworksDir, File(root, "thumbs"), File(root, "blobs"), demo = false)
-        val cached = if (useCache) LibraryCache.tryLoad(ctx, root, artworksDir) else null
+        if (blocked) {
+            return Screen(
+                emptyList(), lib, demo = false, hasPerm = perm, root = null, tax = Taxonomy(null),
+                artists = ArtistBook.load(null), tags = TagBook.load(null), folders = FolderBook.load(null),
+                recoveryBlocked = true,
+            )
+        }
+        val cached = if (useCache && recovered == 0) LibraryCache.tryLoad(ctx, root, artworksDir) else null
         val arts = if (cached != null) {
             android.util.Log.d("GaoCangPerf", "cache hit arts=${cached.size}")
             cached
@@ -691,9 +700,9 @@ private fun Root(
 
     LaunchedEffect(screen?.root, tick) {
         val r = screen?.root
-        // 轻量只数文件名，不反序列化回收站 JSON（2000 稿库里从几十 ms 降到 <1ms）
+        // 旧合并来源不算主动删除，和回收站的可见列表共用口径。
         val (slots, versions) = if (r == null) 0 to 0 else withContext(Dispatchers.IO) {
-            Trash(r).fastCounts()
+            Trash(r).deletedCounts()
         }
         trashSlots = slots
         trashVersions = versions
@@ -712,7 +721,7 @@ private fun Root(
             // 只改了星标的那批：写盘了、要重读，但**不算「上次修改」**（2026-11-24 用户要求）
             val starOnly = VaultChanges.drainStarOnly()
             val prev = screen
-            val loaded = if (dirty.isNotEmpty() && prev != null) {
+            val loaded = if (dirty.isNotEmpty() && prev?.root != null && !OperationJournal.isBlocked(prev.root)) {
                 withContext(Dispatchers.IO) { loadPatched(ctx, prev, dirty + refreshIds) }
             } else {
                 // 仅冷启动（prev == null）允许命中 LibraryCache；显式重载一律直读磁盘，避免 FUSE 1 秒 mtime 粒度返回旧缓存
@@ -786,6 +795,17 @@ private fun Root(
                 "reload ${System.currentTimeMillis() - t0}ms arts=${screen?.arts?.size} dirty=${dirty.size}",
             )
         }
+    }
+
+    if (screen?.recoveryBlocked == true) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("上次操作尚未恢复") },
+            text = { Text("检测到无法核验的写入记录，已保留现场并暂停打开稿库。请确认文件可读，或在同步结束后重试。") },
+            confirmButton = { TextButton(onClick = { tick++ }) { Text("重试恢复") } },
+            dismissButton = { TextButton(onClick = { (ctx as? android.app.Activity)?.finish() }) { Text("关闭") } },
+        )
+        return
     }
 
     // 从系统授权页或后台返回时按需刷新：
@@ -1095,6 +1115,14 @@ private fun Root(
         fun enterAdoptDerived(sourceId: String) = enterPickMode(PickArt(PickArt.Mode.AdoptDerived, sourceId))
         fun enterMoveVersions(srcArtId: String, verIds: List<String>) =
             enterPickMode(PickArt(PickArt.Mode.MoveVersions, srcArtId, verIds))
+
+        // 关系单独写入 taxonomy，不需要每保存一句就重扫整库稿件。
+        fun updateRoleRelations(next: Taxonomy) {
+            val current = screen ?: return
+            if (current.root != null && current.root == next.rootOf()) {
+                screen = current.copy(tax = next)
+            }
+        }
 
         fun openRoleFromDetail(roleId: String) {
             linkedArtId = null
@@ -1970,6 +1998,12 @@ private fun Root(
 
             OverlaySnap.History -> if (s.root != null) HistoryScreen(
                 root = s.root,
+                lib = s.lib,
+                names = VaultNames(s.artists, s.tags),
+                onOpenArt = { artId ->
+                    showHistory = false
+                    detailId = artId
+                },
                 onClose = { showHistory = false },
                 onChanged = { tick++ },
                 onUndo = {
@@ -2348,7 +2382,7 @@ private fun Root(
                     initialWorldId = initWorldId,
                     initialKind = filter.kind,
                     onClose = { roleGraphTarget = null },
-                    onChanged = { tick++ },
+                    onRelationsChanged = ::updateRoleRelations,
                     onOpenRole = { rId ->
                         roleGraphTarget = null
                         roleOpenId = null
@@ -2415,6 +2449,7 @@ private fun Root(
             onMoveVersionsToArt = ::enterMoveVersions,
                 petLabel = petLabel,
                 onOpenRoleGraph = { rId -> roleGraphTarget = rId to null },
+                onRelationsChanged = ::updateRoleRelations,
                 onFilterCoRoles = { rIds, coKind ->
                     galleryScope = GalleryScope.Artworks
                     filterFromDetail(Filter(roleIds = rIds, roleMode = RoleMode.And, kind = coKind, sort = filter.sort))
@@ -2707,22 +2742,8 @@ private fun Root(
                     }
                 },
                 onMergeGroup = { primary, groupArts ->
-                    val r = s.root
-                    if (r == null) {
-                        toast(ctx, "演示库不能合并")
-                    } else {
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                mergeArts(r, groupArts.map { it.id }, primary.id, s.tax)
-                            }
-                            tick++
-                            toast(
-                                ctx,
-                                if (res.ok) "已合并为「${primary.title.ifBlank { "未命名" }}」（共 ${res.versions} 个版本）"
-                                else "合并失败：${res.error ?: "未知原因"}",
-                            )
-                        }
-                    }
+                    if (s.root == null) toast(ctx, "演示库不能合并")
+                    else mergeTargets = listOf(primary) + groupArts.filterNot { it.id == primary.id }
                 },
                 onClose = { showSimilar = false },
             )
@@ -2985,17 +3006,20 @@ private fun Root(
             MergeSheet(
                 targets = tg,
                 lib = s.lib,
-                onConfirm = { pid ->
+                root = root,
+                artists = s.artists,
+                onConfirm = { preview, choices ->
+                    if (mergeTargets == null || busy != null) return@MergeSheet
                     mergeTargets = null
                     if (root == null) {
                         toast(ctx, "演示库不能改")
                     } else {
                         scope.launch {
-                            val total = tg.size
+                            val total = tg.size + preview.externalCount
                             busy = Busy("正在合并", 0, total)
                             val r = try {
                                 withContext(Dispatchers.IO) {
-                                    mergeArts(root, tg.map { it.id }, pid, s.tax) { done, t ->
+                                    mergeArts(root, preview, choices, s.tax) { done, t ->
                                         val step = if (t <= 30) 1 else 5
                                         if (done % step == 0 || done == t) {
                                             scope.launch { busy = Busy("正在合并", done, t) }
@@ -3615,16 +3639,17 @@ private fun Root(
                                         busy = Busy("正在撤销")
                                         // 校验 + 撤销在同一把锁里（undoIfLatest）：分两步做的话，
                                         // 中间那几毫秒插进别的操作，就会「撤了另一条，用户以为在重做」
+                                        var blocked: String? = null
                                         val rec = try {
                                             withContext(Dispatchers.IO) {
-                                                OperationJournal.undoIfLatest(r, targetId)
+                                                OperationJournal.undoIfLatest(r, targetId) { blocked = it }
                                             }
                                         } finally {
                                             busy = null
                                         }
                                         undoBar = null
                                         if (rec == null) {
-                                            toast(ctx, "这条操作已被撤销，不能再撤")
+                                            toast(ctx, blocked ?: "操作已变化，请到操作历史查看")
                                         } else {
                                             toast(ctx, "已撤销：${rec.label}")
                                             pendingUndoSync = true

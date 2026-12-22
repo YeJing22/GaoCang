@@ -54,6 +54,7 @@ fun PurgeIsolateDialog(
             when {
                 running -> Text("已处理 $done / $total", style = T.bodySm, color = OnMid)
                 r == null -> Text("正在统计…", style = T.bodySm, color = Muted)
+                r.incomplete -> Text("部分稿件或回收记录无法核验，已暂停清理。", style = T.bodySm, color = OnMid)
                 r.orphanTotalCount == 0 -> Text(
                     "没有可清理的文件。\n\n" +
                         "库里被引用：${r.referencedCount} 张\n" +
@@ -140,6 +141,7 @@ fun PurgeDeleteDialog(
             when {
                 running -> Text("正在删除 $done / $total", style = T.bodySm, color = OnMid)
                 r == null -> Text("正在统计…", style = T.bodySm, color = Muted)
+                r.incomplete -> Text("部分稿件或回收记录无法核验，已暂停清理。", style = T.bodySm, color = OnMid)
                 r.isolatedTotalCount == 0 -> Text("隔离区是空的", style = T.bodySm, color = OnMid)
                 else -> Text(
                     "隔离区现有：${r.isolatedBlobs.size} 个原图（${formatPurgeBytes(r.isolatedBytes)}）" +

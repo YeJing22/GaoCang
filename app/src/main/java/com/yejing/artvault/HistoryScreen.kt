@@ -63,6 +63,9 @@ import java.io.File
 @Composable
 fun HistoryScreen(
     root: File,
+    lib: Library,
+    names: VaultNames,
+    onOpenArt: (String) -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
     onUndo: () -> Unit = onChanged,
@@ -74,9 +77,20 @@ fun HistoryScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
+    var legacyCount by remember(root) { mutableIntStateOf(0) }
+    var viewingLegacy by remember(root) { mutableStateOf(false) }
+    if (viewingLegacy) {
+        TrashScreen(root, lib, names, onClose = { viewingLegacy = false }, onChanged = onChanged,
+            onOpenArt = onOpenArt, legacyOnly = true)
+        return
+    }
+
     val pageTransitioning by rememberUpdatedState(LocalPageTransitioning.current)
     LaunchedEffect(root, refresh) {
-        val loaded = withContext(Dispatchers.IO) { OperationJournal.history(root) }
+        val (loaded, count) = withContext(Dispatchers.IO) {
+            OperationJournal.history(root) to Trash(root).mergeSources().size
+        }
+        legacyCount = count
         if (pageTransitioning) {
             snapshotFlow { pageTransitioning }.first { !it }
         }
@@ -87,7 +101,7 @@ fun HistoryScreen(
 
     val loaded = list
     val latestDone = loaded?.firstOrNull { it.done }
-    val redoTarget = loaded?.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
+    val redoTarget = OperationJournal.redoTarget(loaded.orEmpty())
     val canUndo = latestDone != null
     val canRedo = redoTarget != null
 
@@ -96,10 +110,11 @@ fun HistoryScreen(
         busy = true
         scope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val r = withContext(Dispatchers.IO) { OperationJournal.undoLatest(root) }
+                var blocked: String? = null
+                val r = withContext(Dispatchers.IO) { OperationJournal.undoLatest(root) { blocked = it } }
                 withContext(Dispatchers.Main.immediate) {
                     busy = false
-                    toast(ctx, if (r == null) "没有可撤销的操作" else "已撤销：${r.label}")
+                    toast(ctx, if (r == null) blocked ?: "没有可撤销的操作" else "已撤销：${r.label}")
                     if (r != null) {
                         refresh++
                         onUndo()
@@ -114,10 +129,11 @@ fun HistoryScreen(
         busy = true
         scope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val r = withContext(Dispatchers.IO) { OperationJournal.redoLatest(root) }
+                var blocked: String? = null
+                val r = withContext(Dispatchers.IO) { OperationJournal.redoLatest(root) { blocked = it } }
                 withContext(Dispatchers.Main.immediate) {
                     busy = false
-                    toast(ctx, if (r == null) "没有可重做的操作" else "已重做：${r.label}")
+                    toast(ctx, if (r == null) blocked ?: "没有可重做的操作" else "已重做：${r.label}")
                     if (r != null) {
                         refresh++
                         onChanged()
@@ -146,7 +162,7 @@ fun HistoryScreen(
             Text("操作历史", style = T.display, color = Paper)
             Spacer(Modifier.height(Space.s))
             Text(
-                "只记内容改动 · 最近 ${OperationJournal.KEEP} 步 · 一次批量操作算一步",
+                "本机最近 ${OperationJournal.KEEP} 步 · 合并或批量修改各算一步",
                 style = T.label,
                 color = Muted,
             )
@@ -167,11 +183,14 @@ fun HistoryScreen(
             }
             Spacer(Modifier.height(Space.xs))
             Text(
-                "只能撤最近一步；撤销后再做新操作，重做就没了。\n" +
-                    "删除和合并不在这里——它们进回收站，去「我的 → 回收站」找回",
+                "按顺序撤销，做新操作后不能重做。主动删除的稿件和版本在回收站。",
                 style = T.micro,
                 color = Muted,
             )
+            if (legacyCount > 0) {
+                MiniButton(text = "旧版合并来源 · $legacyCount", enabled = !busy, accent = false,
+                    onClick = { viewingLegacy = true })
+            }
         }
 
         when {
@@ -180,8 +199,7 @@ fun HistoryScreen(
                 Column(Modifier.fillMaxWidth().weight(1f)) {
                     EmptyState(
                         title = "还没有操作记录",
-                        sub = "批量赋值、改信息、删世界观 / 角色 / 文件夹都会记一步。\n" +
-                            "删掉的稿件和合并掉的槽在回收站里，不在这里",
+                        sub = "合并稿件、编辑资料和批量赋值后，可以在这里撤销。",
                     )
                 }
             }
@@ -200,7 +218,7 @@ fun HistoryScreen(
                         HistoryRow(
                             rec = r,
                             status = when {
-                                !r.done && r.id == redoTarget?.id -> "已撤销"
+                                !r.done && r.id == redoTarget?.id -> "可重做"
                                 !r.done -> "已撤销"
                                 r.id == latestDone?.id -> "可撤销"
                                 else -> ""
@@ -218,7 +236,7 @@ private fun HistoryRow(rec: OpRecord, status: String) {
     val color = when (rec.kind) {
         "assign" -> Accent
         "edit" -> Accent
-        "versions", "version" -> Mint
+        "versions", "version", "merge" -> Mint
         "entity" -> Amber
         else -> Muted
     }

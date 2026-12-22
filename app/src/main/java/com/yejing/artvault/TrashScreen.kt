@@ -67,13 +67,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 回收站（3 列视觉网格版，与稿库主界面保持统一卡片语言，严格按删除时间倒序排列）。
- *
- * - 槽位 tab：整槽删除、合并时并掉的槽（带「合并」角标，恢复前确认）
- * - 版本 tab：从槽里删掉的单个版本，可一键加回原槽末尾
- * - 点击任意网格卡片弹出预览与「恢复 / 彻底删除」操作框；图片文件永不删除。
- */
+/** 回收站只展示主动删除。旧版合并来源从操作历史单独打开，没有清空入口。 */
 @Composable
 fun TrashScreen(
     root: File,
@@ -82,6 +76,7 @@ fun TrashScreen(
     onClose: () -> Unit,
     onChanged: () -> Unit,
     onOpenArt: (String) -> Unit = {},
+    legacyOnly: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,7 +87,7 @@ fun TrashScreen(
     var inspecting by remember { mutableStateOf<TrashEntry?>(null) }
     var confirmOne by remember { mutableStateOf<TrashEntry?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
-    /** 合并来源的槽恢复前要确认：恢复 = 撤销那次合并的一半，会多出一个内容重复的旧槽 */
+    /** 取回旧来源不能自动复原主槽及其关联，先提示重复计价风险。 */
     var confirmRestore by remember { mutableStateOf<TrashedArt?>(null) }
     /** 加回版本前也确认一下：它进的是版本列表末尾，用户可能以为主图会变 */
     var confirmVer by remember { mutableStateOf<TrashedVersion?>(null) }
@@ -100,7 +95,9 @@ fun TrashScreen(
 
     val pageTransitioning by rememberUpdatedState(LocalPageTransitioning.current)
     LaunchedEffect(root, refresh) {
-        val loaded = withContext(Dispatchers.IO) { Trash(root).list() }
+        val loaded = withContext(Dispatchers.IO) {
+            if (legacyOnly) Trash(root).mergeSources() else Trash(root).deleted()
+        }
         if (pageTransitioning) {
             snapshotFlow { pageTransitioning }.first { !it }
         }
@@ -131,7 +128,7 @@ fun TrashScreen(
                     busy = false
                     toast(
                         ctx,
-                        if (ok) "已恢复" else "恢复失败：库里已有同 id 的稿件（可能刚从别的设备同步回来）",
+                        if (ok) "已恢复" else "恢复失败，原 ID 已占用或记录已变化，请刷新后核对",
                     )
                     if (ok) {
                         refresh++
@@ -178,12 +175,12 @@ fun TrashScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("回收站", style = T.titleSm, color = Paper)
+                Text(if (legacyOnly) "旧版合并来源" else "回收站", style = T.titleSm, color = Paper)
                 if (!loadedItems.isNullOrEmpty()) {
                     Text("${loadedItems.size}", style = T.micro, color = Muted)
                 }
             }
-            if (!loadedItems.isNullOrEmpty()) {
+            if (!legacyOnly && !loadedItems.isNullOrEmpty()) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
@@ -202,7 +199,7 @@ fun TrashScreen(
         } else {
             listOf("整件 ${slots.size}", "单版本 ${versions.size}")
         }
-        AppSpringSegmentBar(
+        if (!legacyOnly) AppSpringSegmentBar(
             labels = tabLabels,
             selectedIndex = tab,
             onSelect = { tab = it },
@@ -215,9 +212,11 @@ fun TrashScreen(
             list.isEmpty() -> {
                 Column(Modifier.fillMaxWidth().weight(1f)) {
                     EmptyState(
-                        title = if (tab == 0) "没有删除过槽位" else "没有删除过版本",
-                        sub = if (tab == 0) {
-                            "整槽删除和合并时并掉的旧槽会出现在这里，按删除时间排序，随时可恢复。"
+                        title = if (legacyOnly) "没有旧版合并来源" else if (tab == 0) "没有删除过槽位" else "没有删除过版本",
+                        sub = if (legacyOnly) {
+                            "新合并可从本机操作历史撤销。"
+                        } else if (tab == 0) {
+                            "主动删除的整件稿件会出现在这里。"
                         } else {
                             "在版本管理里删掉的单个版本会出现在这里，可加回原槽。"
                         },
@@ -356,16 +355,11 @@ fun TrashScreen(
             onDismissRequest = { confirmRestore = null },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("恢复这个被合并的槽？", style = T.titleSm, color = Paper) },
+            title = { Text("取回来源副本？", style = T.titleSm, color = Paper) },
             text = {
                 Text(
-                    if (target != null) {
-                        "它的图片版本都已经在「$target」里了。恢复会多出一个内容重复的旧槽，" +
-                            "和合并后的那件各存一份。\n如果你其实是想找回那几张图，直接去稿库看「$target」就好。"
-                    } else {
-                        "它原本在合并时被并进了另一个槽，但那个槽现在也已经不在库里了。" +
-                            "恢复会得到一个独立的旧槽。"
-                    },
+                    (target?.let { "曾并入「$it」。" } ?: "未找到原合并目标。") +
+                        "仅取回来源，主稿、金额和关联不会随之还原。图片和费用可能重复，请逐项核对。",
                     style = T.bodySm,
                     color = Muted,
                 )
@@ -400,7 +394,7 @@ fun TrashScreen(
                     ?: "未命名"
             is TrashEntry.Version -> "「${e.v.artTitleNow ?: e.v.artTitle}」· ${e.v.ver.label}"
         }
-        val preview by produceState<TrashReclaimPreview?>(null, root, e.file.absolutePath) {
+        val preview by produceState<TrashReclaimPreview?>(null, root, e) {
             value = withContext(Dispatchers.IO) { Trash(root).reclaimPreview(listOf(e), lib) }
         }
         AlertDialog(
@@ -437,6 +431,7 @@ fun TrashScreen(
                             Text(
                                 when {
                                     p == null -> "正在计算可释放空间…"
+                                    p.incomplete -> "引用核验不完整，将保留原图"
                                     p.freedBytes > 0L -> "永久删除并释放 ${formatFileSize(p.freedBytes)}"
                                     p.sharedLiveArts.isNotEmpty() -> "原图仍被其他作品共用，仅删除记录"
                                     else -> "将永久删除，无法恢复"
@@ -446,7 +441,10 @@ fun TrashScreen(
                             )
                         }
                     }
-                    val sourceLinks = buildList {
+                    preview?.takeIf { it.affectedSteps > 0 }?.let {
+                        Text("将同时移除 ${it.affectedSteps} 步依赖此记录的本机历史", style = T.micro, color = Warn)
+                    }
+                    val sourceLinks = buildList<Pair<String, String>> {
                         if (e is TrashEntry.Version && e.v.artExists) {
                             add("原属稿件：${e.v.artTitleNow ?: e.v.artTitle}" to e.v.artId)
                         } else if (e is TrashEntry.Slot && e.t.viaMerge && e.t.mergedInto != null && e.t.mergedIntoTitle != null) {
@@ -465,16 +463,18 @@ fun TrashScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = preview != null, onClick = {
+                    val confirmed = preview ?: return@TextButton
                     confirmOne = null
                     busy = true
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            val res = withContext(Dispatchers.IO) { Trash(root).purgeAndReclaim(e, lib) }
+                            val res = withContext(Dispatchers.IO) { Trash(root).purgeAndReclaim(e, lib, confirmed) }
                             withContext(Dispatchers.Main.immediate) {
                                 busy = false
                                 val msg = when {
-                                    res.removedRecords == 0 -> "删除失败"
+                                    res.removedRecords == 0 -> "条目已变化或无法核验，请刷新后重试"
+                                    res.incomplete -> "已删除记录，引用核验不完整，保留原图"
                                     res.freedBytes > 0L -> "已彻底删除，释放 ${formatFileSize(res.freedBytes)}"
                                     res.keptSharedBlobs > 0 -> "已彻底删除（原图仍被共用，已保留）"
                                     else -> "已彻底删除"
@@ -499,7 +499,7 @@ fun TrashScreen(
 
     if (confirmEmpty) {
         val allEntries = loadedItems.orEmpty()
-        val emptyPreview by produceState<TrashReclaimPreview?>(null, root, allEntries.size) {
+        val emptyPreview by produceState<TrashReclaimPreview?>(null, root, allEntries) {
             value = withContext(Dispatchers.IO) { Trash(root).reclaimPreview(allEntries, lib) }
         }
         AlertDialog(
@@ -542,9 +542,13 @@ fun TrashScreen(
                         }
                     }
                     val p = emptyPreview
+                    if (p != null && p.affectedSteps > 0) {
+                        Text("将同时移除 ${p.affectedSteps} 步依赖这些记录的本机历史", style = T.micro, color = Warn)
+                    }
                     Text(
                         when {
                             p == null -> "正在计算可释放空间…"
+                            p.incomplete -> "引用核验不完整，将保留原图"
                             p.freedBytes > 0L -> "永久删除全部记录，并释放 ${formatFileSize(p.freedBytes)}（被其他作品共用的原图自动保留）。点上方缩略图可逐张查看。"
                             else -> "永久删除全部记录（原图仍被其他作品共用，自动保留）。"
                         },
@@ -554,15 +558,20 @@ fun TrashScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = emptyPreview != null, onClick = {
+                    val confirmed = emptyPreview ?: return@TextButton
                     confirmEmpty = false
                     busy = true
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            val res = withContext(Dispatchers.IO) { Trash(root).purgeAllAndReclaim(lib) }
+                            val res = withContext(Dispatchers.IO) { Trash(root).purgeConfirmed(allEntries, lib, confirmed) }
                             withContext(Dispatchers.Main.immediate) {
                                 busy = false
-                                val msg = if (res.freedBytes > 0L) {
+                                val msg = if (res.removedRecords == 0) {
+                                    "条目已变化或无法核验，请刷新后重试"
+                                } else if (res.incomplete) {
+                                    "已清理 ${res.removedRecords} 项，引用核验不完整，保留原图"
+                                } else if (res.freedBytes > 0L) {
                                     "已清空 ${res.removedRecords} 项，释放 ${formatFileSize(res.freedBytes)}"
                                 } else {
                                     "已清空 ${res.removedRecords} 项"
@@ -655,11 +664,11 @@ private fun TrashListCard(
         is TrashEntry.Version -> if (entry.v.artExists) "单版本删除" else "原稿已不在"
     }
     val canRestore = when (entry) {
-        is TrashEntry.Slot -> true
+        is TrashEntry.Slot -> entry.t.art != null
         is TrashEntry.Version -> entry.v.artExists
     }
     val restoreLabel = when (entry) {
-        is TrashEntry.Slot -> if (entry.t.viaMerge) "恢复旧槽" else "恢复到稿库"
+        is TrashEntry.Slot -> if (entry.t.viaMerge) "取回来源副本" else "恢复到稿库"
         is TrashEntry.Version -> if (entry.v.artExists) "加回原稿" else "原稿已不在"
     }
 
@@ -783,7 +792,7 @@ private fun TrashListCard(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            Box(
+            if (entry !is TrashEntry.Slot || !entry.t.viaMerge) Box(
                 Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(WarnC)

@@ -105,22 +105,33 @@ fun moveFileSafe(src: File, dst: File): Boolean {
     }.getOrDefault(false)
 }
 
+/** 事务保护记录和涉及的稿件在替换文件前强制刷出内容。其他缓存仍用原有轻量写法。 */
+private fun writeTemporary(tmp: File, text: String, durable: Boolean) {
+    if (!durable) return tmp.writeText(text, Charsets.UTF_8)
+    tmp.outputStream().use { out ->
+        out.write(text.toByteArray(Charsets.UTF_8))
+        out.fd.sync()
+    }
+}
+
 /**
  * 先写 .tmp 再原子替换，避免 Syncthing 读到半截 JSON。
  * 失败时绝不先删原文件；成功时同步通知 [OperationJournal] 记录变更。
  */
-fun writeJsonAtomic(f: File, o: JSONObject): Boolean {
+fun writeJsonAtomic(f: File, o: JSONObject, durable: Boolean = false): Boolean {
     val parent = f.parentFile ?: return false
     parent.mkdirs()
     val text = o.toString(2)
     val before = if (OperationJournal.isRecording()) {
-        runCatching { if (f.isFile) f.readText(Charsets.UTF_8) else null }.getOrNull()
+        // 已存在但读失败的文件不能记为「原来不存在」，否则撤销会误删。
+        runCatching { if (Files.notExists(f.toPath())) null else f.readText(Charsets.UTF_8) }
+            .getOrElse { return false }
     } else {
         null
     }
     val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
     val ok = runCatching {
-        tmp.writeText(text, Charsets.UTF_8)
+        writeTemporary(tmp, text, durable)
         replaceFileAtomic(tmp, f)
     }.onFailure {
         VaultLog.e("GaoCangIO", "writeJsonAtomic failed: ${f.absolutePath}", it)
@@ -133,12 +144,12 @@ fun writeJsonAtomic(f: File, o: JSONObject): Boolean {
 /**
  * 原子写纯文本（供撤销日志快照与缓存写入使用，不触发 OperationJournal 递归录制）。
  */
-fun writeRawAtomic(f: File, text: String): Boolean {
+fun writeRawAtomic(f: File, text: String, durable: Boolean = false): Boolean {
     val parent = f.parentFile ?: return false
     parent.mkdirs()
     val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
     return runCatching {
-        tmp.writeText(text, Charsets.UTF_8)
+        writeTemporary(tmp, text, durable)
         replaceFileAtomic(tmp, f)
     }.onFailure {
         runCatching { tmp.delete() }

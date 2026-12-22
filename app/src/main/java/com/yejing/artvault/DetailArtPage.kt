@@ -3,7 +3,6 @@ package com.yejing.artvault
 import com.yejing.artvault.ui.component.scrollHint
 import androidx.compose.animation.core.Animatable as FloatAnimatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -139,8 +138,8 @@ internal fun ArtPage(
     val versions = art.versions
     // 版本列表重排时按 id 重新建 Pager，不能把原下标写回到新版本。
     val order = remember(versions) { versions.map { it.id } }
-    var selectedId by remember(art.id) { mutableStateOf(initialVersionId) }
-    val vPager = androidx.compose.runtime.key(art.id, order) {
+    var selectedId by remember(art.id, initialVersionId) { mutableStateOf(initialVersionId) }
+    val vPager = androidx.compose.runtime.key(art.id, order, initialVersionId) {
         val start = order.indexOf(selectedId).takeIf { it >= 0 }
             ?: order.indexOf(art.primary?.id).coerceAtLeast(0)
         rememberPagerState(start) { versions.size.coerceAtLeast(1) }
@@ -455,7 +454,7 @@ private fun ImageBlock(
             Box(
                 Modifier
                     .matchParentSize()
-                    .pointerInput(versions.size) {
+                    .pointerInput(vPager) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             val startPage = vPager.currentPage
@@ -598,10 +597,9 @@ internal fun ProgressiveArtImage(
     // 本进程内已经显示过这张原图 → 直接从 alpha=1 起，不垫缩略图。
     // 这一行专门治「保存完从编辑页出来闪一下」（见 LoadedOnce 的注释）。
     var fullReady by remember(ver?.blob, ver?.ext) { mutableStateOf(LoadedOnce.has(ver?.blob)) }
-    val fullAlpha by animateFloatAsState(
+    val fullAlpha by rememberAppFloatAsState(
         targetValue = if (!hasDistinctThumb || fullReady) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
-        label = "fullImageFade",
     )
 
     var box by remember { mutableStateOf(IntSize.Zero) }
@@ -645,10 +643,9 @@ internal fun ProgressiveArtImage(
     // 换档位时旧的高清层会被换掉，会有一瞬回到屏幕级 —— 档位是离散的（一次缩放最多换 2–3 次），
     // 且叠在下面的始终是同一张原图，不会白屏。
     var hdReady by remember(hdReq) { mutableStateOf(false) }
-    val hdAlpha by animateFloatAsState(
+    val hdAlpha by rememberAppFloatAsState(
         targetValue = if (hdReady) 1f else 0f,
         animationSpec = tween(durationMillis = 120),
-        label = "hdImageFade",
     )
 
     Box(modifier.onSizeChanged { box = it }) {

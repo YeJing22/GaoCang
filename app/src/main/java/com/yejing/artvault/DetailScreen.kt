@@ -214,6 +214,10 @@ internal fun DetailScreen(
 
     // 看图浮层：存「哪张稿 + 哪个版本」，关掉时置空
     var viewer by remember { mutableStateOf<ExportRequest?>(null) }
+    fun closeViewer() {
+        viewer?.let { session.versions[it.artId] = it.versionId }
+        viewer = null
+    }
     // 底衬：棋盘 / 黑 / 白。跨稿件保留一份，切来切去不用每次重选
     var bg by remember { mutableStateOf(BgMode.Checker) }
     val viewing = viewer
@@ -245,7 +249,7 @@ internal fun DetailScreen(
         BackHandler {
             android.util.Log.d("GaoCangBack", "detail viewing=${viewing != null} ver=$versionMode sel=$versionSelecting")
             when {
-                viewing != null -> viewer = null
+                viewing != null -> closeViewer()
                 versionSelecting -> versionSelecting = false
                 versionMode -> {
                     versionMode = false
@@ -307,7 +311,8 @@ internal fun DetailScreen(
                 onBgChange = { bg = it },
                 onOpenViewer = { vi -> viewer = curArt.requestAt(vi) },
                 onVersionChanged = { vi -> curArt.versions.getOrNull(vi)?.let { session.versions[curArt.id] = it.id } },
-                initialVersionId = remember(curArt.id) {
+                // 全屏结束时同步最后查看的版本。不会在全屏切换中反复加载底下的详情页。
+                initialVersionId = remember(curArt.id, viewing?.artId == curArt.id) {
                     session.versions[curArt.id]
                 },
                 exportTick = exportTick,
@@ -527,19 +532,21 @@ internal fun DetailScreen(
                 ImageViewer(
                     art = art,
                     lib = lib,
-                    startVersion = viewing.indexIn(art).coerceAtLeast(0),
+                    startVersionId = viewing.versionId,
                     bg = bg,
-                    onClose = { viewer = null },
-                    onExportVersion = { vi ->
+                    onClose = ::closeViewer,
+                    onVersionChanged = { id ->
+                        if (viewer?.artId == art.id) viewer = ExportRequest(art.id, id)
+                    },
+                    onExportVersion = { id ->
+                        val version = art.versions.singleOrNull { it.id.isNotBlank() && it.id == id }
                         if (root == null) {
                             toast(ctx, "演示库不能导出")
-                        } else if (art.versions.getOrNull(vi) == null) {
-                            toast(ctx, "这个版本已经不存在了")
+                        } else if (version == null) {
+                            toast(ctx, "无法确认当前版本，请重新打开稿件")
                         } else {
-                            art.versions.getOrNull(vi)?.let { version ->
-                                askExport = ExportOptions("导出「${version.label.ifBlank { "当前版" }}」",
-                                    listOf(art), folders, selectedIds = listOf(version.id))
-                            }
+                            askExport = ExportOptions("导出「${version.label.ifBlank { "当前版" }}」",
+                                listOf(art), folders, selectedIds = listOf(version.id))
                         }
                     },
                 )

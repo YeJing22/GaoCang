@@ -53,6 +53,7 @@ data class PurgeReport(
     val isolatedThumbs: List<File>,
     val isolatedThumbBytes: Long,
     val referencedCount: Int,
+    val incomplete: Boolean = false,
 ) {
     val orphanTotalCount: Int get() = orphanBlobs.size + orphanThumbs.size
     val isolatedTotalCount: Int get() = isolatedBlobs.size + isolatedThumbs.size
@@ -277,11 +278,19 @@ object Purge {
 
     /** 彻底删除隔离区里的单张图片（含对应缩略图与账本线索）。 */
     suspend fun deleteItem(root: File, item: QuarantineItem): Boolean = withContext(Dispatchers.IO) {
+        synchronized(ArtworkCommands.mutationLock) {
+            val protected = protectedBlobs(root) ?: return@synchronized false
+            if (item.sha in protected || item.blobFile.nameWithoutExtension != item.sha) return@synchronized false
+            deleteUnreferenced(root, item)
+        }
+    }
+
+    private fun deleteUnreferenced(root: File, item: QuarantineItem): Boolean {
         val blobsTrash = File(root, "blobs/$TRASH_DIR").canonicalFile
         val thumbsTrash = File(root, "thumbs/$TRASH_DIR").canonicalFile
         val blobCanon = runCatching { item.blobFile.canonicalFile }.getOrNull()
         val insideBlobTrash = blobCanon != null && blobCanon.path.startsWith(blobsTrash.path + File.separator)
-        if (!insideBlobTrash) return@withContext false
+        if (!insideBlobTrash) return false
         val ok = !item.blobFile.exists() || item.blobFile.delete()
         val tFile = File(thumbsTrash, "${item.sha}.w640.webp")
         val tCanon = runCatching { tFile.canonicalFile }.getOrNull()
@@ -294,38 +303,22 @@ object Purge {
             pruneEmptySubdirs(blobsTrash)
             pruneEmptySubdirs(thumbsTrash)
         }
-        ok
+        return ok
     }
 
     /**
      * 从磁盘重读在库稿件与回收站条目（不信任内存快照），计算孤儿原图/缩略图与隔离区文件。
      *
      * 引用集合必须包含：
-     * 1. 在库稿件（`lib.load()`）的每个版本 `v.blob`
+     * 1. 严格核验磁盘稿件和每个版本的原图引用
      * 2. 回收站整槽（`TrashEntry.Slot`）的每个版本 `v.blob`
      * 3. 回收站单版本（`TrashEntry.Version`）的 `v.ver.blob`
      * 隔离区文件不参与引用集合。
      */
     suspend fun scan(root: File, lib: Library): PurgeReport = withContext(Dispatchers.IO) {
-        val referenced = HashSet<String>()
-
-        lib.load().forEach { art ->
-            art.versions.forEach { v ->
-                if (v.blob.isNotBlank()) referenced += v.blob
-            }
-        }
-
-        Trash(root).list().forEach { entry ->
-            when (entry) {
-                is TrashEntry.Slot -> entry.t.art?.versions?.forEach { v ->
-                    if (v.blob.isNotBlank()) referenced += v.blob
-                }
-                is TrashEntry.Version -> {
-                    val b = entry.v.ver.blob
-                    if (b.isNotBlank()) referenced += b
-                }
-            }
-        }
+        val referenced = protectedBlobs(root) ?: return@withContext PurgeReport(
+            emptyList(), 0, emptyList(), 0, emptyList(), 0, emptyList(), 0, 0, incomplete = true,
+        )
 
         val orphanBlobs = ArrayList<File>()
         var orphanBytes = 0L
@@ -408,6 +401,17 @@ object Purge {
         report: PurgeReport,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): PurgeActionResult = withContext(Dispatchers.IO) {
+        synchronized(ArtworkCommands.mutationLock) {
+            val protected = protectedBlobs(root) ?: return@synchronized PurgeActionResult(0, report.orphanTotalCount)
+            if (report.orphanBlobs.any { it.nameWithoutExtension in protected } ||
+                report.orphanThumbs.any { it.name.substringBefore(".w640.") in protected }) {
+                return@synchronized PurgeActionResult(0, report.orphanTotalCount)
+            }
+            isolateVerified(root, report, onProgress)
+        }
+    }
+
+    private fun isolateVerified(root: File, report: PurgeReport, onProgress: (Int, Int) -> Unit): PurgeActionResult {
         val blobsTrash = File(root, "blobs/$TRASH_DIR")
         val thumbsTrash = File(root, "thumbs/$TRASH_DIR")
         val total = report.orphanTotalCount
@@ -463,7 +467,7 @@ object Purge {
 
         if (ledgerDirty) writeLedger(root, ledger)
 
-        PurgeActionResult(succeeded = ok, failed = failed)
+        return PurgeActionResult(succeeded = ok, failed = failed)
     }
 
     /**
@@ -475,6 +479,15 @@ object Purge {
         report: PurgeReport,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): PurgeActionResult = withContext(Dispatchers.IO) {
+        synchronized(ArtworkCommands.mutationLock) {
+            val protected = protectedBlobs(root) ?: return@synchronized PurgeActionResult(0, report.isolatedTotalCount)
+            emptyVerified(root, report, protected, onProgress)
+        }
+    }
+
+    private fun emptyVerified(
+        root: File, report: PurgeReport, protected: Set<String>, onProgress: (Int, Int) -> Unit,
+    ): PurgeActionResult {
         val blobsTrash = File(root, "blobs/$TRASH_DIR").canonicalFile
         val thumbsTrash = File(root, "thumbs/$TRASH_DIR").canonicalFile
         val targets = report.isolatedBlobs + report.isolatedThumbs
@@ -489,7 +502,8 @@ object Purge {
                 canonical.path.startsWith(blobsTrash.path + File.separator) ||
                     canonical.path.startsWith(thumbsTrash.path + File.separator)
                 )
-            val deleted = insideTrash && (!f.exists() || f.delete())
+            val sha = f.name.substringBefore(".w640.").substringBeforeLast('.')
+            val deleted = insideTrash && sha !in protected && (!f.exists() || f.delete())
             if (deleted) ok++ else failed++
             done++
             onProgress(done, total)
@@ -506,7 +520,7 @@ object Purge {
         pruneEmptySubdirs(blobsTrash)
         pruneEmptySubdirs(thumbsTrash)
 
-        PurgeActionResult(succeeded = ok, failed = failed)
+        return PurgeActionResult(succeeded = ok, failed = failed)
     }
 
     /** 清理 `.trash/` 下删空的两级子目录，保留 `.trash/` 自身。 */

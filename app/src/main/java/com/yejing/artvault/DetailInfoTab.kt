@@ -214,9 +214,7 @@ internal fun InfoTab(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        // 不写「N 版本均摊」：多版本是同一次约稿的不同形态（透明底 / 线稿 / 拆分），
-                        // 这一槽的 price_total 就是那次约稿的价，按版本除会让人以为每版单独计费。
-                        // 真正需要均摊的只有「一次导入多张图、各建一槽」那一层（见 Import.kt）。
+                    // 一件稿的差分版本共用这笔实付金额。
                         if (isArtwork) "约稿总价" else "非稿件",
                         style = T.micro,
                         color = Muted,

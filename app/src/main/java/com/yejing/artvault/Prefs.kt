@@ -15,6 +15,11 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("grid_columns", 3).coerceIn(2, 3)
         set(v) = sp.edit().putInt("grid_columns", v.coerceIn(2, 3)).apply()
 
+    /** 关系网浮卡记录的最低高度（dp），沿用原来的本机存储格式。 */
+    var roleCardMinHeightDp: Int
+        get() = RoleCardRows.fromOffset(sp.getInt("role_card_gap", RoleCardRows.toOffset(RoleCardRows.defaultDp)))
+        set(v) = sp.edit().putInt("role_card_gap", RoleCardRows.toOffset(v)).apply()
+
     /** 演示模式是否已经被用户主动跳过 */
     var seenPicker: Boolean
         get() = sp.getBoolean("seen_picker", false)

@@ -1,10 +1,7 @@
 package com.yejing.artvault
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,12 +29,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,22 +52,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.RoundIconButton
-import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * 放大判定阈值。低于这个值的缩放直接吸附回 1f，
- * 否则会卡在 1.02 这种"看着没放大、但翻页已经被禁"的坏状态。
- */
-private const val ZOOM_ON = 1.05f
+private val VIEWER_INSET_X = 8.dp
+private val VIEWER_INSET_Y = 6.dp
 
 /**
  * 看图浮层：全屏黑底，双指缩放 / 放大后单指平移 / 双击切换 / 单击退出。
@@ -83,51 +78,63 @@ private const val ZOOM_ON = 1.05f
 internal fun ImageViewer(
     art: Art,
     lib: Library,
-    startVersion: Int,
+    startVersionId: String,
     bg: BgMode,
     onClose: () -> Unit,
-    onExportVersion: (Int) -> Unit,
+    onVersionChanged: (String) -> Unit,
+    onExportVersion: (String) -> Unit,
 ) {
     val versions = art.versions
-    val scope = rememberCoroutineScope()
-    val vPager = rememberPagerState(
-        startVersion.coerceIn(0, (versions.size - 1).coerceAtLeast(0))
-    ) { versions.size.coerceAtLeast(1) }
+    if (versions.isEmpty()) {
+        LaunchedEffect(art.id) { onClose() }
+        return
+    }
 
-    val rawScale = remember(art.id) { mutableFloatStateOf(1f) }
-    val offset = remember(art.id) { mutableStateOf(Offset.Zero) }
+    val viewport = remember(art.id) {
+        VersionViewport(art.id, versions[art.viewerIndex(startVersionId)])
+    }
+    // 重排时重新定位当前版本，原版本消失则回到主图。页码不跨越版本列表变更。
+    val order = remember(versions) {
+        val ids = hashSetOf<String>()
+        versions.mapIndexed { i, v ->
+            if (v.id.isNotBlank() && ids.add(v.id)) v.id else "legacy:${v.blob}:$i"
+        }
+    }
+    val vPager = key(art.id, order) {
+        rememberPagerState(art.viewerIndex(viewport.version.id)) { versions.size }
+    }
+    val scope = key(vPager) { rememberCoroutineScope() }
+    val rawScale = viewport.rawScale
+    val offset = viewport.offset
     val zoomed = rawScale.floatValue >= ZOOM_ON
     val scale = if (zoomed) rawScale.floatValue else 1f
-    var pinching by remember(art.id) { mutableStateOf(false) }
-    var viewSize by remember { mutableStateOf(IntSize.Zero) }
-    // 高清档位（方案 B）：不解码区域，只把「当前倍率」换算成一个档位，
-    // 让 Coil 按这个档位解一张更大的整图叠在原图上面。1f = 不叠。
-    var hdTier by remember(art.id) { mutableFloatStateOf(1f) }
-
-    fun clamp(o: Offset, s: Float): Offset {
-        if (s < ZOOM_ON) return Offset.Zero
-        if (viewSize.width == 0 || viewSize.height == 0) return o
-        val maxX = viewSize.width * (s - 1f) / 2f
-        val maxY = viewSize.height * (s - 1f) / 2f
-        return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
+    var pinching by remember(vPager) { mutableStateOf(false) }
+    var draggingPage by remember(vPager) { mutableStateOf(false) }
+    val current = vPager.currentPage.coerceIn(versions.indices)
+    val settled by remember(art, vPager) {
+        derivedStateOf {
+            art.viewerAtRest(
+                vPager.currentPage, vPager.settledPage, vPager.currentPageOffsetFraction,
+                moving = draggingPage || vPager.isScrollInProgress,
+            )
+        }
+    }
+    LaunchedEffect(vPager, settled) {
+        val target = settled ?: return@LaunchedEffect
+        viewport.settle(art, target)
+        onVersionChanged(target.id)
     }
 
     fun toggleZoom() {
-        if (rawScale.floatValue >= ZOOM_ON) {
-            rawScale.floatValue = 1f
-            offset.value = Offset.Zero
-        } else {
+        if (rawScale.floatValue >= ZOOM_ON) viewport.reset()
+        else {
             rawScale.floatValue = 2.6f
             offset.value = Offset.Zero
         }
     }
 
-    // 切版本时回到 1x，档位也归零（否则新版本一进来就顶着上一版的高清请求）
-    LaunchedEffect(vPager.currentPage) {
-        rawScale.floatValue = 1f
-        offset.value = Offset.Zero
-        hdTier = 1f
-    }
+    // 新版独立评估高清档位。即使倍率没有变化，上一版的请求和加载状态也不能沿用。
+    var hdTier by remember(vPager, versions[current].id, versions[current].blob) { mutableFloatStateOf(1f) }
 
     // 放大后按倍率解一张更大的整图（方案 B）。三条设计取舍：
     //
@@ -136,8 +143,8 @@ internal fun ImageViewer(
     // 2. **档位离散**：双指缩放时 scale 每帧都在变，连续换档等于连续解码。
     //    取四个档（2 / 3 / 4.5 / 6），一次缩放最多换 3 次。
     // 3. **手势停下来才解**：pinching 期间不动，防止边缩边抢 IO。
-    LaunchedEffect(scale, pinching) {
-        if (pinching) return@LaunchedEffect
+    LaunchedEffect(vPager, settled, viewport.version, scale, pinching) {
+        if (pinching || settled == null || settled != viewport.version) return@LaunchedEffect
         if (scale < HD_MIN_SCALE) {
             hdTier = 1f
             return@LaunchedEffect
@@ -152,28 +159,32 @@ internal fun ImageViewer(
         if (wanted > hdTier) hdTier = wanted
     }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF040406))) {
+    val imagePadding = with(LocalDensity.current) {
+        IntSize(VIEWER_INSET_X.roundToPx() * 2, VIEWER_INSET_Y.roundToPx() * 2)
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF040406)).onSizeChanged { viewport.resize(it, imagePadding) }) {
         HorizontalPager(
             state = vPager,
             // 任务卡 D §1.1：手势 Box 在上层，已把整条 hit path 抢走，pager 本来就收不到手指，
             // 原参数是死参数。false = 明确由手势层 dispatchRawDelta 推位移（不要"修好"它）。
             userScrollEnabled = false,
+            key = { order[it] },
             modifier = Modifier.fillMaxSize(),
         ) { i ->
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { viewSize = it },
-            ) {
-                val ver = versions.getOrNull(i)
+            val ver = versions[i]
+            // 不等比例时，从目标出现的第一帧就显示完整画面，不等副作用执行。
+            val share = zoomed && viewport.canDisplay(art, ver)
+            Box(Modifier.fillMaxSize()) {
                 BgLayer(bg)
-                ArtView(
-                    ver = ver,
-                    lib = lib,
-                    scale = scale,
-                    offset = offset.value,
-                    hdScale = if (i == vPager.currentPage) hdTier else 1f,
-                )
+                key(ver.id, ver.blob, ver.ext) {
+                    ArtView(
+                        ver = ver,
+                        lib = lib,
+                        scale = if (share) scale else 1f,
+                        offset = if (share) offset.value else Offset.Zero,
+                        hdScale = if (share && i == current) hdTier else 1f,
+                    )
+                }
             }
         }
 
@@ -181,7 +192,7 @@ internal fun ImageViewer(
         Box(
             Modifier
                 .matchParentSize()
-                .pointerInput(Unit) {
+                .pointerInput(vPager) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         // 任务卡 D §2.1：松手按"起手页 ± 1"算目标。用松手瞬间的 currentPage 会一次翻两版
@@ -198,6 +209,10 @@ internal fun ImageViewer(
                                 if (!seenMulti) {
                                     seenMulti = true
                                     pinching = true
+                                    // 拖到半页再加第二指时，立即回到起手版本缩放。
+                                    if (horizontal || vPager.isScrollInProgress) {
+                                        scope.launch { vPager.scrollToPage(startPage) }
+                                    }
                                 }
                                 val zoom = ev.calculateZoom()
                                 val pan = ev.calculatePan()
@@ -208,18 +223,18 @@ internal fun ImageViewer(
                                     rawScale.floatValue = next
                                     if (next >= ZOOM_ON) {
                                         val c = centroid - Offset(
-                                            viewSize.width / 2f,
-                                            viewSize.height / 2f,
+                                            viewport.viewSize.width / 2f,
+                                            viewport.viewSize.height / 2f,
                                         )
                                         val k = next / old
-                                        offset.value = clamp(c - (c - offset.value) * k + pan, next)
+                                        offset.value = viewport.clamp(c - (c - offset.value) * k + pan, next)
                                     }
                                 }
                                 ev.changes.forEach { it.consume() }
                             } else if (rawScale.floatValue >= ZOOM_ON) {
                                 val pan = ev.calculatePan()
                                 if (pan != Offset.Zero) {
-                                    offset.value = clamp(offset.value + pan, rawScale.floatValue)
+                                    offset.value = viewport.clamp(offset.value + pan, rawScale.floatValue)
                                     ev.changes.forEach { it.consume() }
                                 }
                             } else if (!seenMulti && versions.size > 1) {
@@ -234,6 +249,7 @@ internal fun ImageViewer(
                                     dyAcc += pdy
                                     if (!horizontal && abs(dxAcc) > viewConfiguration.touchSlop && abs(dxAcc) > abs(dyAcc)) {
                                         horizontal = true
+                                        draggingPage = true
                                     }
                                     if (horizontal) {
                                         ch.consume()
@@ -256,14 +272,12 @@ internal fun ImageViewer(
                                 )
                             }
                         }
-                        if (rawScale.floatValue < ZOOM_ON) {
-                            rawScale.floatValue = 1f
-                            offset.value = Offset.Zero
-                        }
+                        draggingPage = false
+                        if (rawScale.floatValue < ZOOM_ON) viewport.reset()
                     }
                 }
                 // 单击退出 / 双击缩放
-                .pointerInput(Unit) {
+                .pointerInput(vPager) {
                     detectTapGestures(
                         onTap = { onClose() },
                         onDoubleTap = { toggleZoom() },
@@ -302,7 +316,10 @@ internal fun ImageViewer(
             // 任务卡 D §2.3：复用 GI.External，不新增图标；导出的是当前页这一个版本
             RoundIconButton(
                 icon = GI.External,
-                onClick = { onExportVersion(vPager.currentPage) },
+                modifier = Modifier.alpha(if (settled == null) 0.45f else 1f),
+                onClick = {
+                    settled?.let { onExportVersion(it.id) }
+                },
                 background = btnBg,
                 tint = Paper,
                 size = 36.dp,
@@ -315,19 +332,30 @@ internal fun ImageViewer(
             val ctx = LocalContext.current
             val filmState = rememberLazyListState()
             var hintOn by remember { mutableStateOf(true) }
-            val cur = vPager.currentPage.coerceIn(0, versions.lastIndex)
-            LaunchedEffect(vPager.settledPage) {
+            val cur = current
+            LaunchedEffect(vPager, settled) {
+                if (settled == null) return@LaunchedEffect
                 hintOn = true
                 delay(1600)
                 hintOn = false
             }
-            LaunchedEffect(cur) {
-                filmState.animateScrollToItem((cur - 1).coerceAtLeast(0))
+            // 两张都在眼前时不要挪动胶片，方便在同两个位置反复点选。
+            LaunchedEffect(vPager, settled) {
+                if (settled == null) return@LaunchedEffect
+                val index = vPager.settledPage
+                val layout = filmState.layoutInfo
+                val visible = layout.visibleItemsInfo.any {
+                    it.index == index && it.offset >= layout.viewportStartOffset &&
+                        it.offset + it.size <= layout.viewportEndOffset
+                }
+                if (!visible) withContext(AlwaysAnimate) {
+                    filmState.animateScrollToItem((index - 1).coerceAtLeast(0))
+                }
             }
-            AnimatedVisibility(
+            AppFloatVisibility(
                 visible = hintOn && !zoomed,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                slideOffsetY = 0.dp,
+                startScale = 1f,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -345,10 +373,8 @@ internal fun ImageViewer(
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
-            AnimatedVisibility(
-                visible = !zoomed,
-                enter = fadeIn(),
-                exit = fadeOut(),
+            // 放大后单指专用于平移，胶片条仍可直接切版本。
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -365,7 +391,7 @@ internal fun ImageViewer(
                         .background(chipBg)
                         .border(1.dp, Outline, RoundedCornerShape(14.dp)),
                 ) {
-                    itemsIndexed(versions, key = { idx, v -> v.id.ifBlank { "${v.blob}_$idx" } }) { k, v ->
+                    itemsIndexed(versions, key = { idx, _ -> order[idx] }) { k, v ->
                         // 在 item 内部直接读取 vPager.currentPage，避免 LazyRow 复用 item 时跳过重组导致外框丢失
                         val curPage = vPager.currentPage.coerceIn(0, versions.lastIndex)
                         val active = k == curPage
@@ -379,20 +405,25 @@ internal fun ImageViewer(
                                 .clip(tileShape)
                                 .background(CardBg)
                                 .alpha(if (active) 1f else 0.68f)
-                                .clickable {
-                                    if (k != curPage) {
+                                .clickable(enabled = !pinching && !draggingPage) {
+                                    if (k != vPager.currentPage || vPager.isScrollInProgress) {
                                         scope.launch(AlwaysAnimate) {
-                                            vPager.animateScrollToPage(
-                                                k,
-                                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                            )
+                                            if (rawScale.floatValue >= ZOOM_ON) {
+                                                // 局部比对直接换图，不横移，也不切到中途的异比例版本。
+                                                vPager.scrollToPage(k)
+                                            } else {
+                                                vPager.animateScrollToPage(
+                                                    k,
+                                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                                )
+                                            }
                                         }
                                     }
                                 },
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(ctx).data(thumb).size(160).build(),
-                                contentDescription = v.label,
+                                model = remember(ctx, thumb) { ImageRequest.Builder(ctx).data(thumb).size(160).build() },
+                                contentDescription = v.label.ifBlank { "版本 ${k + 1}" },
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -416,7 +447,7 @@ internal fun ImageViewer(
 
 @Composable
 private fun ArtView(
-    ver: Ver?,
+    ver: Ver,
     lib: Library,
     scale: Float,
     offset: Offset,
@@ -426,7 +457,7 @@ private fun ArtView(
     Box(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = VIEWER_INSET_X, vertical = VIEWER_INSET_Y)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

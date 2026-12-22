@@ -256,7 +256,7 @@ internal fun CaptureScreen(
             val receipt = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 val known = if (ignoreKnown) emptySet()
                 else arts.flatMap { a -> a.versions.map { it.blob } }.toSet()
-                val res = importPerWorkForms(
+                val saved = importPerWorkForms(
                     ctx = ctx,
                     root = r0,
                     entries = prepared.map { it.first to it.second.first },
@@ -266,16 +266,15 @@ internal fun CaptureScreen(
                     tax = tax,
                 )
                 // 逐件写回双向关联（原稿与手选关联）
-                if (res.createdIds.isNotEmpty()) {
-                    val hasAnyLink = sourceArt != null || prepared.any { it.second.second.isNotEmpty() }
+                val res = saved.result
+                if (saved.createdByIndex.isNotEmpty()) {
+                    val hasAnyLink = sourceArt != null || saved.createdByIndex.keys.any { prepared[it].second.second.isNotEmpty() }
                     if (hasAnyLink) {
                         runCatching {
                             OperationJournal.run(r0, "link", "建档双向关联") {
                                 var okCount = 0
-                                res.createdIds.forEachIndexed { idx, createdId ->
-                                    val pair = prepared.getOrNull(idx)?.second ?: return@forEachIndexed
-                                    val form = pair.first
-                                    val links = pair.second
+                                saved.createdByIndex.forEach { (index, createdId) ->
+                                    val (form, links) = prepared[index].second
                                     val selfRoleLabel = if (form.kind == ArtKind.NonArt) {
                                         folders.byId(form.folderId)?.name?.takeIf { it.isNotBlank() } ?: "制品"
                                     } else ""
@@ -296,8 +295,7 @@ internal fun CaptureScreen(
                     }
                 }
                 val checked = res.cleanReplacedVersions(r0, deleteHits.orEmpty().flatMap { it.matches }, tax)
-                val sumPrice = prepared.mapNotNull { it.second.first.priceTotal }.takeIf { it.isNotEmpty() }?.sum()
-                ImportReceipt.load(r0, checked, sumPrice, artists)
+                ImportReceipt.load(r0, checked, saved.entered, artists)
             }
             val r = receipt.result
             busy = false
@@ -588,7 +586,8 @@ internal fun CaptureScreen(
                     nonArtFolderId = prev.nonArtFolderId,
                     roleIds = prev.roleIds,
                     artistList = prev.artistList,
-                    shareTexts = prev.shareTexts,
+                    // 沿用画师名单时，只保留本件已填给相同画师的金额。
+                    shareTexts = it.shareTexts.filterKeys { name -> name in prev.artistList },
                     selfMade = prev.selfMade,
                     platform = prev.platform,
                     tagStr = prev.tagStr,

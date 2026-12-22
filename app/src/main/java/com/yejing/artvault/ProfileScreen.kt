@@ -418,7 +418,7 @@ fun ProfileScreen(
             SubGroupCard {
                 SettingRow(
                     "操作历史",
-                    sub = "只记内容改动 · 最近 5 步",
+                    sub = "编辑与合并 · 本机最近 ${OperationJournal.KEEP} 步",
                     trailing = { ValuePill(if (undoSteps > 0) "可撤 $undoSteps 步 ›" else "暂无 ›") },
                     enabled = root != null,
                     onClick = if (root != null) onOpenHistory else null,
@@ -426,7 +426,7 @@ fun ProfileScreen(
                 HairLine(color = OutlineSoft)
                 SettingRow(
                     "回收站",
-                    sub = "删除的槽位与版本，图片文件保留",
+                    sub = "主动删除的稿件和版本",
                     trailing = {
                         ValuePill(
                             when {

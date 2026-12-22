@@ -465,7 +465,6 @@ fun SimilarScreen(
     var entries by remember { mutableStateOf(SimilarDetector.snapshotEntries(arts)) }
     var ignored by remember { mutableStateOf(SimilarDetector.loadIgnored(ctx)) }
     var confirmKeep by remember { mutableStateOf<Pair<Art, List<Art>>?>(null) }
-    var confirmMerge by remember { mutableStateOf<Pair<Art, List<Art>>?>(null) }
 
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = viewState.scrollIndex,
@@ -812,7 +811,7 @@ fun SimilarScreen(
                                     )
                                     .clickable(enabled = pickedArt != null) {
                                         val primary = pickedArt ?: return@clickable
-                                        if (g.arts.size >= 2) confirmMerge = primary to g.arts
+                                        if (g.arts.size >= 2) onMergeGroup(primary, g.arts)
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -887,34 +886,6 @@ fun SimilarScreen(
         )
     }
 
-    confirmMerge?.let { (primary, groupArts) ->
-        val keepName = primary.title.ifBlank { "未命名" }
-        val othersCount = (groupArts.size - 1).coerceAtLeast(1)
-        AlertDialog(
-            onDismissRequest = { confirmMerge = null },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("合并为「$keepName」？", style = T.titleSm, color = Paper) },
-            text = {
-                Text(
-                    "其余 $othersCount 件稿件的版本将全部并入此稿（保留其元数据与主图），被并掉的槽位会移入回收站，可随时找回。",
-                    style = T.micro,
-                    color = Muted,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmMerge = null
-                    onMergeGroup(primary, groupArts)
-                }) { Text("确认合并", style = T.body, color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmMerge = null }) {
-                    Text("取消", style = T.body, color = Muted)
-                }
-            },
-        )
-    }
 }
 
 /**

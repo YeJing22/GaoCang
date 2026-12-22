@@ -90,12 +90,6 @@ class MobileWorkflowTest {
         assertEquals(-1, target.indexIn(art("B")))
     }
 
-    @Test fun priceIsPerArtworkAndFreeIsValid() {
-        assertTrue(importPriceHint(301, 3, false).contains("首件 ¥101"))
-        assertTrue(importPriceHint(0, 3, false).contains("每件 ¥0"))
-        assertTrue(importPriceHint(301, 3, true).contains("1 件共 ¥301"))
-    }
-
     @Test fun previewRecognizesClearAndZeroWithoutCreatingTags() {
         val artists = ArtistBook.load(null)
         val tags = TagBook.load(null)
@@ -259,25 +253,45 @@ class MobileWorkflowTest {
 
     private val stored = listOf("a", "b", "c").map { StoredBlob(it.repeat(64), "png", 20, 20, false, "$it.png") }
 
-    @Test fun receiptReadsSavedRemainderAfterDuplicateSkipped() {
+    @Test fun receiptOnlyCountsSuccessfulFormsWithoutRepricingOtherWorks() {
         val root = tmp.newFolder()
         val artists = ArtistBook.load(root)
-        val result = commitStoredAsSeparateArts(root, stored, ImportForm(priceTotal = 301),
-            artists, TagBook.load(root), setOf(stored.first().sha))
-        val receipt = ImportReceipt.load(root, result, 301, artists)
-        assertEquals(listOf(151L, 150L), receipt.lines.map { it.price })
+        val entries = stored.zip(listOf(525L, 300L, 1L)) { blob, price ->
+            listOf(blob) to ImportForm(priceTotal = price)
+        }
+        val saved = commitPerWorkForms(root, entries, artists, TagBook.load(root), setOf(stored.first().sha)) { it }
+        val receipt = ImportReceipt.load(root, saved.result, saved.entered, artists)
+        assertEquals(listOf(300L, 1L), receipt.lines.map { it.price })
+        assertEquals(301L, saved.entered)
         assertEquals(301L, receipt.total)
+        assertFalse(receipt.mismatch)
         assertFalse(receipt.summary(true).contains("301"))
-        assertTrue(ImportReceipt.load(root, result, 300, artists).mismatch)
-        assertEquals(2, ImportReceipt.load(tmp.newFolder(), result, 301, artists).unread)
+        assertTrue(ImportReceipt.load(root, saved.result, 300, artists).mismatch)
+        assertEquals(2, ImportReceipt.load(tmp.newFolder(), saved.result, 301, artists).unread)
+    }
+
+    @Test fun receiptExcludesUnpricedWorksAndNonArtFromEnteredAmount() {
+        val root = tmp.newFolder()
+        val artists = ArtistBook.load(root)
+        val entries = listOf(
+            stored.take(1) to ImportForm(priceTotal = null),
+            stored.drop(1) to ImportForm(kind = ArtKind.NonArt, priceTotal = 9),
+        )
+        val saved = commitPerWorkForms(root, entries, artists, TagBook.load(root), emptySet()) { it }
+        val receipt = ImportReceipt.load(root, saved.result, saved.entered, artists)
+        assertEquals(2, saved.result.done)
+        assertNull(saved.entered)
+        assertNull(receipt.total)
+        assertEquals(1, receipt.unpriced)
+        assertFalse(receipt.warning)
     }
 
     @Test fun receiptCountsVersionSetOnceWithArtistShares() {
         val root = tmp.newFolder()
         val artists = ArtistBook.load(root)
         val form = ImportForm(priceTotal = 301, artists = listOf("A", "B"), artistPrices = mapOf("A" to 200L, "B" to 101L))
-        val result = commitStoredAsSingleArtVersions(root, stored, form, artists, TagBook.load(root), emptySet())
-        val receipt = ImportReceipt.load(root, result, 301, artists)
+        val saved = commitPerWorkForms(root, listOf(stored to form), artists, TagBook.load(root), emptySet()) { it }
+        val receipt = ImportReceipt.load(root, saved.result, saved.entered, artists)
         assertEquals(301L, receipt.total)
         assertEquals(3, receipt.lines.single().versions)
         assertEquals(listOf(200L, 101L), receipt.lines.single().shares.map { it.second })
@@ -288,9 +302,11 @@ class MobileWorkflowTest {
         for (price in listOf(0L, null)) {
             val root = tmp.newFolder()
             val artists = ArtistBook.load(root)
-            val result = commitStoredAsSeparateArts(root, stored.take(1), ImportForm(priceTotal = price),
-                artists, TagBook.load(root), emptySet())
-            val receipt = ImportReceipt.load(root, result, price, artists)
+            val saved = commitPerWorkForms(
+                root, listOf(stored.take(1) to ImportForm(priceTotal = price)), artists, TagBook.load(root), emptySet(),
+            ) { it }
+            assertEquals(price, saved.entered)
+            val receipt = ImportReceipt.load(root, saved.result, saved.entered, artists)
             assertEquals(price, receipt.total)
             assertEquals(if (price == null) 1 else 0, receipt.unpriced)
         }

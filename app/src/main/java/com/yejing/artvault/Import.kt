@@ -76,27 +76,6 @@ internal fun writeThumb(bmp: Bitmap, dst: File) {
     if (out !== bmp) out.recycle()
 }
 
-/** 一张图落盘后的结果，建新槽和往老槽加版本共用 */
-internal data class StoredBlob(
-    val sha: String,
-    val ext: String,
-    val w: Int,
-    val h: Int,
-    val alpha: Boolean,
-    val srcName: String,
-) {
-    fun toVersionJson(primary: Boolean, label: String? = null): JSONObject = JSONObject()
-        .put("id", newId())
-        .put("blob", sha)
-        .put("label", label ?: if (alpha) "透明底" else "带背景")
-        .put("ext", ext)
-        .put("w", w)
-        .put("h", h)
-        .put("has_alpha", alpha)
-        .put("is_primary", primary)
-        .put("src_name", srcName)
-}
-
 private typealias Stored = StoredBlob
 
 /**
@@ -165,123 +144,7 @@ private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
 
 private fun Stored.toJson(primary: Boolean, label: String? = null): JSONObject = toVersionJson(primary, label)
 
-// writeJsonAtomic 已迁入 :core/AtomicIo.kt 共享
-
-/**
- * 一张图一个槽，写一个 JSON。
- *
- * 价格分两段算：**先把图全部落盘，再按实际成功的张数均摊**。
- * 原来按原始张数摊，中途失败一张，已入库的合计就不等于输入的总价了——
- * 统计页的「总支出」会悄悄错，而这种错没有任何地方能发现。
- */
-suspend fun importMedia(
-    ctx: Context,
-    root: File,
-    items: List<MediaItem>,
-    form: ImportForm,
-    artists: ArtistBook,
-    tags: TagBook,
-    /** 全库所有 version.blob 的集合（由 arts 算出，不是 blobs/ 目录） */
-    knownBlobs: Set<String>,
-    tax: Taxonomy? = null,
-): ImportResult {
-    val cr = ctx.contentResolver
-    val artworks = File(root, "meta/artworks")
-    artworks.mkdirs()
-
-    val now = Instant.now().toString()
-    var failed = 0
-    var firstErr: String? = null
-
-    // 表单里的画师 / 标签是名字，先换成 id（没有的当场建实体——
-    // 「随手打个新名字」不该要求用户先去别处建档再回来选）
-    val (artistIds, rawArtistPrices) = resolveFormArtists(form, artists)
-    val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }
-        .mapNotNull { tags.ensure(it) }
-
-    // 第一段：图全部落 blobs/ + thumbs/，失败的先记下
-    val stored = ArrayList<Stored>()
-    items.forEach { item ->
-        runCatching { stored += storeOne(cr, root, item) }
-            .onFailure {
-                failed++
-                if (firstErr == null) firstErr = it.message ?: it::class.simpleName
-            }
-    }
-    if (stored.isEmpty()) return ImportResult(0, failed, firstErr)
-
-    // 判重（保护：任务卡C 2.2 / 2.3 + AGENTS「删除永不动 blob」）：
-    // 查「全库有没有 version 引用这个 sha」，**不查 blobs/ 文件是否存在**——
-    // 删稿件不删 blob，磁盘上必有孤儿 blob，按文件存在判断会把「删了再导入」误判成重复。
-    // seen 防本批内自己重复：两张同内容的图此刻都还不在 knownBlobs 里。
-    val uniq = ArrayList<Stored>(stored.size)
-    val seen = HashSet<String>()
-    var skipped = 0
-    stored.forEach { s ->
-        if (s.sha in knownBlobs || !seen.add(s.sha)) skipped++ else uniq += s
-    }
-    if (uniq.isEmpty()) return ImportResult(0, failed, firstErr, skipped)
-
-    // 第二段：按**实际建成的条数** m = uniq.size 均摊（不是 stored.size），余数记在第一张，保证合计 == 输入值。
-    // 保护：统计页总支出。跳过的图还按原张数摊，合计会悄悄少一笔且无处报错。
-    val m = uniq.size
-    val total = form.priceTotal
-    val per = if (total != null) total / m else null
-    var done = 0
-    val createdIds = ArrayList<String>(m)
-
-    uniq.forEachIndexed { idx, s ->
-        val price = when {
-            total == null -> null
-            per == null -> total
-            idx == 0 -> total - per * (m - 1)
-            else -> per
-        }
-        val itemArtistPrices = if (m <= 1 || rawArtistPrices.isEmpty()) {
-            rawArtistPrices
-        } else {
-            rawArtistPrices.mapValues { (_, v) ->
-                val p = v / m
-                if (idx == 0) v - p * (m - 1) else p
-            }
-        }
-        runCatching {
-            val id = newId()
-            val o = newArtJson(
-                id = id,
-                form = form,
-                artistId = artistIds.firstOrNull(),
-                tagIds = tagIds,
-                now = now,
-                price = price,
-                versions = JSONArray().put(s.toJson(primary = true)),
-                artistIds = artistIds,
-                artistPrices = itemArtistPrices,
-            )
-            // 唯一写盘点：归一（一主图 / 版本 id / 角色属于世界观）后再落盘
-            if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
-            createdIds += id
-            done++
-        }.onFailure {
-            failed++
-            if (firstErr == null) firstErr = it.message ?: it::class.simpleName
-        }
-    }
-    return ImportResult(done, failed, firstErr, skipped, createdIds = createdIds)
-}
-
-/**
- * 多张图建成**同一件**的多个版本（一槽多版本）。
- *
- * 与 [importMedia] 的差别只有两条：
- * - 只写一个 JSON、一次 commit；版本顺序 = 选中顺序，第一张当主图。
- * - **价格不摊**：整笔记在这一件上 —— 这是"同一次约稿的不同形态"（带背景 / 透明底 / 线稿），
- *   不是几张稿。摊了就与「总价按张拆」那条口径冲突。
- *
- * 版本名优先用**原文件名**（去扩展名）：从设计软件 / 米画师导出的图，文件名本来就是
- * 「带背景 / 透明底 / 线稿」，比默认的按 alpha 猜准得多。纯数字/英文文件名不采用，
- * 退回默认（见 [versionLabel]）。
- */
+/** 多张图建为同一件，按选图顺序排列版本，整件只记一次价。 */
 suspend fun importVersions(
     ctx: Context,
     root: File,
@@ -313,7 +176,7 @@ suspend fun importVersions(
     }
     if (stored.isEmpty()) return ImportResult(0, failed, firstErr)
 
-    // 判重口径与 importMedia 一致：查「全库是否有 version 引用这个 sha」，不查 blob 文件
+    // 按在库版本的引用判重，孤立的原图文件不应阻止重新导入。
     val uniq = ArrayList<Stored>(stored.size)
     val seen = HashSet<String>()
     var skipped = 0
@@ -325,7 +188,7 @@ suspend fun importVersions(
     val id = newId()
     val versions = JSONArray()
     uniq.forEachIndexed { i, s ->
-        versions.put(s.toJson(primary = i == 0, label = versionLabel(s.srcName)))
+        versions.put(s.toJson(primary = i == 0, label = versionLabelForName(s.srcName)))
     }
 
     val fail = runCatching {
@@ -335,7 +198,6 @@ suspend fun importVersions(
             artistId = artistIds.firstOrNull(),
             tagIds = tagIds,
             now = now,
-            // 整笔记一件：不做均摊
             price = form.priceTotal,
             versions = versions,
             artistIds = artistIds,
@@ -348,16 +210,13 @@ suspend fun importVersions(
     return ImportResult(done = 1, failed = failed, firstError = firstErr, skipped = skipped, versions = uniq.size, createdIds = listOf(id))
 }
 
-/** 版本名：文件名含中文才用（`带背景.png` → `带背景`），否则交给默认的「透明底 / 带背景」 */
-internal fun versionLabelForName(srcName: String): String? {
-    val base = srcName.substringBeforeLast('.', srcName).trim()
-    if (base.isEmpty() || base.length > 24) return null
-    return base.takeIf { Regex("[\\u3400-\\u4dbf\\u4e00-\\u9fff]").containsMatchIn(it) }
-}
+/** 跳过重复图或写入失败后，成功项依然要对应原表单，供回写关联和核对金额。 */
+internal data class PerWorkImport(
+    val result: ImportResult,
+    val createdByIndex: Map<Int, String>,
+    val entered: Long?,
+)
 
-private fun versionLabel(srcName: String): String? = versionLabelForName(srcName)
-
-/** 逐件独立表单批量建档：每件作品使用自己的图片列表与独立 [ImportForm]，仍共享同一去重集合与原子写盘。 */
 internal suspend fun importPerWorkForms(
     ctx: Context,
     root: File,
@@ -366,21 +225,37 @@ internal suspend fun importPerWorkForms(
     tags: TagBook,
     knownBlobs: Set<String>,
     tax: Taxonomy? = null,
-): ImportResult {
+): PerWorkImport {
     val cr = ctx.contentResolver
+    return commitPerWorkForms(root, entries, artists, tags, knownBlobs, tax) { item ->
+        storeOne(cr, root, item)
+    }
+}
+
+/** 每件绑定自己的表单和版本，去重仅影响入库的图片，不改动任何一件的金额。 */
+internal fun <T> commitPerWorkForms(
+    root: File,
+    entries: List<Pair<List<T>, ImportForm>>,
+    artists: ArtistBook,
+    tags: TagBook,
+    knownBlobs: Set<String>,
+    tax: Taxonomy? = null,
+    store: (T) -> StoredBlob,
+): PerWorkImport {
     File(root, "meta/artworks").mkdirs()
     val seen = hashSetOf<String>()
     var failed = 0
     var skipped = 0
     var firstErr: String? = null
-    val created = mutableListOf<String>()
+    val created = linkedMapOf<Int, String>()
     var totalVersions = 0
     val now = Dates.now()
 
-    for ((items, form) in entries) {
+    for ((index, entry) in entries.withIndex()) {
+        val (items, form) = entry
         val stored = mutableListOf<StoredBlob>()
         for (item in items) {
-            runCatching { storeOne(cr, root, item) }
+            runCatching { store(item) }
                 .onSuccess { blob ->
                     if (blob.sha !in knownBlobs && seen.add(blob.sha)) {
                         stored += blob
@@ -424,44 +299,25 @@ internal suspend fun importPerWorkForms(
             )
             check(ArtworkCommands.commit(root, id, row, tax, bumpRev = false)) { "写盘失败" }
             totalVersions += stored.size
-            created += id
+            created[index] = id
         }.onFailure {
             failed++
             if (firstErr == null) firstErr = it.message ?: "写入失败"
         }
     }
 
-    return ImportResult(
+    val result = ImportResult(
         done = created.size,
         failed = failed,
         firstError = firstErr,
         skipped = skipped,
         versions = if (totalVersions > created.size) totalVersions else 0,
-        createdIds = created,
+        createdIds = created.values.toList(),
     )
-}
-
-/** 按 [ImportGrouping] 方案将多张图片批量建档（支持每张一件 / 一件多版 / 混合分组） */
-internal suspend fun importNewWorks(
-    ctx: Context,
-    root: File,
-    items: List<MediaItem>,
-    plan: ImportGrouping,
-    form: ImportForm,
-    artists: ArtistBook,
-    tags: TagBook,
-    knownBlobs: Set<String>,
-    tax: Taxonomy? = null,
-): ImportResult {
-    val cr = ctx.contentResolver
-    File(root, "meta/artworks").mkdirs()
-    var firstErr: String? = null
-    val stored = items.map { item ->
-        runCatching { storeOne(cr, root, item) }
-            .onFailure { if (firstErr == null) firstErr = it.message ?: it::class.simpleName }
-            .getOrNull()
+    val prices = created.keys.mapNotNull { index ->
+        entries[index].second.takeIf { it.kind == ArtKind.Artwork }?.priceTotal
     }
-    return commitGroupedImport(root, plan, stored, form, artists, tags, knownBlobs, tax, firstErr)
+    return PerWorkImport(result, created, prices.takeIf { it.isNotEmpty() }?.sum())
 }
 
 /**
@@ -473,7 +329,7 @@ suspend fun appendVersions(
     root: File,
     artId: String,
     items: List<MediaItem>,
-    /** 全库 version.blob 集合（含本槽自己的）；判重口径同 importMedia */
+    /** 全库 version.blob 集合，含本槽自己的版本。 */
     knownBlobs: Set<String>,
 ): ImportResult {
     val cr = ctx.contentResolver

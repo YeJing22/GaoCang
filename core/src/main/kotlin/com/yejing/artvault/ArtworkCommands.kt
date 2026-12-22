@@ -30,16 +30,19 @@ import java.util.concurrent.atomic.AtomicInteger
  * C3 会用 OperationJournal 记录 before/after，让合并这类多文件操作可崩溃恢复。
  */
 object ArtworkCommands {
+    /** 合并、回放、版本变更和空间回收的盘上临界区，持有时不挂起。 */
+    internal val mutationLock = Any()
 
     fun dir(root: File): File = File(root, "meta/artworks")
 
     /**
      * 把稿件 JSON 移进回收站。
      *
-     * **不进操作历史**：槽删除 / 合并并掉槽的可逆性由回收站负责（它本来就是干这个的）。
+     * 主动删除和桌面端旧式合并走此处，手机端的可撤销合并独立提交。
      * 历史只管"改内容"，两边都管会逼出「撤销恢复要挪回回收站」这种自相矛盾的实现。
      */
-    private fun moveToTrash(src: File, dst: File): Boolean {
+    private fun moveToTrash(root: File, src: File, dst: File): Boolean = synchronized(mutationLock) {
+        if (OperationJournal.isBlocked(root)) return false
         val ok = moveFileSafe(src, dst)
         // 挪进回收站 = 这条稿在库里消失了，刷新时要把它从列表里摘掉
         if (ok) VaultChanges.mark(src.nameWithoutExtension)
@@ -112,7 +115,7 @@ object ArtworkCommands {
             putArtistsToJson(o, curIds, curPrices)
         }
 
-        // 价格为负没有意义（元为单位，0 与 null 都表示「没记」）
+        // 负数不入账，0 是免费，null 才是未填。
         if (!o.isNull("price_total") && o.optLong("price_total", 0) < 0) {
             o.put("price_total", JSONObject.NULL)
             notes += "价格为负，已清空"
@@ -139,7 +142,9 @@ object ArtworkCommands {
         bumpRev: Boolean = true,
         /** 调用方已经读过原文件时传入原文，避免 `sameIgnoringStamps` 二次读盘 */
         origText: String? = null,
-    ): Boolean {
+        durable: Boolean = false,
+    ): Boolean = synchronized(mutationLock) {
+        if (OperationJournal.isBlocked(root)) return false
         normalize(o, tax)
         val file = File(dir(root), "$id.json")
         if (file.isFile && sameIgnoringStamps(file, o, origText)) return true
@@ -147,7 +152,7 @@ object ArtworkCommands {
             o.put("updated_at", Instant.now().toString())
             o.put("rev", o.optInt("rev", 1) + 1)
         }
-        val ok = writeJsonAtomic(file, o)
+        val ok = writeJsonAtomic(file, o, durable)
         if (ok) VaultChanges.mark(id)
         return ok
     }
@@ -450,7 +455,7 @@ object ArtworkCommands {
         expected: Art,
         allowDelete: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
-        synchronized(versionLock) {
+        synchronized(mutationLock) {
             runCatching {
                 if (edits.isEmpty() || expected.id != artId) return@runCatching false
                 val file = File(dir(root), "$artId.json")
@@ -514,8 +519,6 @@ object ArtworkCommands {
         }
     }
 
-    private val versionLock = Any()
-
     private fun publishVersionSnapshot(stage: File): Boolean {
         // replaceFileAtomic 失败时会清理传入的临时文件，不能把唯一的恢复记录直接交给它。
         val dst = File(stage.parentFile, "${stage.nameWithoutExtension}.json")
@@ -525,7 +528,7 @@ object ArtworkCommands {
     }
 
     // 进程可能在稿件提交与快照发布之间退出。仅在原版本确实离开后发布，不把暂存计入回收站。
-    internal fun recoverVersionTrash(root: File) = synchronized(versionLock) {
+    internal fun recoverVersionTrash(root: File) = synchronized(mutationLock) {
         val trash = File(dir(root), ".trash/versions")
         trash.listFiles { f -> f.isFile && f.extension == "pending" }?.forEach { stage ->
             runCatching {
@@ -653,12 +656,93 @@ object ArtworkCommands {
 
     // ── 合并 ───────────────────────────────────────────────────────────
 
-    /**
-     * 把多个槽合并成一个：图片全部变成目标槽的版本，其余 JSON 进回收站。
-     * 价格一律清空——两个槽的单价相加没有意义；「原本各是多少」确认页里给用户看过。
-     *
-     * 失败要么全不动，要么把主槽还原：绝不能留下「主槽已并 + 原槽还在」的重复态。
-     */
+    /** 两端共用版本、标签与画师处理。构造副本，保留合并前原文供校验与撤回。 */
+    internal fun mergedArtwork(objs: Map<String, JSONObject>, ids: List<String>, primary: String): JSONObject {
+        val target = JSONObject(objs.getValue(primary).toString())
+        val merged = ArrayList<JSONObject>()
+        (listOf(primary) + ids.filter { it != primary }).forEach { id ->
+            val arr = objs.getValue(id).optJSONArray("versions") ?: JSONArray()
+            for (k in 0 until arr.length()) {
+                arr.optJSONObject(k)?.let { merged += JSONObject(it.toString()) }
+            }
+        }
+        require(merged.isNotEmpty()) { "没有可合并的版本" }
+
+        dedupeLabels(merged)
+
+        var hasPrimary = false
+        merged.forEach { v ->
+            val keep = !hasPrimary && v.optBoolean("is_primary")
+            v.put("is_primary", keep)
+            if (keep) hasPrimary = true
+        }
+        if (!hasPrimary) merged.first().put("is_primary", true)
+
+        target.put("versions", JSONArray().also { a -> merged.forEach { a.put(it) } })
+        // 合并所有被并入槽的标签（主槽优先保序 + 其余槽去重并入），不再只保留主图标签
+        val mergedTagIds = LinkedHashSet<String>()
+        (listOf(primary) + ids.filter { it != primary }).forEach { id ->
+            objs.getValue(id).strList("tag_ids").forEach { tid ->
+                if (tid.isNotBlank()) mergedTagIds.add(tid)
+            }
+        }
+        target.put("tag_ids", JSONArray().also { a -> mergedTagIds.forEach { a.put(it) } })
+        // 合并所有被并入槽自身的出链到主槽（去重且剔除指向本批合并槽的自链），防止合并后丢失服设等关联
+        val mergedIdSet = ids.toSet()
+        val mergedLinksMap = LinkedHashMap<String, ArtLink>()
+        (listOf(primary) + ids.filter { it != primary }).forEach { id ->
+            readLinksFromJson(objs.getValue(id)).forEach { l ->
+                if (l.targetId !in mergedIdSet && l.targetId !in mergedLinksMap) {
+                    mergedLinksMap[l.targetId] = l
+                }
+            }
+        }
+        if (mergedLinksMap.isNotEmpty()) {
+            writeLinksToJson(target, primary, mergedLinksMap.values.toList())
+        }
+        // 价格取合计，不再清空：统计是逐槽累加的，清空等于让花过的钱凭空消失。
+        // 如果这次合并其实是「同一笔付款被误拆成两个槽」，合计会翻倍——在详情里改一下即可，
+        // 这比清空后可恢复（清空的信息是找不回来的）。
+        val orderedIds = listOf(primary) + ids.filter { it != primary }
+        val mergedArtistIds = LinkedHashSet<String>()
+        var anyCustomPriceOrMixedArtists = false
+        var firstArtistList: List<String>? = null
+        orderedIds.forEach { id ->
+            val so = objs.getValue(id)
+            val sArtists = readArtistIdsFromJson(so)
+            if (sArtists.isNotEmpty()) {
+                if (firstArtistList == null) firstArtistList = sArtists
+                else if (firstArtistList != sArtists) anyCustomPriceOrMixedArtists = true
+            }
+            if (readArtistPricesFromJson(so).isNotEmpty()) anyCustomPriceOrMixedArtists = true
+            sArtists.forEach { mergedArtistIds.add(it) }
+        }
+        val priceValues = ids.mapNotNull { id ->
+            objs.getValue(id).let { if (it.isNull("price_total")) null else it.optLong("price_total", 0L) }
+        }
+        // 全都没记价格才算空；只要有值就写合计（0 元稿参与合计但不影响总数）
+        target.put(
+            "price_total",
+            if (priceValues.isEmpty()) JSONObject.NULL else priceValues.sumOf { it.coerceAtLeast(0L) },
+        )
+        val mergedPrices = LinkedHashMap<String, Long>()
+        if (mergedArtistIds.size >= 2 && priceValues.isNotEmpty() && anyCustomPriceOrMixedArtists) {
+            orderedIds.forEach { id ->
+                val parsed = runCatching { parseArt(objs.getValue(id).toString()) }.getOrNull() ?: return@forEach
+                if (parsed.priceTotal == null) return@forEach
+                parsed.allArtistIds.forEach { aid ->
+                    val share = parsed.artistShareFor(aid) ?: return@forEach
+                    mergedPrices[aid] = (mergedPrices[aid] ?: 0L) + share.coerceAtLeast(0L)
+                }
+            }
+        }
+        if (!target.optBoolean("self_made") && !isNonArtRaw(target.strOrNull("kind"))) {
+            putArtistsToJson(target, mergedArtistIds.toList(), mergedPrices)
+        }
+        return target
+    }
+
+    /** 桌面端兼容入口，仍将旧槽放进回收站。手机端从 mergeArts 进入带历史的事务。 */
     suspend fun merge(
         root: File,
         ids: List<String>,
@@ -675,91 +759,9 @@ object ArtworkCommands {
             val kinds = objs.values.map { if (isNonArtRaw(it.strOrNull("kind"))) "non_art" else "artwork" }.toSet()
             if (kinds.size > 1) return@withContext MergeResult(false, error = "不能把非稿件与稿件合并")
             val primary = if (primaryId in ids) primaryId else ids.first()
-            val target = objs.getValue(primary)
+            val targetBackup = objs.getValue(primary)
             val targetFile = files.getValue(primary)
-            // 合并前的主槽原样留一份：后面任何一步失败都用它写回去
-            val targetBackup = JSONObject(target.toString())
-
-            val merged = ArrayList<JSONObject>()
-            (listOf(primary) + ids.filter { it != primary }).forEach { id ->
-                val arr = objs.getValue(id).optJSONArray("versions") ?: JSONArray()
-                for (k in 0 until arr.length()) {
-                    arr.optJSONObject(k)?.let { merged += JSONObject(it.toString()) }
-                }
-            }
-            if (merged.isEmpty()) return@withContext MergeResult(false, error = "没有可合并的版本")
-
-            dedupeLabels(merged)
-
-            var hasPrimary = false
-            merged.forEach { v ->
-                val keep = !hasPrimary && v.optBoolean("is_primary")
-                v.put("is_primary", keep)
-                if (keep) hasPrimary = true
-            }
-            if (!hasPrimary) merged.first().put("is_primary", true)
-
-            target.put("versions", JSONArray().also { a -> merged.forEach { a.put(it) } })
-            // 合并所有被并入槽的标签（主槽优先保序 + 其余槽去重并入），不再只保留主图标签
-            val mergedTagIds = LinkedHashSet<String>()
-            (listOf(primary) + ids.filter { it != primary }).forEach { id ->
-                objs.getValue(id).strList("tag_ids").forEach { tid ->
-                    if (tid.isNotBlank()) mergedTagIds.add(tid)
-                }
-            }
-            target.put("tag_ids", JSONArray().also { a -> mergedTagIds.forEach { a.put(it) } })
-            // 合并所有被并入槽自身的出链到主槽（去重且剔除指向本批合并槽的自链），防止合并后丢失服设等关联
-            val mergedIdSet = ids.toSet()
-            val mergedLinksMap = LinkedHashMap<String, ArtLink>()
-            (listOf(primary) + ids.filter { it != primary }).forEach { id ->
-                readLinksFromJson(objs.getValue(id)).forEach { l ->
-                    if (l.targetId !in mergedIdSet && l.targetId !in mergedLinksMap) {
-                        mergedLinksMap[l.targetId] = l
-                    }
-                }
-            }
-            if (mergedLinksMap.isNotEmpty()) {
-                writeLinksToJson(target, primary, mergedLinksMap.values.toList())
-            }
-            // 价格取合计，不再清空：统计是逐槽累加的，清空等于让花过的钱凭空消失。
-            // 如果这次合并其实是「同一笔付款被误拆成两个槽」，合计会翻倍——在详情里改一下即可，
-            // 这比清空后可恢复（清空的信息是找不回来的）。
-            val orderedIds = listOf(primary) + ids.filter { it != primary }
-            val mergedArtistIds = LinkedHashSet<String>()
-            var anyCustomPriceOrMixedArtists = false
-            var firstArtistList: List<String>? = null
-            orderedIds.forEach { id ->
-                val so = objs.getValue(id)
-                val sArtists = readArtistIdsFromJson(so)
-                if (sArtists.isNotEmpty()) {
-                    if (firstArtistList == null) firstArtistList = sArtists
-                    else if (firstArtistList != sArtists) anyCustomPriceOrMixedArtists = true
-                }
-                if (readArtistPricesFromJson(so).isNotEmpty()) anyCustomPriceOrMixedArtists = true
-                sArtists.forEach { mergedArtistIds.add(it) }
-            }
-            val priceValues = ids.mapNotNull { id ->
-                objs.getValue(id).let { if (it.isNull("price_total")) null else it.optLong("price_total", 0L) }
-            }
-            // 全都没记价格才算空；只要有值就写合计（0 元稿参与合计但不影响总数）
-            target.put(
-                "price_total",
-                if (priceValues.isEmpty()) JSONObject.NULL else priceValues.sumOf { it.coerceAtLeast(0L) },
-            )
-            val mergedPrices = LinkedHashMap<String, Long>()
-            if (mergedArtistIds.size >= 2 && priceValues.isNotEmpty() && anyCustomPriceOrMixedArtists) {
-                orderedIds.forEach { id ->
-                    val parsed = runCatching { parseArt(objs.getValue(id).toString()) }.getOrNull() ?: return@forEach
-                    if (parsed.priceTotal == null) return@forEach
-                    parsed.allArtistIds.forEach { aid ->
-                        val share = parsed.artistShareFor(aid) ?: return@forEach
-                        mergedPrices[aid] = (mergedPrices[aid] ?: 0L) + share.coerceAtLeast(0L)
-                    }
-                }
-            }
-            if (!target.optBoolean("self_made") && !isNonArtRaw(target.strOrNull("kind"))) {
-                putArtistsToJson(target, mergedArtistIds.toList(), mergedPrices)
-            }
+            val target = mergedArtwork(objs, ids, primary)
             if (!commit(root, primary, target, tax)) {
                 return@withContext MergeResult(false, error = "主槽写盘失败，其他槽都没动")
             }
@@ -775,8 +777,8 @@ object ArtworkCommands {
                 // 回收站里已有同名（之前删/合并过一次）就加时间戳，不覆盖上一份
                 var dst = File(trash, "$id.json")
                 if (dst.exists()) dst = File(trash, "$id.${System.currentTimeMillis()}.json")
-                // 走 moveToTrash：移走这件事要记进操作日志，否则撤销合并时原槽回不来
-                val ok = moveToTrash(src, dst)
+                // 桌面兼容路径只保留来源快照。
+                val ok = moveToTrash(root, src, dst)
                 onProgress(idx + 2, ids.size)
                 if (ok) {
                     done += src to dst
@@ -813,7 +815,7 @@ object ArtworkCommands {
             }
             // 合并已彻底落盘且不再回滚：一次全库扫描把所有指向被并掉槽的关联改挂到主槽
             remapLinkTargets(root, others.toSet(), primary)
-            MergeResult(true, merged.size, moved)
+            MergeResult(true, target.getJSONArray("versions").length(), moved)
         }.getOrElse { MergeResult(false, error = it.message ?: "合并失败") }
     }
 
@@ -858,7 +860,7 @@ object ArtworkCommands {
                 }
                 var dst = File(trash, "$id.json")
                 if (dst.exists()) dst = File(trash, "$id.${System.currentTimeMillis()}.json")
-                val ok = moveToTrash(src, dst)
+                val ok = moveToTrash(root, src, dst)
                 if (ok) moved++ else fail++
                 onProgress(i + 1, total)
             }
@@ -884,7 +886,7 @@ object ArtworkCommands {
                         } else {
                             var dst = File(trash, "$id.json")
                             if (dst.exists()) dst = File(trash, "$id.${System.nanoTime()}.json")
-                            if (moveToTrash(src, dst)) moved.incrementAndGet() else fail.incrementAndGet()
+                            if (moveToTrash(root, src, dst)) moved.incrementAndGet() else fail.incrementAndGet()
                         }
                         onProgress(done.incrementAndGet(), total)
                     }
@@ -901,7 +903,7 @@ object ArtworkCommands {
 
     // ── 双向关联（单边出链）与类型转换 ────────────────────────────────────
 
-    private fun readLinksFromJson(o: JSONObject): List<ArtLink> = buildList {
+    internal fun readLinksFromJson(o: JSONObject): List<ArtLink> = buildList {
         val seen = HashSet<String>()
         val arr = o.optJSONArray("links")
         if (arr != null) {

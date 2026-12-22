@@ -15,7 +15,9 @@ meta/tags.json                标签实体（单文件）：tags[] = { id, name,
 meta/folders.json             归档文件夹实体（单文件）：folders[] = { id, name }——导出目录用
 meta/avatars/<roleId>.webp    角色头像，固定名覆盖
 meta/mirror.json              相册镜像 manifest
-meta/artworks/.trash/         删除/合并的原 JSON（.trash/versions/ 是删掉的单个版本）
+meta/artworks/.trash/         主动删除的原 JSON，兼容旧版及桌面端的合并来源（.trash/versions/ 是删掉的单个版本）
+.artvault/journal/            本机未完成的操作，恢复核验前不得清除
+.artvault/undo/               本机最近 5 步，手机端新合并整次占 1 步
 blobs/<sha前2位>/<sha>.<ext>  原图，内容寻址（导入临时文件在 blobs/.staging/）
 thumbs/<sha>.w640.webp        缩略图，平铺
 ```
@@ -38,6 +40,10 @@ thumbs/<sha>.w640.webp        缩略图，平铺
 - 更新用 `updateArtwork()` / `appendVersions()`：只改指定字段 + `updated_at` + `rev`，保留 `versions` 与未知键。
 - `received_at_guessed`（App）/ `received_inferred`（PC 老键）都读成 `Art.dateGuessed`；手改日期后必须 `o.remove("received_inferred")`。
 - 删除/合并**永远不动 blob**（内容寻址，多槽共享）。
+- **手机端合并**用 `previewMerge()` 和 `mergeArts()`，普通多选与相似图共用。旧的 `ArtworkCommands.merge()` 仅供桌面端兼容。
+  新合并只留本机五步历史，主槽、全部来源和改写入链的稿件一起撤销/重做。先保存完整操作计划，核验写入后才移出来源。
+  旧版合并来源不算主动删除，手机回收站用 `Trash.deleted()`，历史页用 `Trash.mergeSources()`。
+  清空普通回收站不得清掉旧合并来源，扫描原图引用时仍须纳入。正在恢复或无法核验的资料禁止按零引用处理。
 - **稿件 JSON 只从 `ArtworkCommands.commit()` 写**：它负责归一（版本 id / 主图 / 排序 / 去重）+ 补
   `updated_at`/`rev` + 原子写。编辑、批量赋值、合并、版本管理、回收站恢复、删实体清引用全走它。
   唯一例外是合并的回滚（要原样还原，不能过归一）。

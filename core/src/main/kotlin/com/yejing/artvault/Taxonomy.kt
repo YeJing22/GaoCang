@@ -3,7 +3,6 @@ package com.yejing.artvault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.time.Instant
 import kotlin.random.Random
 
 data class World(val id: String, val name: String)
@@ -17,10 +16,15 @@ data class Role(
     val pet: Boolean = false,
 )
 
+enum class RelationKind(val key: String) {
+    Identity("identity"), Thought("thought"),
+}
+
 /**
  * 角色关系边（落在 `meta/taxonomy.json` 顶层 `relations` 数组，天然支持跨世界观角色互链）。
  * - `directed = false`：对称无向关系（如 CP / 亲友 / 搭档 / 亲属 / 敌对）
  * - `directed = true` ：有向关系（如 师徒 / 主仆 / 上司 / 暗恋，方向 fromId → toId）
+ * - `kind`：旧记录未区分称谓和想法，保留原文，等用户主动归类。想法必须有明确的发起人。
  * - `lineStyle`：连线样式 `"solid"`（实线，默认）/ `"dashed"`（虚线）/ `"double"`（双线）
  */
 data class RoleRelation(
@@ -31,7 +35,26 @@ data class RoleRelation(
     val directed: Boolean = false,
     val note: String = "",
     val lineStyle: String = "solid",
-)
+    val kind: RelationKind? = null,
+) {
+    val category: RelationKind get() = kind ?: RelationKind.Identity
+
+    fun sameStatement(other: RoleRelation): Boolean =
+        directed == other.directed && category == other.category && label == other.label &&
+            ((fromId == other.fromId && toId == other.toId) ||
+                (!directed && fromId == other.toId && toId == other.fromId))
+
+    internal fun json(row: JSONObject = JSONObject()): JSONObject = row.apply {
+        put("id", this@RoleRelation.id)
+        put("from_id", fromId)
+        put("to_id", toId)
+        put("label", label)
+        if (directed) put("directed", true) else remove("directed")
+        if (note.isNotBlank()) put("note", note) else remove("note")
+        if (lineStyle != "solid") put("line_style", lineStyle) else remove("line_style")
+        if (kind != null) put("kind", kind.key)
+    }
+}
 
 /** 角色关系内置快捷标签 */
 val DEFAULT_ROLE_RELATION_LABELS = listOf("CP", "亲友", "搭档", "亲属", "师徒", "主仆", "敌对")
@@ -41,7 +64,6 @@ fun newId(): String =
 
 /**
  * 世界观 / 角色。落在 <root>/meta/taxonomy.json 一个文件里。
- * PC 端只读，所以单文件不会产生写冲突。file 为 null 时（演示库）只在内存里改。
  */
 class Taxonomy(private val file: File?) {
     var worlds: List<World> = emptyList()
@@ -50,12 +72,15 @@ class Taxonomy(private val file: File?) {
         private set
     var relations: List<RoleRelation> = emptyList()
         private set
+    private var loadedText: String? = null
+    private var missingRelationIds = emptyMap<Int, String>()
 
     fun load(): Taxonomy {
         val f = file ?: return this
         if (!f.isFile) return this
         runCatching {
-            val o = JSONObject(f.readText())
+            val text = f.readText()
+            val o = JSONObject(text)
             worlds = o.optJSONArray("worlds").objects().mapNotNull {
                 World(it.optString("id"), it.optString("name"))
                     .takeIf { w -> w.id.isNotBlank() && w.name.isNotBlank() }
@@ -69,24 +94,31 @@ class Taxonomy(private val file: File?) {
                     it.optBoolean("pet", false),
                 ).takeIf { r -> r.id.isNotBlank() && r.name.isNotBlank() }
             }
-            relations = o.optJSONArray("relations").objects().mapNotNull {
-                val id = it.strOrNull("id") ?: newId()
-                val fromId = it.strOrNull("from_id") ?: return@mapNotNull null
-                val toId = it.strOrNull("to_id") ?: return@mapNotNull null
-                val label = it.strOrNull("label") ?: return@mapNotNull null
+            val missing = mutableMapOf<Int, String>()
+            val rows = o.optJSONArray("relations") ?: JSONArray()
+            relations = (0 until rows.length()).mapNotNull { index ->
+                val row = rows.optJSONObject(index) ?: return@mapNotNull null
+                val fromId = row.strOrNull("from_id") ?: return@mapNotNull null
+                val toId = row.strOrNull("to_id") ?: return@mapNotNull null
+                val label = row.strOrNull("label") ?: return@mapNotNull null
                 if (fromId == toId) return@mapNotNull null
+                val directed = row.optBoolean("directed", false)
+                val kind = row.strOrNull("kind")
                 RoleRelation(
-                    id = id,
+                    id = row.strOrNull("id") ?: newId().also { missing[index] = it },
                     fromId = fromId,
                     toId = toId,
                     label = label,
-                    directed = it.optBoolean("directed", false),
-                    note = it.strOrNull("note").orEmpty(),
-                    lineStyle = it.strOrNull("line_style")
+                    directed = directed,
+                    note = row.strOrNull("note").orEmpty(),
+                    lineStyle = row.strOrNull("line_style")
                         ?.takeIf { s -> s == "solid" || s == "dashed" || s == "double" }
                         ?: "solid",
+                    kind = RelationKind.entries.find { it.key == kind && (directed || it != RelationKind.Thought) },
                 )
             }
+            loadedText = text
+            missingRelationIds = missing
         }
         return this
     }
@@ -114,29 +146,23 @@ class Taxonomy(private val file: File?) {
         })
         if (relations.isNotEmpty()) {
             o.put("relations", JSONArray().also { a ->
-                relations.forEach { rel ->
-                    a.put(
-                        JSONObject()
-                            .put("id", rel.id)
-                            .put("from_id", rel.fromId)
-                            .put("to_id", rel.toId)
-                            .put("label", rel.label)
-                            .apply {
-                                if (rel.directed) put("directed", true)
-                                if (rel.note.isNotBlank()) put("note", rel.note)
-                                if (rel.lineStyle != "solid") put("line_style", rel.lineStyle)
-                            }
-                    )
-                }
+                relations.forEach { a.put(it.json()) }
             })
         }
         f.parentFile?.mkdirs()
-        val ok = writeJsonAtomic(f, o)
+        val ok = writeDocument(f, o)
         VaultLog.d(
             "GaoCangTax",
             "persist ${if (ok) "ok" else "FAILED"} ${f.absolutePath} worlds=${worlds.size} roles=${roles.size}",
         )
         return ok
+    }
+
+    private fun writeDocument(f: File, document: JSONObject): Boolean {
+        if (!writeJsonAtomic(f, document)) return false
+        loadedText = document.toString(2)
+        missingRelationIds = emptyMap()
+        return true
     }
 
     fun addWorld(name: String): World {
@@ -281,6 +307,51 @@ class Taxonomy(private val file: File?) {
 
     // ── 角色关系网 CRUD ──────────────────────────────────────────────
 
+    /** 手机在 IO 线程操作快照，成功后才把它交给界面。其余实体列表均为只读快照。 */
+    fun copyForRelationEdit(): Taxonomy = Taxonomy(file).also {
+        it.worlds = worlds
+        it.roles = roles
+        it.relations = relations
+        it.loadedText = loadedText
+        it.missingRelationIds = missingRelationIds
+    }
+
+    // 只修改目标记录。保留未识别的字段及记录，拒绝覆盖打开面板后同步进来的版本。
+    private fun commitRelation(previous: RoleRelation?, next: RoleRelation?): Boolean {
+        val f = file ?: return false
+        val text = loadedText ?: return false
+        if (next != null) {
+            if (next.fromId == next.toId || next.label.isBlank()) return false
+            if (next.category == RelationKind.Thought && !next.directed) return false
+            if (roles.none { it.id == next.fromId } || roles.none { it.id == next.toId }) return false
+            if (relations.any { it.id != previous?.id && it.sameStatement(next) }) return false
+        }
+        val document = JSONObject(text)
+        val rows = if (document.isNull("relations")) JSONArray() else document.optJSONArray("relations") ?: return false
+        missingRelationIds.forEach { (index, id) -> rows.getJSONObject(index).put("id", id) }
+        val updated = if (previous == null) {
+            if (next == null || relations.any { it.id == next.id }) return false
+            rows.put(next.json())
+            relations + next
+        } else {
+            val index = (0 until rows.length()).singleOrNull {
+                rows.optJSONObject(it)?.strOrNull("id") == previous.id
+            } ?: return false
+            if (next == null) {
+                rows.remove(index)
+                relations.filterNot { it.id == previous.id }
+            } else {
+                next.json(rows.getJSONObject(index))
+                relations.map { if (it.id == previous.id) next else it }
+            }
+        }
+        if (rows.length() == 0) document.remove("relations") else document.put("relations", rows)
+        if (runCatching { f.readText() }.getOrNull() != text) return false
+        if (!writeDocument(f, document)) return false
+        relations = updated
+        return true
+    }
+
     fun addRelation(
         fromId: String,
         toId: String,
@@ -288,27 +359,14 @@ class Taxonomy(private val file: File?) {
         directed: Boolean = false,
         note: String = "",
         lineStyle: String = "solid",
+        kind: RelationKind? = null,
     ): RoleRelation? {
         val lbl = label.trim()
         if (fromId.isBlank() || toId.isBlank() || fromId == toId || lbl.isEmpty()) return null
         val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
-        // 防呆：拦截完全相同的重复边（有向看同方向同标签，无向看同角色对同标签）
-        val dup = relations.firstOrNull { r ->
-            r.directed == directed && r.label == lbl && if (directed) {
-                r.fromId == fromId && r.toId == toId
-            } else {
-                (r.fromId == fromId && r.toId == toId) || (r.fromId == toId && r.toId == fromId)
-            }
-        }
-        if (dup != null) return dup
-        val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim(), style)
-        val before = relations
-        relations = relations + rel
-        if (!persist()) {
-            relations = before
-            return null
-        }
-        return rel
+        val rel = RoleRelation(newId(), fromId, toId, lbl, directed, note.trim(), style, kind)
+        // 保留原接口对重复添加的幂等语义，两个类别即使同名也各自独立。
+        return relations.firstOrNull { it.sameStatement(rel) } ?: rel.takeIf { commitRelation(null, it) }
     }
 
     fun updateRelation(
@@ -319,41 +377,21 @@ class Taxonomy(private val file: File?) {
         lineStyle: String = "solid",
         fromId: String? = null,
         toId: String? = null,
+        kind: RelationKind? = null,
     ): Boolean {
-        val lbl = label.trim()
-        if (lbl.isEmpty()) return false
-        val before = relations
-        if (before.none { it.id == id }) return false
+        val previous = relations.singleOrNull { it.id == id } ?: return false
         val style = if (lineStyle == "dashed" || lineStyle == "double") lineStyle else "solid"
-        val canSwap = !fromId.isNullOrBlank() && !toId.isNullOrBlank() && fromId != toId
-        relations = before.map {
-            if (it.id == id) {
-                it.copy(
-                    fromId = if (canSwap) fromId!! else it.fromId,
-                    toId = if (canSwap) toId!! else it.toId,
-                    label = lbl,
-                    directed = directed,
-                    note = note.trim(),
-                    lineStyle = style,
-                )
-            } else it
-        }
-        if (!persist()) {
-            relations = before
-            return false
-        }
-        return true
+        val next = previous.copy(
+            fromId = fromId ?: previous.fromId, toId = toId ?: previous.toId,
+            label = label.trim(), directed = directed, note = note.trim(), lineStyle = style,
+            kind = kind ?: previous.kind,
+        )
+        return commitRelation(previous, next)
     }
 
     fun deleteRelation(id: String): Boolean {
-        val before = relations
-        if (before.none { it.id == id }) return false
-        relations = before.filterNot { it.id == id }
-        if (!persist()) {
-            relations = before
-            return false
-        }
-        return true
+        val previous = relations.singleOrNull { it.id == id } ?: return false
+        return commitRelation(previous, null)
     }
 
     fun relationsOf(roleId: String): List<RoleRelation> =

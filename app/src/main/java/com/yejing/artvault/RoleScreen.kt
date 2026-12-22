@@ -27,12 +27,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role as SemanticRole
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +66,6 @@ import com.yejing.artvault.ui.component.AvatarCropScreen
 import com.yejing.artvault.ui.component.GridScrollBar
 import com.yejing.artvault.ui.component.monthBubbleLabel
 import com.yejing.artvault.ui.component.AvatarSinglePicker
-import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
@@ -151,6 +152,7 @@ internal fun RoleScreen(
     petLabel: String = "附属",
     onMoveVersionsToArt: ((String, List<String>) -> Unit)? = null,
     onOpenRoleGraph: (String) -> Unit = {},
+    onRelationsChanged: (Taxonomy) -> Unit,
     onFilterCoRoles: (Set<String>, KindFilter) -> Unit = { _, _ -> },
 ) {
     var deleting by remember(roleId) { mutableStateOf(false) }
@@ -172,10 +174,7 @@ internal fun RoleScreen(
     var picking by remember(roleId) { mutableStateOf(false) }
     var cropUri by remember(roleId) { mutableStateOf<android.net.Uri?>(null) }
     val portraits = LocalPortraits.current
-    var addingRelTarget by remember(roleId) { mutableStateOf<String?>(null) }
-    var addingRel by remember(roleId) { mutableStateOf(false) }
-    var inspectingOther by remember(roleId) { mutableStateOf<Role?>(null) }
-    var editingRel by remember(roleId) { mutableStateOf<RoleRelation?>(null) }
+    var pairRequest by remember(roleId) { mutableStateOf<RoleOverlay.Pair?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
@@ -256,7 +255,7 @@ internal fun RoleScreen(
                 Spacer(Modifier.width(Space.s))
                 Text("已选 ${selection.size} 件", style = T.titleSm, color = Paper, maxLines = 1)
                 Spacer(Modifier.weight(1f))
-                ChipPill("全选", onClick = { drag.updateSelected(shown) })
+                RelationAction("全选", tint = Accent) { drag.updateSelected(shown) }
             } else {
                 RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
                 Spacer(Modifier.width(Space.xs))
@@ -268,71 +267,20 @@ internal fun RoleScreen(
                         onClick = { menuOpen = true },
                         background = Color.Transparent,
                     )
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        containerColor = CHigh,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("重命名", style = T.bodySm, color = Paper) },
-                            onClick = {
-                                menuOpen = false
-                                renaming = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("头像轮换", style = T.bodySm, color = if (portraits != null) Paper else Muted) },
-                            enabled = portraits != null,
-                            onClick = {
-                                menuOpen = false
-                                portraitStudioOpen = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("更换原头像", style = T.bodySm, color = if (target != null) Paper else Muted) },
-                            enabled = target != null,
-                            onClick = {
-                                menuOpen = false
-                                cropAsCandidate = false
-                                picking = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("移动到世界观", style = T.bodySm, color = if (canMove) Paper else Muted) },
-                            enabled = canMove,
-                            onClick = {
-                                menuOpen = false
-                                moving = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "附属（不计分摊）",
-                                        style = T.bodySm,
-                                        color = if (role.pet) Accent else Paper,
-                                    )
-                                    if (role.pet) {
-                                        Spacer(Modifier.width(8.dp))
-                                        GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
-                                    }
-                                }
-                            },
-                            onClick = {
-                                menuOpen = false
-                                if (!tax.setPet(role.id, !role.pet)) toast(ctx, "保存失败，检查库目录是否可写")
-                                onChanged()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除", style = T.bodySm, color = Warn) },
-                            onClick = {
-                                menuOpen = false
-                                confirmDelete = true
-                            },
-                        )
-                    }
+                    if (menuOpen) RoleMenu({ menuOpen = false }, listOf(
+                        RoleOption("重命名") { renaming = true },
+                        RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true },
+                        RoleOption("更换原头像", enabled = target != null) {
+                            cropAsCandidate = false
+                            picking = true
+                        },
+                        RoleOption("移动到世界观", enabled = canMove) { moving = true },
+                        RoleOption("附属（不计分摊）", selected = role.pet) {
+                            if (!tax.setPet(role.id, !role.pet)) toast(ctx, "保存失败，检查库目录是否可写")
+                            onChanged()
+                        },
+                        RoleOption("删除角色", destructive = true) { confirmDelete = true },
+                    ))
                 }
             }
         }
@@ -426,126 +374,74 @@ internal fun RoleScreen(
             }
             if (!selecting && hasCollapsibleExtras) {
                 Spacer(Modifier.width(Space.xs))
-                Text(
-                    if (extrasCollapsed) "展开 ▾" else "收起 ▴",
-                    style = T.micro,
-                    color = OnMid,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(CardBg)
-                        .border(0.8.dp, Outline, RoundedCornerShape(50))
-                        .clickable { extrasCollapsed = !extrasCollapsed }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                )
+                RelationAction(if (extrasCollapsed) "展开 ▾" else "收起 ▴") { extrasCollapsed = !extrasCollapsed }
             }
         }
 
-        // ── 人际关系横条：按对方角色合并展示（双单向合为 1 颗胶囊），最多显示前 2 位，其余省略 ──
+        // 同一对象只占一个入口；方向始终以本页角色为起点，想法正文留在详情。
         val groupedRelations = remember(tax.relations, tax.roles, roleId) {
-            val byOther = LinkedHashMap<String, MutableList<RoleRelation>>()
-            tax.relationsOf(roleId).forEach { rel ->
-                val otherId = if (rel.fromId == roleId) rel.toId else rel.fromId
-                byOther.getOrPut(otherId) { ArrayList() }.add(rel)
-            }
-            byOther.entries.mapNotNull { (oid, list) ->
-                val other = tax.roles.firstOrNull { it.id == oid } ?: return@mapNotNull null
-                other to list
+            tax.relationsOf(roleId).connections().mapNotNull { connection ->
+                val other = tax.roles.firstOrNull { it.id == connection.otherId(roleId) } ?: return@mapNotNull null
+                other to connection
             }
         }
-        val visiblePeers = remember(groupedRelations) { groupedRelations.take(2) }
-        val hiddenPeerCount = (groupedRelations.size - visiblePeers.size).coerceAtLeast(0)
         AnimatedVisibility(visible = !selecting && !extrasCollapsed && hasCollapsibleExtras) {
             Column(Modifier.fillMaxWidth()) {
                 if (tax.roles.size >= 2) {
-                    LazyRow(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(visiblePeers.size, key = { visiblePeers[it].first.id }) { idx ->
-                            val (other, rels) = visiblePeers[idx]
-                            val av = tax.portrait(other)
-                            val mergedLabel = rels.map { it.label }.distinct().joinToString(" / ")
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(CardBg)
-                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                    .clickable { inspectingOther = other }
-                                    .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(AccentC),
-                                    contentAlignment = Alignment.Center,
+                        val single = groupedRelations.singleOrNull()
+                        when {
+                            single != null -> {
+                                val (other, link) = single
+                                Row(
+                                    Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+                                        .clickable { pairRequest = RoleOverlay.Pair(roleId, other.id) },
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (av != null) {
-                                        AsyncImage(
-                                            model = rememberFileImageModel(av),
-                                            contentDescription = other.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Text(other.name.take(1), style = T.micro, color = Accent)
-                                    }
+                                    RelationAvatar(tax, other, Modifier.size(26.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(link.summary(role, other, compact = true), color = OnMid, style = T.bodySm,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    GIcon(GI.ChevronRight, Muted, size = 15.dp)
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                Text(mergedLabel, style = T.micro, color = Amber, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text(" · ${other.name}", style = T.micro, color = Paper, maxLines = 1)
                             }
-                        }
-                        if (hiddenPeerCount > 0) {
-                            item(key = "rel_more") {
-                                Text(
-                                    "+$hiddenPeerCount",
-                                    style = T.micro,
-                                    color = OnMid,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(CHigh)
-                                        .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                        .clickable { onOpenRoleGraph(roleId) }
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                        if (root != null) {
-                            item(key = "rel_add") {
-                                Text(
-                                    "＋关系",
-                                    style = T.micro,
-                                    color = Accent,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(AccentC)
-                                        .border(0.8.dp, AccentC2, RoundedCornerShape(50))
-                                        .clickable {
-                                            addingRelTarget = null
-                                            addingRel = true
+                            groupedRelations.isNotEmpty() -> {
+                                var peersOpen by remember(roleId) { mutableStateOf(false) }
+                                Box(Modifier.weight(1f)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+                                            .clickable { peersOpen = true },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                                            groupedRelations.take(3).forEach { (other, _) ->
+                                                RelationAvatar(tax, other, Modifier.size(27.dp).border(1.5.dp, Ink, CircleShape))
+                                            }
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("${groupedRelations.size} 位关联", style = T.bodySm, color = OnMid,
+                                            modifier = Modifier.weight(1f, fill = false))
+                                        GIcon(GI.ChevronDown, OnMid, size = 16.dp)
+                                    }
+                                    if (peersOpen) RoleMenu({ peersOpen = false }, groupedRelations.map { (other, link) ->
+                                        RoleOption(link.summary(role, other, compact = true)) {
+                                            pairRequest = RoleOverlay.Pair(roleId, other.id)
+                                        }
+                                    }, width = 254.dp)
+                                }
                             }
+                            else -> Text("暂无关系", color = Muted, style = T.bodySm, modifier = Modifier.weight(1f))
                         }
-                        item(key = "rel_graph") {
-                            Text(
-                                "关系网 ›",
-                                style = T.micro,
-                                color = OnMid,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(CHigh)
-                                    .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                    .clickable { onOpenRoleGraph(roleId) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                        RelationAction("关系网", tint = Accent) { onOpenRoleGraph(roleId) }
+                        if (root != null) {
+                            GraphDivider()
+                            RoundIconButton(
+                                GI.Plus, onClick = { pairRequest = RoleOverlay.Pair(roleId) },
+                                tint = Accent, size = 46.dp, background = Color.Transparent,
+                                modifier = Modifier.semantics { contentDescription = "添加关系" },
                             )
                         }
                     }
@@ -630,47 +526,42 @@ internal fun RoleScreen(
             }
         }
 
-        if (tags.isNotEmpty() || extra.isNotEmpty()) {
-            LazyRow(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 10.dp)
-                    .heightIn(min = 38.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+        if (tags.isNotEmpty() || extra.isNotEmpty() || selectedTag != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (extra.isNotEmpty()) {
-                    item {
-                        ChipPill("含非稿件（${extra.size}）", selected = showExtra) {
-                            if (selecting) return@ChipPill
-                            showExtra = !showExtra
-                            // 光靠高亮和数字变化太容易被忽略，明说一句现在有几件
-                            toast(
-                                ctx,
-                                if (showExtra) "含非稿件，共 ${counted.size + extra.size} 件"
-                                else "只看普通稿，共 ${counted.size} 件",
-                            )
+                if (tags.isNotEmpty() || selectedTag != null) {
+                    RoleSelector(selectedTag ?: "全部标签 ${roleArts.size}", modifier = Modifier.weight(1f),
+                        active = selectedTag != null, enabled = !selecting, width = 238.dp) {
+                        listOf(RoleOption("全部标签", selected = selectedTag == null, detail = "${roleArts.size} 件") {
+                            selectedTag = null
+                        }) + tags.map { tag ->
+                            RoleOption(tag, selected = selectedTag == tag) { selectedTag = if (selectedTag == tag) null else tag }
                         }
                     }
+                    if (extra.isNotEmpty()) GraphDivider()
                 }
-                if (tags.isNotEmpty()) {
-                    item {
-                        ChipPill("全部 ${roleArts.size}", selected = selectedTag == null) {
-                            if (!selecting) selectedTag = null
+                if (extra.isNotEmpty()) {
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+                            .toggleable(value = showExtra, enabled = !selecting, role = SemanticRole.Checkbox) { include ->
+                                showExtra = include
+                                toast(ctx, if (include) "含非稿件，共 ${counted.size + extra.size} 件"
+                                    else "只看普通稿，共 ${counted.size} 件")
+                            },
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(16.dp).border(1.dp, if (showExtra) Accent else Outline, RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center) {
+                            if (showExtra) GIcon(GI.Check, Accent, size = 14.dp)
                         }
-                    }
-                    items(tags.size) { i ->
-                        val tag = tags[i]
-                        ChipPill(tag, selected = selectedTag == tag) {
-                            if (!selecting) selectedTag = if (selectedTag == tag) null else tag
-                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("含非稿件 ${extra.size}", color = if (showExtra) Accent else OnMid, style = T.bodySm)
                     }
                 }
             }
-        } else {
-            Spacer(Modifier.height(10.dp))
-        }
+        } else Spacer(Modifier.height(10.dp))
 
         if (shown.isEmpty()) {
             EmptyState(
@@ -911,98 +802,22 @@ internal fun RoleScreen(
         )
     }
 
-    if (addingRel) {
-        RoleRelationEditDialog(
-            tax = tax,
-            fixedFromId = roleId,
-            initialTargetId = addingRelTarget,
-            onDismiss = {
-                addingRel = false
-                addingRelTarget = null
-            },
-            onConfirm = { fId, tId, lbl, dir, nt, style ->
-                addingRel = false
-                addingRelTarget = null
-                if (tax.addRelation(fId, tId, lbl, dir, nt, style) != null) {
-                    toast(ctx, "已添加关系：$lbl")
-                    onChanged()
-                } else {
-                    toast(ctx, "添加失败，检查库目录是否可写")
-                }
-            },
-        )
+    val coKind = if (showExtra) KindFilter.All else KindFilter.Artwork
+    val otherId = pairRequest?.right
+    val coCount = remember(arts, roleId, otherId, coKind) {
+        if (otherId == null) 0 else arts.count { coKind.accepts(it) && roleId in it.roleIds && otherId in it.roleIds }
     }
-
-    inspectingOther?.let { other ->
-        val pairRels = remember(tax.relations, roleId, other.id) {
-            tax.relationsOf(roleId).filter { it.fromId == other.id || it.toId == other.id }
-        }
-        val coKind = if (showExtra) KindFilter.All else KindFilter.Artwork
-        val co = remember(arts, roleId, other.id, coKind) {
-            arts.count { coKind.accepts(it) && roleId in it.roleIds && other.id in it.roleIds }
-        }
-        RoleRelationInspectDialog(
-            currentRole = role,
-            otherRole = other,
-            relations = pairRels,
-            coCount = co,
-            tax = tax,
-            canEdit = root != null,
-            onDismiss = { inspectingOther = null },
-            onOpenOther = {
-                inspectingOther = null
-                onOpenRole(other.id)
-            },
-            onOpenCoArts = {
-                inspectingOther = null
-                onFilterCoRoles(setOf(roleId, other.id), coKind)
-            },
-            onAddMore = {
-                inspectingOther = null
-                addingRelTarget = other.id
-                addingRel = true
-            },
-            onEdit = { rel ->
-                inspectingOther = null
-                editingRel = rel
-            },
-            onDelete = { rel ->
-                if (tax.deleteRelation(rel.id)) {
-                    toast(ctx, "已删除关系")
-                    if (pairRels.size <= 1) inspectingOther = null
-                    onChanged()
-                } else {
-                    toast(ctx, "删除失败")
-                }
-            },
-        )
-    }
-
-    editingRel?.let { rel ->
-        RoleRelationEditDialog(
-            tax = tax,
-            editing = rel,
-            onDelete = {
-                editingRel = null
-                if (tax.deleteRelation(rel.id)) {
-                    toast(ctx, "已删除关系")
-                    onChanged()
-                } else {
-                    toast(ctx, "删除失败")
-                }
-            },
-            onDismiss = { editingRel = null },
-            onConfirm = { fId, tId, lbl, dir, nt, style ->
-                editingRel = null
-                if (tax.updateRelation(rel.id, lbl, dir, nt, style, fId, tId)) {
-                    toast(ctx, "已更新关系")
-                    onChanged()
-                } else {
-                    toast(ctx, "更新失败")
-                }
-            },
-        )
-    }
+    RoleRelationPanel(
+        request = pairRequest,
+        tax = tax,
+        canEdit = root != null,
+        backLabel = "返回",
+        coCount = { _, _ -> coCount },
+        onRequest = { pairRequest = it },
+        onSaved = onRelationsChanged,
+        onOpenRole = { if (it != roleId) onOpenRole(it) },
+        onOpenCoArts = { a, b -> onFilterCoRoles(setOf(a.id, b.id), coKind) },
+    )
 
     if (renaming) {
         TextPromptDialog(

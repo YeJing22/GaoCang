@@ -9,37 +9,16 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * 操作日志与撤销（v2-C3）。
- *
- * 解决的第一个问题不是「撤销」，而是**半截状态**：合并 / 批量赋值 / 删除都要改好几个文件，
- * 崩在中间就会留下「主槽已合、原槽还在」这种谁也没法收拾的库。
- *
- * 做法（Write-Ahead）：
- * 1. 操作开始 → 建 `.artvault/journal/<opId>.json`
- * 2. **每改一个文件，先把它的 before/after 追加进 journal**（fsync 级别的 tmp+rename），再继续
- * 3. 整个操作成功 → journal 标记 done 并搬进 `.artvault/undo/`
- * 4. 中途崩 → 下次启动 [recover] 发现 journal 还在 → 用 before 全量回滚
- *
- * 第二个问题是可逆：`undo/` 里每条都是一次操作的完整快照，反向应用即可。
- * 保留最近 [KEEP] 步（一次「批量赋值 20 件」算一步）。
- *
- * **边界（很重要）：只管"改内容"，不管"文件搬家"。**
- * 删槽、合并并掉槽、删版本——这些的可逆性由**回收站**负责，这里不记。
- * 两套机制各管一段，才不会出现「撤销恢复要把它挪回回收站」这种自相矛盾的实现。
- *
- * `.artvault/` 必须进 `.stignore`：操作日志是本机的，同步过去只会在两台设备上互相打架。
+ * 本机五步操作历史。手机端合并、撤销和重做在第一处变更前保存完整计划。
+ * 普通内容修改由原子写入点收集变更。主动删件、删版本只走回收站。
+ * .artvault 保持本机独立，不能作为跨设备恢复依据。
  */
 data class FileChange(
     /** 相对库根的路径，如 `meta/artworks/xxx.json` */
     val path: String,
     /** null = 这个文件在执行前不存在（新建） */
     val before: String?,
-    /**
-     * null = 执行后这个文件不存在。
-     *
-     * **这种情况只出现在「删实体」这类直接删文件的改动上**——删槽 / 合并并掉槽是**移进回收站**，
-     * 那些操作不记历史（回收站才是它们的撤销），所以这里不需要为"搬家"建模。
-     */
+    /** null = 本次操作后该文件不存在，例如并入主槽的来源。 */
     val after: String?,
 )
 
@@ -101,13 +80,18 @@ object OperationJournal {
         withContext(kotlinx.coroutines.NonCancellable) {
             mutex.withLock {
                 val id = newId()
+                val at = withContext(Dispatchers.IO) {
+                    checkReady(root)
+                    check(!recordFile(root, id).exists()) { "操作编号重复，请重试" }
+                    nextTime(root)
+                }
                 val changes = mutableListOf<FileChange>()
                 recording = changes
                 recordingRoot = root
                 opId = id
                 opKind = kind
                 opLabel = label
-                opAt = System.currentTimeMillis()
+                opAt = at
                 try {
                     val result = block()
                     stopRecording()
@@ -117,8 +101,12 @@ object OperationJournal {
                     stopRecording()
                     withContext(Dispatchers.IO) {
                         // 回滚用内存里的快照（比读 journal 更准：journal 可能少最后一条）
-                        applyAll(root, changes, useBefore = true)
-                        journalFile(root, id).delete()
+                        synchronized(ArtworkCommands.mutationLock) {
+                            runCatching {
+                                JournalTransaction.rollback(root, changes)
+                                journalFile(root, id).delete()
+                            }.onFailure { blockedRoots.add(root.absolutePath) }
+                        }
                     }
                     throw t
                 }
@@ -135,7 +123,8 @@ object OperationJournal {
     fun lastTouchedArtId(root: File, validIds: Set<String>): String? {
         for (rec in history(root)) {
             if (!rec.done) continue
-            for (c in rec.changes.asReversed()) {
+            val order = if (rec.kind == "merge") rec.changes else rec.changes.asReversed()
+            for (c in order) {
                 if (c.path.startsWith("meta/artworks/") && c.path.endsWith(".json")) {
                     val id = c.path.removePrefix("meta/artworks/").removeSuffix(".json")
                     if ('/' !in id && id in validIds) return id
@@ -162,9 +151,7 @@ object OperationJournal {
         val list = recording ?: return
         val root = recordingRoot ?: return
         val rel = runCatching { abs.relativeTo(root).invariantSeparatorsPath }.getOrNull() ?: return
-        // 回收站内部的写入不算独立改动：一条「稿件移进 .trash」已经记成 after=null，
-        // 撤销时会连副本一起清掉。这里再记一条，撤销反而会把副本写回回收站里。
-        if (rel.contains("/.trash/")) return
+        if (!rel.startsWith("meta/") || rel.contains("/.trash/")) return
         val i = list.indexOfFirst { it.path == rel }
         if (i >= 0) {
             list[i] = list[i].copy(after = after)
@@ -201,153 +188,223 @@ object OperationJournal {
             journalFile(root, id).delete()
             return@withContext
         }
-        val body = JSONObject()
-            .put("version", 1)
-            .put("id", id)
-            .put("kind", kind)
-            .put("label", label)
-            .put("at", opAt)
-            .put("done", true)
-            .put("changes", changesToJson(real))
-        writeRaw(recordFile(root, id), body.toString())
-        // 进行中的那份删掉：它已经"完成"，不再是待恢复的日志
-        journalFile(root, id).delete()
-        trim(root)
-        runCatching {
-            onDone?.invoke(OpRecord(id, kind, label, opAt, true, real))
+        val record = OpRecord(id, kind, label, opAt, true, real)
+        save(root, record)
+        finish(root, record, initial = true)
+    }
+
+    /** 跨文件写入先保存计划，最后成功替换 undo 文件才算整次提交。 */
+    internal suspend fun merge(
+        root: File,
+        label: String,
+        onProgress: (Int, Int) -> Unit,
+        plan: () -> List<FileChange>,
+    ): OpRecord = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        mutex.withLock {
+            synchronized(ArtworkCommands.mutationLock) {
+                checkReady(root)
+                val at = nextTime(root, strict = true)
+                val changes = plan()
+                check(changes.size >= 2 && changes.map { it.path }.distinct().size == changes.size)
+                val rec = OpRecord(newId(), "merge", label, at, true, changes)
+                check(!recordFile(root, rec.id).exists()) { "操作编号重复，请重试" }
+                transact(root, rec, initial = true, onProgress)
+                rec
+            }
         }
     }
+
+    /** 完成记录按逻辑顺序排列。重做总是最后撤销的那一步，不能越过前置操作。 */
+    fun history(root: File): List<OpRecord> = records(root, strict = false)
+
+    private fun records(root: File, strict: Boolean): List<OpRecord> {
+        val dir = undoDir(root)
+        val files = if (strict) dir.jsonRecords(optional = true) else
+            dir.listFiles { f -> f.isFile && f.extension == "json" }.orEmpty().toList()
+        return files.mapNotNull { file ->
+            val result = runCatching {
+                parse(file.readText()).also { check(it.id == file.nameWithoutExtension) }
+            }
+            if (strict) result.getOrThrow() else result.getOrNull()
+        }.sortedWith(compareByDescending<OpRecord> { it.at }.thenByDescending { it.id })
+    }
+
+    private fun nextTime(root: File, strict: Boolean = false): Long =
+        maxOf(System.currentTimeMillis(), (records(root, strict).firstOrNull()?.at ?: 0) + 1)
+
+    /** 永久删除后无法再完整回放的步骤。只处理确实涉及该槽或该版本的记录。 */
+    internal fun affectedByPurge(root: File, entries: List<TrashEntry>): Set<String> {
+        val slots = entries.filterIsInstance<TrashEntry.Slot>().map { it.t.id }
+            .filter { java.nio.file.Files.notExists(artworkFile(root, it).toPath()) }.toSet()
+        val versions = entries.filterIsInstance<TrashEntry.Version>().map { it.v.artId to it.v.ver.id }.toSet()
+        if (slots.isEmpty() && versions.isEmpty()) return emptySet()
+        return records(root, strict = true).filter { rec ->
+            rec.changes.any change@{ c ->
+                if (!c.path.startsWith("meta/artworks/")) return@change false
+                val id = File(c.path).nameWithoutExtension
+                if (id in slots) return@change true
+                if (versions.isEmpty() && rec.kind != "merge") return@change false
+                listOfNotNull(c.before, c.after).any snapshot@{ raw ->
+                    val art = parseArt(raw) ?: return@snapshot false
+                    art.versions.any { (id to it.id) in versions } ||
+                        (rec.kind == "merge" && art.links.any { it.targetId in slots })
+                }
+            }
+        }.mapTo(linkedSetOf()) { it.id }
+    }
+
+    internal fun invalidate(root: File, ids: Set<String>): Boolean =
+        ids.all { recordFile(root, it.checkedId()).delete() }
 
     private fun trim(root: File) {
-        val files = undoDir(root).listFiles { f -> f.isFile && f.extension == "json" } ?: return
-        if (files.size <= KEEP) return
-        files.sortedBy { it.lastModified() }
-            .take(files.size - KEEP)
-            .forEach { it.delete() }
-    }
-
-    // ── 查询 / 撤销 / 重做 ────────────────────────────────────────
-
-    /** 历史列表，新的在前 */
-    fun history(root: File): List<OpRecord> =
-        (undoDir(root).listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray())
-            .mapNotNull { f -> runCatching { parse(f.readText()) }.getOrNull() }
-            .sortedByDescending { it.at }
-
-    /**
-     * 撤销**最近一条**已完成的操作。
-     *
-     * 只允许撤最新的一条（标准栈语义）：允许跳着撤会让「重做」失去意义，
-     * 也容易把两次操作的中间态当成可回退的状态。
-     */
-    suspend fun undoLatest(root: File): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
-        mutex.withLock {
-            withContext(Dispatchers.IO) {
-                val target = history(root).firstOrNull { it.done } ?: return@withContext null
-                applyAll(root, target.changes, useBefore = true)
-                save(root, target.copy(done = false))
-                target
+        val all = history(root)
+        val latest = all.firstOrNull { it.done }
+        val branch = all.filter { it.done || latest == null || it.at > latest.at }
+        val keep = branch.take(KEEP).mapTo(hashSetOf()) { it.id }
+        for (r in all) {
+            if (r.id !in keep && !recordFile(root, r.id).delete()) {
+                VaultLog.w("GaoCangIO", "历史清理未完成，稍后重试")
             }
         }
     }
 
-    /** 重做最近一次被撤销的操作 */
-    suspend fun redoLatest(root: File): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
-        mutex.withLock {
-            withContext(Dispatchers.IO) {
-                val all = history(root)
-                val latestDone = all.firstOrNull { it.done }
-                val target = all.firstOrNull { !it.done && (latestDone == null || it.at > latestDone.at) }
-                    ?: return@withContext null
-                applyAll(root, target.changes, useBefore = false)
-                save(root, target.copy(done = true))
-                target
-            }
-        }
+    fun redoTarget(history: List<OpRecord>): OpRecord? {
+        val last = history.firstOrNull { it.done }
+        return history.lastOrNull { !it.done && (last == null || it.at > last.at) }
     }
 
-    /**
-     * 撤「指定的那一条」，**校验与撤销在同一把锁里**。
-     *
-     * 为什么需要它：4 秒撤销条记的是「刚才那次操作的 id」，用户点它时那条可能已经被
-     * 「操作历史」页手动撤掉了。如果先在外面查一遍 `history` 再调 [undoLatest]，
-     * 两步之间能插进别的操作 —— 结果就是「撤了另一条，用户以为在重做」。
-     *
-     * 返回 null = **没撤**：它已经不 done（撤过了），或者它不是最新那条（被更新的操作压过去了）。
-     * 两种情况对调用方是同一件事：这条不能再撤。
-     */
-    suspend fun undoIfLatest(root: File, id: String): OpRecord? = withContext(kotlinx.coroutines.NonCancellable) {
-        mutex.withLock {
-            withContext(Dispatchers.IO) {
-                if (id.isBlank()) return@withContext null
-                val latestDone = history(root).firstOrNull { it.done } ?: return@withContext null
-                // 注意不能写成 firstOrNull { it.done && it.id == id }：那会跳过更新的一条去撤旧的
-                if (latestDone.id != id) return@withContext null
-                applyAll(root, latestDone.changes, useBefore = true)
-                save(root, latestDone.copy(done = false))
-                latestDone
-            }
-        }
-    }
-
-    /** 这一条还能不能撤（只有最新的那条能） */
     fun canUndo(r: OpRecord, history: List<OpRecord>): Boolean =
         r.done && history.firstOrNull { it.done }?.id == r.id
-    fun canRedo(r: OpRecord, history: List<OpRecord>): Boolean {
-        if (r.done) return false
-        val latestDone = history.firstOrNull { it.done }
-        return latestDone == null || r.at > latestDone.at
-    }
 
-    /**
-     * 启动时恢复：`journal/` 里还有文件 = 上次操作没走完 → 用 before 全量回滚。
-     *
-     * **宁可少做，不要半做**：一次合并只合了一半，用户看不出哪里不对，比"这次没生效"糟得多。
-     */
-    suspend fun recover(root: File): Int = withContext(Dispatchers.IO) {
-        val files = journalDir(root).listFiles { f -> f.isFile && f.extension == "json" }
-            ?: return@withContext 0
-        var n = 0
-        files.forEach { f ->
-            runCatching {
-                val rec = parse(f.readText())
-                applyAll(root, rec.changes, useBefore = true)
-                f.delete()
-                n++
-            }
-        }
-        n
-    }
+    fun canRedo(r: OpRecord, history: List<OpRecord>): Boolean =
+        !r.done && redoTarget(history)?.id == r.id
 
-    // ── 内部 ─────────────────────────────────────────────────────
+    suspend fun undoLatest(root: File, onBlocked: (String) -> Unit = {}): OpRecord? =
+        replay(root, false, null, onBlocked)
 
-    private fun applyAll(root: File, changes: List<FileChange>, useBefore: Boolean) {
-        changes.forEach { c ->
-            val text = if (useBefore) c.before else c.after
-            if (text == null) {
-                // 这一侧没有这个文件：直接删（只有「删实体」会走到，槽删除不记历史）
-                File(root, c.path).delete()
-            } else {
-                writeRaw(File(root, c.path), text)
-            }
-            if (c.path.startsWith("meta/artworks/") && c.path.endsWith(".json")) {
-                val id = c.path.removePrefix("meta/artworks/").removeSuffix(".json")
-                if (!id.contains('/')) VaultChanges.mark(id)
+    suspend fun redoLatest(root: File, onBlocked: (String) -> Unit = {}): OpRecord? =
+        replay(root, true, null, onBlocked)
+
+    /** 撤销条携带操作 ID，校验和回放在同一把锁里。 */
+    suspend fun undoIfLatest(root: File, id: String, onBlocked: (String) -> Unit = {}): OpRecord? =
+        replay(root, false, id, onBlocked)
+
+    private suspend fun replay(
+        root: File, redo: Boolean, expectedId: String?, onBlocked: (String) -> Unit,
+    ): OpRecord? = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        mutex.withLock {
+            synchronized(ArtworkCommands.mutationLock) {
+                runCatching {
+                    checkReady(root)
+                    val all = records(root, strict = true)
+                    val target = (if (redo) redoTarget(all) else all.firstOrNull { it.done })
+                        ?: return@runCatching null
+                    if (expectedId != null && target.id != expectedId) return@runCatching null
+                    transact(root, target.copy(done = redo), initial = false) { _, _ -> }
+                    target
+                }.getOrElse {
+                    onBlocked(it.message ?: "无法核验历史，已停止操作")
+                    null
+                }
             }
         }
     }
 
+    private fun transact(
+        root: File, record: OpRecord, initial: Boolean, progress: (Int, Int) -> Unit,
+    ) {
+        val tx = JournalTransaction.prepare(root, record, initial)
+        val journal = journalFile(root, record.id)
+        // 这里的 changes 依实际执行方向存储。撤销过程被中断时，应回到撤销开始之前。
+        val wal = encode(record.copy(changes = tx)).put("transaction", true).put("initial", initial)
+        val text = wal.toString()
+        check(writeRawAtomic(journal, text, durable = true) && journal.readText() == text) {
+            "无法保存操作前的保护记录，未更改稿件"
+        }
+        try {
+            JournalTransaction.apply(root, tx, record.kind == "merge", progress)
+            save(root, record)
+        } catch (failure: Throwable) {
+            try {
+                JournalTransaction.rollback(root, tx)
+                check(journal.delete())
+            } catch (rollback: Throwable) {
+                blockedRoots.add(root.absolutePath)
+                failure.addSuppressed(rollback)
+                throw IllegalStateException("未完成恢复，已保留保护记录。请重新打开稿库核验", failure)
+            }
+            throw failure
+        }
+        finish(root, record, initial)
+    }
+
+    private fun finish(root: File, record: OpRecord, initial: Boolean) {
+        // 到这里提交已生效。清理失败不能反过来回滚成功的写入。
+        val f = journalFile(root, record.id)
+        if (f.exists() && !f.delete()) VaultLog.w("GaoCangIO", "将在下次启动时清理已提交的操作")
+        if (initial) {
+            runCatching { trim(root) }.onFailure { VaultLog.w("GaoCangIO", "历史清理未完成") }
+            runCatching { onDone?.invoke(record) }
+        }
+    }
+
+    private val blockedRoots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun isBlocked(root: File): Boolean = root.absolutePath in blockedRoots
+
+    internal fun recoveryPending(root: File): Boolean = isBlocked(root) || runCatching {
+        journalDir(root).jsonRecords(optional = true).isNotEmpty()
+    }.getOrDefault(true)
+
+    private fun checkReady(root: File) {
+        check(!recoveryPending(root)) { "有未完成的写入，请重新打开稿库核验" }
+    }
+
+    /** 兼容旧日志。若已写入对应完成状态，说明只差清理日志，不能再回滚一次。 */
+    suspend fun recover(root: File): Int = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        mutex.withLock {
+            synchronized(ArtworkCommands.mutationLock) {
+                var restored = 0
+                runCatching {
+                    for (f in journalDir(root).jsonRecords(optional = true)) {
+                        val raw = f.readText()
+                        val pending = parse(raw)
+                        check(f.nameWithoutExtension == pending.id)
+                        val target = recordFile(root, pending.id)
+                        val saved = if (java.nio.file.Files.notExists(target.toPath())) null else parse(target.readText())
+                        val v2 = JSONObject(raw).optBoolean("transaction")
+                        val committed = saved != null && saved.id == pending.id && saved.at == pending.at &&
+                            saved.kind == pending.kind && (!v2 || saved.done == pending.done)
+                        if (!committed) {
+                            check(saved == null || (v2 && saved.id == pending.id && saved.at == pending.at))
+                            JournalTransaction.rollback(root, pending.changes)
+                            restored++
+                        }
+                        check(f.delete()) { "无法移除已处理的保护记录" }
+                    }
+                    blockedRoots.remove(root.absolutePath)
+                    trim(root)
+                }.onFailure {
+                    blockedRoots.add(root.absolutePath)
+                    VaultLog.e("GaoCangIO", "上次写入尚未恢复，已保留现场", it)
+                }
+                restored
+            }
+        }
+    }
+
+    private fun encode(rec: OpRecord): JSONObject = JSONObject()
+        .put("version", 1)
+        .put("id", rec.id)
+        .put("kind", rec.kind)
+        .put("label", rec.label)
+        .put("at", rec.at)
+        .put("done", rec.done)
+        .put("changes", changesToJson(rec.changes))
 
     private fun save(root: File, rec: OpRecord) {
-        val body = JSONObject()
-            .put("version", 1)
-            .put("id", rec.id)
-            .put("kind", rec.kind)
-            .put("label", rec.label)
-            .put("at", rec.at)
-            .put("done", rec.done)
-            .put("changes", changesToJson(rec.changes))
-        writeRaw(recordFile(root, rec.id), body.toString())
+        check(writeRawAtomic(recordFile(root, rec.id), encode(rec).toString(), durable = rec.kind == "merge")) {
+            "无法保存操作历史"
+        }
     }
 
     private fun changesToJson(list: List<FileChange>): JSONArray = JSONArray().also { arr ->
@@ -363,22 +420,27 @@ object OperationJournal {
 
     private fun parse(text: String): OpRecord {
         val o = JSONObject(text)
-        val arr = o.optJSONArray("changes") ?: JSONArray()
-        val changes = (0 until arr.length()).mapNotNull { i ->
-            val c = arr.optJSONObject(i) ?: return@mapNotNull null
-            val path = c.strOrNull("path") ?: return@mapNotNull null
-            FileChange(path, c.strOrNull("before"), c.strOrNull("after"))
+        val arr = o.getJSONArray("changes")
+        fun original(c: JSONObject, key: String): String? {
+            require(c.has(key))
+            if (c.isNull(key)) return null
+            require(c.get(key) is String)
+            return c.getString(key) // 原文的首尾空白也是回滚的一部分
         }
+        val changes = (0 until arr.length()).map { i ->
+            val c = arr.getJSONObject(i)
+            FileChange(checkNotNull(c.strOrNull("path")), original(c, "before"), original(c, "after"))
+        }
+        check(changes.isNotEmpty() && changes.map { it.path }.distinct().size == changes.size)
         return OpRecord(
-            id = o.optString("id").ifBlank { newId() },
-            kind = o.optString("kind"),
-            label = o.optString("label"),
-            at = o.optLong("at"),
-            done = o.optBoolean("done", true),
+            id = checkNotNull(o.strOrNull("id")).checkedId(),
+            kind = o.getString("kind"),
+            label = o.getString("label"),
+            at = o.getLong("at"),
+            done = o.getBoolean("done"),
             changes = changes,
         )
     }
 
-    /** 原子写纯文本：undo 的快照是完整 JSON 文本，不需要过 normalize / rev */
     private fun writeRaw(f: File, text: String): Boolean = writeRawAtomic(f, text)
 }
