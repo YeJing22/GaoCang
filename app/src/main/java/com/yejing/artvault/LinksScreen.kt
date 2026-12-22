@@ -726,6 +726,7 @@ fun LinksScreen(
         when (kindTab) {
             KindFilter.All -> mergedLinks
             KindFilter.Artwork -> mergedLinks.filter { it.art.kind == ArtKind.Artwork }
+            KindFilter.Showcase -> mergedLinks.filter { it.art.kind == ArtKind.Artwork || it.art.starred }
             KindFilter.NonArt -> mergedLinks.filter { it.art.kind == ArtKind.NonArt }
         }
     }

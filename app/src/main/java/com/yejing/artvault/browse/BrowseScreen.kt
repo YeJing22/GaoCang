@@ -231,6 +231,7 @@ fun BrowseScreen(
         if (filter.kind != KindFilter.Artwork) {
             when (filter.kind) {
                 KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
+                KindFilter.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
                 KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
                 KindFilter.All -> arts
             }

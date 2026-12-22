@@ -517,6 +517,7 @@ private fun Root(
     var completedBatch by remember(libraryKey) { mutableStateOf<Set<String>?>(null) }
     var convertTargets by remember(libraryKey) { mutableStateOf<List<Art>?>(null) }
     var showFilter by remember { mutableStateOf(false) }
+    var filterInitialPage by remember { mutableIntStateOf(0) }
     var editId by remember { mutableStateOf<String?>(null) }
     /** 多选模式（由稿库页自己维护选择集，这里只负责藏底栏和 FAB）*/
     var selecting by remember { mutableStateOf(false) }
@@ -2588,12 +2589,25 @@ private fun Root(
                     draft.results(ctx, s, names!!, searchSource)
                 }
                 val ocrCount = remember(s.arts, visionTick) { VisionOcr.indexedCount(ctx, s.arts) }
-                val tagCount = remember(s.root, s.arts, visionTick) { VisionTagger.indexedCount(ctx, s.root, s.arts) }
                 SearchScreen(
-                    query = draft.filter.query,
-                    hasFilters = !draft.filter.isEmpty,
-                    onApply = ::applySearch,
-                    onQuery = { draft = draft.copy(filter = draft.filter.copy(query = it)) },
+                    filter = draft.filter,
+                    onFilter = { draft = draft.copy(filter = it) },
+                    onPage = { page ->
+                        filterInitialPage = page
+                        showFilter = true
+                    },
+                    onReset = {
+                        draft = QueryDraft(
+                            filter = Filter(kind = draft.filter.kind, sort = draft.filter.sort),
+                            colorId = null,
+                            batchOnly = false,
+                        )
+                    },
+                    tax = s.tax,
+                    artists = s.artists,
+                    tags = s.tags,
+                    folders = s.folders,
+                    presets = presets,
                     results = searchResults,
                     lib = s.lib,
                     columns = columns,
@@ -2608,8 +2622,12 @@ private fun Root(
                             }
                         }
                     },
-                    onOpenFilter = { showFilter = true },
+                    onOpenFilter = {
+                        filterInitialPage = 0
+                        showFilter = true
+                    },
                     onClose = { closeSearch() },
+                    onApply = ::applySearch,
                     history = searchHistory,
                     onSubmitQuery = { q -> searchHistory = prefs.addSearchHistory(q) },
                     onClearHistory = {
@@ -2620,7 +2638,6 @@ private fun Root(
                     onSelectColor = { draft = draft.copy(colorId = it) },
                     colorIndexing = colorIndexing,
                     ocrIndexedCount = ocrCount,
-                    tagIndexedCount = tagCount,
                     onOpenVisionIndex = { showVisionIndex = true },
                 )
                 BackHandler { closeSearch() }
@@ -2900,6 +2917,7 @@ private fun Root(
                     lockFolder = fv != null,
                     lockedKind = lockedKind,
                     hideKind = fv != null,
+                    initialPage = filterInitialPage,
                     init = if (fv != null) {
                         val locked = fv.folderId ?: UNSORTED_FOLDER
                         folderFilter ?: Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork)

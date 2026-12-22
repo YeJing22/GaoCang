@@ -148,7 +148,9 @@ object FilterPresets {
             o.put("roleIds", JSONArray().apply { f.roleIds.forEach { put(it) } })
             o.put("excludedRoleIds", JSONArray().apply { f.excludedRoleIds.forEach { put(it) } })
             o.put("roleMode", f.roleMode.name)
+            if (f.excludePets) o.put("excludePets", true)
             o.put("tags", JSONArray().apply { f.tags.forEach { put(it) } })
+            if (f.matchAllTags) o.put("matchAllTags", true)
             o.put("excludedTags", JSONArray().apply { f.excludedTags.forEach { put(it) } })
             o.put("gaps", JSONArray().apply { f.gaps.forEach { put(it.name) } })
             o.put("query", f.query)
@@ -191,7 +193,9 @@ object FilterPresets {
             roleIds = o.optJSONArray("roleIds").toStringList().toSet(),
             excludedRoleIds = o.optJSONArray("excludedRoleIds").toStringList().toSet(),
             roleMode = roleMode,
+            excludePets = o.optBoolean("excludePets"),
             tags = o.optJSONArray("tags").toStringList().toSet(),
+            matchAllTags = o.optBoolean("matchAllTags"),
             excludedTags = o.optJSONArray("excludedTags").toStringList().toSet(),
             gaps = gaps,
             query = o.strOrNull("query").orEmpty(),

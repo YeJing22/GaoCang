@@ -1,368 +1,481 @@
 package com.yejing.artvault.browse
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yejing.artvault.Art
-import com.yejing.artvault.CHigh
-import com.yejing.artvault.CardBg
-import com.yejing.artvault.Ink
-import com.yejing.artvault.Library
-import com.yejing.artvault.Muted
-import com.yejing.artvault.OnMid
-import com.yejing.artvault.Outline
-import com.yejing.artvault.OutlineSoft
-import com.yejing.artvault.Paper
-import com.yejing.artvault.Space
-import com.yejing.artvault.T
-import com.yejing.artvault.VisionColor
-import com.yejing.artvault.Warn
-import com.yejing.artvault.Accent
-import com.yejing.artvault.AccentC
-import com.yejing.artvault.ui.component.ArtCard
-import com.yejing.artvault.ui.component.ChipPill
-import com.yejing.artvault.ui.component.EmptyState
+import coil.compose.AsyncImage
+import com.yejing.artvault.*
+import com.yejing.artvault.Role
+import com.yejing.artvault.ui.component.*
 
-/**
- * 全屏搜索态（R3c2）。
- *
- * 为什么独立成一页，而不是在筛选面板里放个输入框：
- * 点搜索框时人是**想打字**的——键盘要立刻出来、光标要已经在闪。
- * 而筛选面板是个「勾条件」的地方，从它那儿进搜索，等于每次都先看一堆和自己无关的选项。
- *
- * 只负责关键词；价格、日期、世界观这些仍然在筛选面板里（[onOpenFilter] 进）。
- * 这样这一页就能做到「点开即输入」。
- */
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MatchModeRow(mode: RoleMode, excluding: Boolean, change: (RoleMode?) -> Unit) {
+    MatchControls(
+        listOf("同框 AND", "任一 OR", "仅所选"),
+        RoleMode.entries.indexOf(mode),
+        excluding,
+        setOperator = { change(RoleMode.entries[it]) },
+        toggleExclusion = { change(if (excluding) mode else null) },
+    )
+}
+
+internal fun Filter.pickRole(role: Role, exclude: Boolean): Filter {
+    val (included, excluded) = toggleIncludeExclude(role.id, !exclude, roleIds, excludedRoleIds)
+    return copy(
+        roleIds = included,
+        excludedRoleIds = excluded,
+        excludePets = excludePets && !(role.pet && role.id in included),
+    )
+}
+
+@Composable
+internal fun RolePortrait(tax: Taxonomy, role: Role, modifier: Modifier = Modifier) {
+    val file = tax.avatarFile(role)
+    Box(modifier.clip(CircleShape).background(AccentC), contentAlignment = Alignment.Center) {
+        Text(role.name.take(1), color = Accent, style = T.title)
+        if (file != null) {
+            AsyncImage(
+                model = rememberFileImageModel(file),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().background(CardBg),
+                contentScale = ContentScale.Crop,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoleTile(role: Role, tax: Taxonomy, f: Filter, click: () -> Unit) {
+    val included = role.id in f.roleIds
+    val excluded = role.id in f.excludedRoleIds
+    val color = if (excluded) Warn else if (included) Accent else OnMid
+    Column(
+        Modifier
+            .width(62.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .semantics(mergeDescendants = true) {
+                selected = included || excluded
+                stateDescription = when {
+                    excluded -> "排除"
+                    included -> "包含"
+                    else -> "未选"
+                }
+            }
+            .clickable(onClick = click)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            RolePortrait(
+                tax,
+                role,
+                Modifier
+                    .size(48.dp)
+                    .border(2.dp, if (included || excluded) color else Color.Transparent, CircleShape)
+                    .padding(3.dp),
+            )
+            if (included || excluded) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(17.dp)
+                        .background(color, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(if (excluded) Mark.Cross else Mark.Check, Ink, 13.dp)
+                }
+            }
+        }
+        Text(
+            role.name,
+            style = T.micro,
+            color = color,
+            softWrap = false,
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        )
+    }
+}
+
 @Composable
 fun SearchScreen(
-    query: String,
-    onQuery: (String) -> Unit,
+    filter: Filter,
+    onFilter: (Filter) -> Unit,
+    onPage: (Int) -> Unit,
+    onReset: () -> Unit,
+    tax: Taxonomy,
+    artists: ArtistBook,
+    tags: TagBook,
+    folders: FolderBook,
+    presets: List<FilterPreset>,
     results: List<Art>,
     lib: Library,
-    columns: Int = 3,
-    scopeLabel: String? = null,
-    onClearScope: (() -> Unit)? = null,
+    columns: Int,
+    scopeLabel: String?,
+    onClearScope: (() -> Unit)?,
     onOpen: (Int) -> Unit,
     onOpenFilter: () -> Unit,
     onClose: () -> Unit,
     onApply: () -> Unit,
-    hasFilters: Boolean,
-    history: List<String> = emptyList(),
-    onSubmitQuery: (String) -> Unit = {},
-    onClearHistory: () -> Unit = {},
-    selectedColorId: String? = null,
-    onSelectColor: (String?) -> Unit = {},
-    colorIndexing: Boolean = false,
-    ocrIndexedCount: Int = 0,
-    tagIndexedCount: Int = 0,
-    onOpenVisionIndex: () -> Unit = {},
+    history: List<String>,
+    onSubmitQuery: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    selectedColorId: String?,
+    onSelectColor: (String?) -> Unit,
+    colorIndexing: Boolean,
+    ocrIndexedCount: Int,
+    onOpenVisionIndex: () -> Unit,
 ) {
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focus = remember { FocusRequester() }
-    val gridState = rememberLazyGridState()
-    val activeSwatch = remember(selectedColorId) { VisionColor.swatchById(selectedColorId) }
-    val hasCondition = hasFilters || query.isNotBlank() || activeSwatch != null
-
-    LaunchedEffect(query, selectedColorId, hasFilters, columns, scopeLabel) {
-        gridState.scrollToItem(0)
+    val focus = LocalFocusManager.current
+    var excluding by remember { mutableStateOf(false) }
+    var showPets by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf(false) }
+    val people = remember(tax.roles) { tax.roles.filterNot { it.pet } }
+    val pets = remember(tax.roles) { tax.roles.filter { it.pet } }
+    val query = filter.query
+    fun submit() {
+        if (query.isNotBlank()) onSubmitQuery(query.trim())
+        focus.clearFocus()
     }
-
-    // 进来就聚焦：键盘弹起 + 光标闪烁。这一下决定了它「像不像搜索」。
-    LaunchedEffect(Unit) {
-        if (selectedColorId == null) {
-            focus.requestFocus()
-            keyboard?.show()
-        }
+    fun clear() {
+        onReset()
+        excluding = false
+        preview = false
+        focus.clearFocus()
     }
+    val rolePicker: (Role) -> Unit = { onFilter(filter.pickRole(it, excluding)) }
 
-    Column(Modifier.fillMaxSize().background(Ink).imePadding()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val fieldModifier = Modifier
-                .weight(1f)
-                .height(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardBg)
-                .border(1.dp, Outline, RoundedCornerShape(12.dp))
+    Column(Modifier.fillMaxSize().background(Ink).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+            Tool(Mark.Arrow, "退出搜索", click = onClose)
             Row(
-                fieldModifier.padding(horizontal = 12.dp),
+                Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(CardBg)
+                    .padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text("搜 标题 / 画师 / 角色 / 图上文字 / 画面内容", style = T.bodySm, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQuery,
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = SolidColor(Accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (query.isNotBlank()) onSubmitQuery(query)
-                            keyboard?.hide()
-                        }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    )
-                }
+                Glyph(Mark.Search, Accent, 19.dp)
+                BasicTextField(
+                    value = query,
+                    onValueChange = {
+                        onFilter(filter.copy(query = it))
+                        preview = it.isNotBlank()
+                    },
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    textStyle = T.bodySm.copy(color = Paper),
+                    cursorBrush = SolidColor(Accent),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        submit()
+                        preview = true
+                    }),
+                    decorationBox = { field ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isBlank()) Text("角色、画师、标签或文字", style = T.bodySm, color = Muted)
+                            field()
+                        }
+                    },
+                )
                 if (query.isNotEmpty()) {
-                    Spacer(Modifier.width(Space.xs))
+                    Tool(Mark.Cross, "清除文字") {
+                        onFilter(filter.copy(query = ""))
+                        preview = false
+                    }
+                }
+            }
+            Tool(Mark.Filter, "全部筛选") {
+                focus.clearFocus()
+                onOpenFilter()
+            }
+        }
+        SearchCriteria(filter, tax, artists, folders, scopeLabel, onClearScope, selectedColorId, onSelectColor, onFilter)
+        if (preview) {
+            if (query.isNotBlank()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tax.roles.filter { it.name.contains(query.trim(), true) }.take(3).forEach { role ->
+                        StudioChoice(role.name, role.id in filter.roleIds) {
+                            onFilter(filter.pickRole(role, excluding).copy(query = ""))
+                            focus.clearFocus()
+                        }
+                    }
+                    artists.all.filter { listOf(it.name).plus(it.aliases).any { n -> n.contains(query.trim(), true) } }
+                        .take(3).forEach { artist ->
+                            StudioChoice("画师 · " + artist.name, filter.artistId == artist.id) {
+                                onFilter(filter.copy(artistId = artist.id, query = ""))
+                                focus.clearFocus()
+                            }
+                        }
+                    tags.all.filter { t -> (t.aliases + t.name).any { it.contains(query.trim(), true) } }
+                        .take(3).forEach { tag ->
+                            StudioChoice("#" + tag.name, tag.name in filter.tags) {
+                                onFilter(
+                                    filter.copy(
+                                        tags = filter.tags + tag.name,
+                                        excludedTags = filter.excludedTags - tag.name,
+                                        query = "",
+                                    )
+                                )
+                                focus.clearFocus()
+                            }
+                        }
+                }
+            }
+            val grid = rememberLazyGridState()
+            LaunchedEffect(filter, selectedColorId, scopeLabel) { grid.scrollToItem(0) }
+            if (results.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(if (colorIndexing) "匹配颜色中…" else "没有符合条件的作品", style = T.body, color = Muted)
+                }
+            } else {
+                LazyVerticalGrid(
+                    GridCells.Fixed(columns),
+                    state = grid,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    itemsIndexed(results, key = { _, art -> art.id }) { i, art ->
+                        ArtCard(art, lib, onClick = { submit(); onOpen(i) })
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(14.dp, 8.dp, 14.dp, 20.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("角色", color = Paper, style = T.titleSm, modifier = Modifier.weight(1f))
+                        if (pets.isNotEmpty()) {
+                            Text(
+                                if (showPets) "收起附属" else "展开附属",
+                                color = Accent,
+                                style = T.label,
+                                modifier = Modifier.clickable { showPets = !showPets }.padding(8.dp),
+                            )
+                        }
+                        Text(
+                            "按世界观",
+                            color = OnMid,
+                            style = T.label,
+                            modifier = Modifier.clickable { onPage(1) }.padding(8.dp),
+                        )
+                    }
+                    MatchModeRow(filter.roleMode, excluding) { next ->
+                        excluding = next == null
+                        if (next != null) onFilter(filter.copy(roleMode = next))
+                    }
+                }
+                item {
+                    PortraitGrid(people, tax, filter, rolePicker)
+                }
+                if (pets.isNotEmpty()) item {
+                    val petIds = pets.mapTo(hashSetOf()) { it.id }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onFilter(
+                                    filter.copy(
+                                        excludePets = !filter.excludePets,
+                                        roleIds = if (!filter.excludePets) filter.roleIds - petIds else filter.roleIds,
+                                    )
+                                )
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("不含附属角色", style = T.bodySm, color = OnMid, modifier = Modifier.weight(1f))
+                        CompactSwitch(filter.excludePets)
+                    }
+                    if (showPets) PortraitGrid(pets, tax, filter, rolePicker)
+                }
+                item {
+                    HairLine(color = OutlineSoft)
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("画师与日期" to 0, "标签" to 2, "高级筛选" to 3).forEach { (label, page) ->
+                            StudioChoice(label, false, Modifier.weight(1f)) { onPage(page) }
+                        }
+                    }
+                }
+                if (presets.isNotEmpty()) item {
+                    Text("常用组合", style = T.titleSm, color = Paper)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        presets.forEach { p ->
+                            StudioChoice(p.name, filter.copy(sort = Sort()) == p.filter.copy(sort = Sort())) {
+                                onFilter(p.filter.copy(sort = filter.sort))
+                                excluding = false
+                            }
+                        }
+                    }
+                }
+                if (history.isNotEmpty()) item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("最近搜索", style = T.titleSm, color = Paper, modifier = Modifier.weight(1f))
+                        Text(
+                            "清空",
+                            style = T.label,
+                            color = Muted,
+                            modifier = Modifier.clickable(onClick = onClearHistory).padding(8.dp),
+                        )
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        history.forEach { h ->
+                            StudioChoice(h, false) {
+                                onFilter(filter.copy(query = h))
+                                preview = true
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text(if (colorIndexing) "正在匹配颜色…" else "颜色", style = T.titleSm, color = Paper)
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+                        VisionColor.PRESET_SWATCHES.forEach { sw ->
+                            val chosen = selectedColorId == sw.id
+                            Box(
+                                Modifier
+                                    .size(43.dp)
+                                    .semantics {
+                                        contentDescription = sw.label
+                                        selected = chosen
+                                    }
+                                    .clickable { onSelectColor(if (chosen) null else sw.id) }
+                                    .padding(4.dp)
+                                    .border(if (chosen) 2.dp else 1.dp, if (chosen) Accent else Outline, CircleShape)
+                                    .padding(4.dp)
+                                    .background(Color(sw.rgb or 0xFF000000.toInt()), CircleShape),
+                            )
+                        }
+                    }
                     Text(
-                        "×",
-                        style = T.titleSm,
-                        color = Muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { onQuery("") }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        if (ocrIndexedCount == 0) "建立图片文字索引 ›" else "管理文字与颜色索引 ›",
+                        color = Accent,
+                        style = T.bodySm,
+                        modifier = Modifier.clickable(onClick = onOpenVisionIndex).padding(vertical = 9.dp),
                     )
                 }
             }
-            Spacer(Modifier.width(Space.s))
-            Text(
-                "筛选",
-                style = T.label,
-                color = Muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onOpenFilter)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            )
-            Spacer(Modifier.width(Space.xxs))
-            Text(
-                "取消",
-                style = T.label,
-                color = Paper,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            )
         }
-
-        // ── 色卡找图条 ──
+        HairLine(color = OutlineSoft)
         Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("色卡", style = T.micro, color = Muted)
-            VisionColor.PRESET_SWATCHES.forEach { sw ->
-                val selected = sw.id == selectedColorId
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) AccentC else CardBg)
-                        .border(
-                            if (selected) 1.2.dp else 0.8.dp,
-                            if (selected) Accent else OutlineSoft,
-                            RoundedCornerShape(50),
-                        )
-                        .clickable {
-                            keyboard?.hide()
-                            onSelectColor(if (selected) null else sw.id)
-                        }
-                        .padding(start = 5.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(Color(sw.rgb))
-                            .border(0.6.dp, Outline, CircleShape),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        sw.label,
-                        style = T.micro,
-                        color = if (selected) Accent else OnMid,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
+            Text("重置", style = T.bodySm, color = OnMid, modifier = Modifier.clickable { clear() }.padding(10.dp))
+            StudioChoice(if (preview) "改条件" else "预览", false) {
+                preview = !preview
+                focus.clearFocus()
             }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val scopePrefix = scopeLabel?.let { "$it · " } ?: "全库 · "
-            Text(
-                when {
-                    colorIndexing -> "正在建立色卡索引…"
-                    !hasCondition -> "${scopePrefix}输入关键词或点选色卡开始搜索"
-                    results.isEmpty() -> "${scopePrefix}没有匹配的稿件"
-                    activeSwatch != null -> "${scopePrefix}按「${activeSwatch.label}」匹配 ${results.size} 件"
-                    else -> "${scopePrefix}${results.size} 件符合条件"
-                },
-                style = T.micro,
-                color = if (hasCondition && results.isEmpty() && !colorIndexing) Warn else Muted,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                when {
-                    ocrIndexedCount > 0 && tagIndexedCount > 0 ->
-                        "视觉索引（字$ocrIndexedCount·标$tagIndexedCount）›"
-                    ocrIndexedCount > 0 -> "视觉索引（字$ocrIndexedCount）›"
-                    tagIndexedCount > 0 -> "视觉索引（标$tagIndexedCount）›"
-                    else -> "视觉索引 ›"
-                },
-                style = T.micro,
-                color = Accent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(CHigh)
-                    .clickable {
-                        keyboard?.hide()
-                        onOpenVisionIndex()
-                    }
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
-            )
-        }
-
-        if (!colorIndexing) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(Space.s),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ChipPill("应用到稿库 · ${results.size} 件", selected = true) {
-                    if (query.isNotBlank()) onSubmitQuery(query)
-                    onApply()
-                }
-                if (scopeLabel != null && onClearScope != null) {
-                    ChipPill("搜全库", onClick = onClearScope)
-                }
-                if (activeSwatch != null) {
-                    ChipPill("退出相似度", onClick = { onSelectColor(null) })
-                }
-            }
-        }
-        if (!hasCondition && history.isNotEmpty()) {
-            Column(
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Accent)
+                    .clickable {
+                        submit()
+                        onApply()
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("最近搜索", style = T.micro, color = Muted)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "清空",
-                        style = T.micro,
-                        color = Muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onClearHistory)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                Text("查看 ${results.size} 件", color = OnAccent, style = T.bodySm, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchCriteria(
+    f: Filter,
+    tax: Taxonomy,
+    artists: ArtistBook,
+    folders: FolderBook,
+    scope: String?,
+    clearScope: (() -> Unit)?,
+    color: String?,
+    setColor: (String?) -> Unit,
+    update: (Filter) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box {
+            StudioChoice(f.kind.label + " ▾", true) { menu = true }
+            androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Ink) {
+                listOf(KindFilter.Artwork, KindFilter.Showcase, KindFilter.NonArt, KindFilter.All).forEach { kind ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = {
+                            Text(if (kind == KindFilter.Showcase) "展厅 · 稿件与星标副库" else kind.label)
+                        },
+                        onClick = {
+                            menu = false
+                            update(f.copy(kind = kind))
+                        },
                     )
-                }
-                Spacer(Modifier.height(Space.xs))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    history.forEach { h ->
-                        ChipPill(h) {
-                            onQuery(h)
-                            onSubmitQuery(h)
-                        }
-                    }
                 }
             }
         }
+        CriteriaStrip(
+            f,
+            tax,
+            artists,
+            folders,
+            color,
+            { setColor(null) },
+            update,
+            modifier = Modifier.weight(1f).padding(start = 6.dp),
+            showQuery = false,
+        ) {
+            if (scope != null && clearScope != null) StudioChoice("$scope ×", true, onClick = clearScope)
+        }
+    }
+}
 
-        if (results.isEmpty()) {
-            EmptyState(
-                title = when {
-                    colorIndexing -> "正在提取色卡…"
-                    !hasCondition -> "搜点什么"
-                    else -> "没找到"
-                },
-                sub = when {
-                    colorIndexing -> "首次使用色卡找图会自动为缩略图建立本地颜色索引，只需几秒"
-                    !hasCondition -> "支持标题、画师、角色、标签与图上文字（OCR），也可点上方色卡按颜色找图"
-                    else -> "换个词或色卡试试，或者去筛选里放宽条件"
-                },
-                action = null,
-                onAction = {},
-            )
-        } else {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(columns.coerceIn(2, 4)),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(results, key = { it.id }) { a ->
-                    ArtCard(
-                        art = a,
-                        lib = lib,
-                        onClick = {
-                            if (query.isNotBlank()) onSubmitQuery(query)
-                            onOpen(results.indexOfFirst { it.id == a.id })
-                        },
-                        onLongClick = null,
-                    )
+@Composable
+internal fun PortraitGrid(roles: List<Role>, tax: Taxonomy, filter: Filter, choose: (Role) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cols = (maxWidth / 72.dp).toInt().coerceIn(3, 6)
+        Column {
+            roles.chunked(cols).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { role ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            RoleTile(role, tax, filter) { choose(role) }
+                        }
+                    }
+                    repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

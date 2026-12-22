@@ -42,10 +42,15 @@ const val SELF_MADE_ARTIST = "__self_made__"
 enum class RoleMode(val short: String, val hint: String) {
     And("同框", "都要出现"),
     Or("任一", "出现其一"),
+    Only("仅所选", "不含其他主角色"),
     ;
 
-    /** 点一下切到下一种（两态循环） */
-    fun next(): RoleMode = if (this == And) Or else And
+    /** 点一下切到下一种（三态循环） */
+    fun next(): RoleMode = when (this) {
+        And -> Or
+        Or -> Only
+        Only -> And
+    }
 }
 
 /** 排序字段。方向由 [Sort.dir] 决定，同一个字段点第二次就翻转。 */
@@ -91,11 +96,20 @@ data class Sort(val key: SortKey = SortKey.Received, val dir: SortDir = SortDir.
  */
 const val UNSORTED_FOLDER = ""
 
-/** 稿件类型筛选维度。默认只看稿件，搜索结果默认排除非稿件 */
+/** 稿件类型筛选维度。默认只看稿件，搜索结果默认排除副库非稿件 */
 enum class KindFilter(val label: String) {
     Artwork("稿件"),
-    NonArt("非稿件"),
+    Showcase("展厅"),
+    NonArt("副库"),
     All("全部"),
+    ;
+
+    fun accepts(art: Art): Boolean = when (this) {
+        Artwork -> art.kind == ArtKind.Artwork
+        Showcase -> art.kind == ArtKind.Artwork || art.starred
+        NonArt -> art.kind == ArtKind.NonArt
+        All -> true
+    }
 }
 
 /** 图库首屏三视角：稿件（默认） · 参考（常用参考 + 关联设定） · 展厅（稿件 + 星标非稿件） */
@@ -231,9 +245,13 @@ data class Filter(
     val roleIds: Set<String> = emptySet(),
     /** 排除角色：稿件只要包含其中任意一个角色就不展示 */
     val excludedRoleIds: Set<String> = emptySet(),
-    /** 多角色时：同框（都要出现）还是任一（出现其一） */
+    /** 多角色时：同框（都要出现）、任一（出现其一）、仅所选（不含其他主角色，附属不占人数） */
     val roleMode: RoleMode = RoleMode.And,
+    /** 严格无附属：排除所有带附属角色的作品（若已明确包含某位附属，则不排除该附属） */
+    val excludePets: Boolean = false,
     val tags: Set<String> = emptySet(),
+    /** 多标签时：true = 全含（AND），false = 任一（OR） */
+    val matchAllTags: Boolean = false,
     /** 排除标签：稿件只要命中其中任意一个标签就不展示 */
     val excludedTags: Set<String> = emptySet(),
     /** 待整理：勾中的缺口任意一项命中即保留 */
@@ -260,6 +278,7 @@ data class Filter(
             excludedFolderIds.isNotEmpty(),
             roleIds.isNotEmpty(),
             excludedRoleIds.isNotEmpty(),
+            excludePets,
             tags.isNotEmpty(),
             excludedTags.isNotEmpty(),
             gaps.isNotEmpty(),
@@ -283,6 +302,7 @@ data class Filter(
     ): List<Art> {
         var out = when (kind) {
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
+            KindFilter.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
             KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
             KindFilter.All -> arts
         }
@@ -305,11 +325,29 @@ data class Filter(
             }
         }
 
+        val petIds = if (roleMode == RoleMode.Only || excludePets) {
+            tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id }
+        } else {
+            emptySet()
+        }
+        val selectedPets = if (petIds.isEmpty()) emptySet() else roleIds.intersect(petIds)
+
         if (roleIds.isNotEmpty()) {
+            val selectedMain = roleIds - petIds
             out = when (roleMode) {
                 // 同框：这几个角色必须同时出现在这个槽里（双人图 / 群像）
                 RoleMode.And -> out.filter { a -> a.roleIds.toSet().containsAll(roleIds) }
                 RoleMode.Or -> out.filter { a -> a.roleIds.any { it in roleIds } }
+                // 仅所选：若选了主角色，则主角色集合必须恰好等于所选主角色（附属不占人数，且点名的附属须出现）；
+                // 若只选了附属角色，则不限制主角色（同「同框」效果）
+                RoleMode.Only -> if (selectedMain.isNotEmpty()) {
+                    out.filter { a ->
+                        val rs = a.roleIds.toSet()
+                        (rs - petIds) == selectedMain && rs.containsAll(selectedPets)
+                    }
+                } else {
+                    out.filter { a -> a.roleIds.toSet().containsAll(selectedPets) }
+                }
             }
         }
 
@@ -317,8 +355,15 @@ data class Filter(
             out = out.filter { a -> a.roleIds.none { it in excludedRoleIds } }
         }
 
+        if (excludePets && petIds.isNotEmpty()) {
+            out = out.filter { a -> a.roleIds.none { it in petIds && it !in selectedPets } }
+        }
+
         if (tags.isNotEmpty()) {
-            out = out.filter { a -> names.tagsOf(a.tagIds).any { it in tags } }
+            out = out.filter { a ->
+                val actual = names.tagsOf(a.tagIds)
+                if (matchAllTags) actual.containsAll(tags) else actual.any { it in tags }
+            }
         }
 
         if (excludedTags.isNotEmpty()) {

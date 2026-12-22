@@ -1,5 +1,11 @@
 package com.yejing.artvault.browse
 
+import androidx.compose.foundation.horizontalScroll
+import com.yejing.artvault.ui.component.*
+import com.yejing.artvault.SettingRow
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -169,6 +175,7 @@ fun FilterSheet(
     hideKind: Boolean = false,
     countMatches: ((Filter) -> Int)? = null,
     transientScope: Boolean = false,
+    initialPage: Int = 0,
     onApply: (Filter) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -186,6 +193,8 @@ fun FilterSheet(
     var presetMenuTarget by remember { mutableStateOf<FilterPreset?>(null) }
     var renamingPreset by remember { mutableStateOf<FilterPreset?>(null) }
     var renamePresetInput by remember { mutableStateOf("") }
+    var editorGeneration by remember { mutableIntStateOf(0) }
+    var matchAllTags by remember { mutableStateOf(init.matchAllTags) }
     var ruleGroups by remember { mutableStateOf(init.ruleGroups) }
 
     var worldId by remember { mutableStateOf(init.worldId) }
@@ -199,6 +208,7 @@ fun FilterSheet(
     var excludedRoleIds by remember { mutableStateOf(init.excludedRoleIds) }
     var roleIncludeMode by remember { mutableStateOf(true) }
     var roleMode by remember { mutableStateOf(init.roleMode) }
+    var excludePets by remember { mutableStateOf(init.excludePets) }
     // 叫 selTags：tags 是 TagBook 参数名，别遮住它
     var selTags by remember { mutableStateOf(init.tags) }
     var excludedTags by remember { mutableStateOf(init.excludedTags) }
@@ -223,6 +233,7 @@ fun FilterSheet(
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
             KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
             KindFilter.All -> arts
+            KindFilter.Showcase -> arts.filter { KindFilter.Showcase.accepts(it) }
         }
     }
     val tags0 = remember(kindScoped, tags) { tagPool(kindScoped, tags) }
@@ -253,13 +264,15 @@ fun FilterSheet(
     }
 
     fun draft() = Filter(
-        worldId = if (lockedKind != null) null else worldId,
+        worldId = worldId,
         artistId = if (effectiveKind == KindFilter.NonArt) null else artistId,
         folderId = if (lockFolder) init.folderId else folderId,
         excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
-        roleIds = if (lockedKind != null) emptySet() else roleIds,
-        excludedRoleIds = if (lockedKind != null) emptySet() else excludedRoleIds,
+        roleIds = roleIds,
+        excludedRoleIds = excludedRoleIds,
         roleMode = roleMode,
+        excludePets = excludePets,
+        matchAllTags = matchAllTags,
         tags = selTags,
         excludedTags = excludedTags,
         gaps = gaps,
@@ -274,20 +287,19 @@ fun FilterSheet(
         sort = init.sort,
     )
 
-    val scopeTotal = kindScoped.size
     val currentDraft = draft()
     val count = remember(
         countMatches, arts, worldId, artistId, folderId, excludedFolderIds,
-        roleIds, excludedRoleIds, roleMode, selTags, excludedTags, gaps, query,
+        roleIds, excludedRoleIds, roleMode, excludePets, matchAllTags, selTags, excludedTags, gaps, query,
         priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind, ruleGroups,
     ) {
         countMatches?.invoke(currentDraft) ?: currentDraft.apply(arts, names, tax, tagBook = tags).size
     }
 
-    val tabs = listOf("基础", "角色", "标签", "高级")
-    val pager = rememberPagerState { tabs.size }
+    val tabs = listOf("条件", "角色", "标签", "高级")
+    val pager = rememberPagerState(initialPage = initialPage.coerceIn(tabs.indices)) { tabs.size }
     val modified = listOf(
-        (lockedKind == null && !hideKind && effectiveKind != KindFilter.Artwork) ||
+        (lockedKind == null && !hideKind && effectiveKind != init.kind) ||
             starredOnly ||
             gaps.isNotEmpty() ||
             (!lockFolder && (folderId != null || excludedFolderIds.isNotEmpty())) ||
@@ -297,7 +309,7 @@ fun FilterSheet(
             dateFrom.isNotBlank() ||
             dateTo.isNotBlank() ||
             query.isNotBlank(),
-        lockedKind == null && (worldId != null || roleIds.isNotEmpty() || excludedRoleIds.isNotEmpty()),
+        (worldId != null || roleIds.isNotEmpty() || excludedRoleIds.isNotEmpty() || excludePets),
         selTags.isNotEmpty() || excludedTags.isNotEmpty(),
         ruleGroups.any { it.rules.isNotEmpty() },
     )
@@ -306,75 +318,31 @@ fun FilterSheet(
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            // ── 顶栏 ──
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoundIconButton(GI.Close, onClick = onDismiss, background = Color.Transparent)
-                Spacer(Modifier.width(Space.xxs))
-                Column(Modifier.weight(1f)) {
-                    Text("筛选", style = T.titleSm, color = Paper)
-                    Text("$count / $scopeTotal 件符合条件", style = T.micro, color = Muted)
+            val warning = when {
+                priceMin.isNotBlank() && priceMin.toLongOrNull() == null ||
+                    priceMax.isNotBlank() && priceMax.toLongOrNull() == null -> "金额超出可查范围"
+                (currentDraft.priceMin ?: 0) > (currentDraft.priceMax ?: Long.MAX_VALUE) -> "最低价不能高于最高价"
+                dateFrom.isNotBlank() && dateTo.isNotBlank() && dateFrom > dateTo -> "起始日期不能晚于结束日期"
+                else -> null
+            }
+            PageHeading("筛选", onDismiss) {
+                Text("常用组合", style = T.bodySm, color = OnMid,
+                    modifier = Modifier.clickable { showPresetsDialog = true }.padding(10.dp))
+                if (!transientScope && warning == null && !currentDraft.isEmpty) {
+                    StudioChoice("保存", false) {
+                        presetName = FilterPresets.autoName(currentDraft, tax, tags, folders)
+                        showSaveDialog = true
+                    }
                 }
-                val canSavePreset = currentDraft.condCount > 0 && !transientScope
-                Text(
-                    "存为预设",
-                    style = T.micro,
-                    color = if (canSavePreset) Paper70 else Muted,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(CardBg)
-                        .border(1.dp, Outline, RoundedCornerShape(50))
-                        .clickable(enabled = canSavePreset) {
-                            presetName = FilterPresets.autoName(currentDraft, tax, tags, folders)
-                            showSaveDialog = true
-                        }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "重置",
-                    style = T.micro,
-                    fontWeight = FontWeight.Medium,
-                    color = Accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(AccentC)
-                        .border(1.dp, AccentC2, RoundedCornerShape(50))
-                        .clickable {
-                            onApply(Filter(kind = lockedKind ?: KindFilter.Artwork, sort = init.sort))
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
             }
-
             if (transientScope) {
-                Text(
-                    "色卡或本批范围仅临时生效，退出该范围后可保存预设",
-                    style = T.micro,
-                    color = Muted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
+                Text("仅本次范围内生效，退出该范围后可存为组合", style = T.label, color = Muted,
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 4.dp))
             }
-
-            // ── 分类页同款 42dp 撑满宽度圆角弹性分段控件 ──
-            AppSpringSegmentBar(
-                labels = tabs,
-                selectedIndex = pager.currentPage,
-                onSelect = { idx ->
-                    focus.clearFocus()
-                    scope.launch { pager.animateScrollToPage(idx) }
-                },
-                dots = modified,
-                height = 42.dp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-
+            EditionTabs(tabs, pager.targetPage, marked = modified) { index ->
+                focus.clearFocus()
+                scope.launch { pager.animateScrollToPage(index) }
+            }
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -382,8 +350,6 @@ fun FilterSheet(
             ) { page ->
                 when (page) {
                     0 -> BasicFilterPage(
-                        presetsCount = presets.size,
-                        onOpenPresets = { showPresetsDialog = true },
                         showKind = lockedKind == null && !hideKind,
                         kind = kind,
                         onKind = { kind = it },
@@ -420,19 +386,11 @@ fun FilterSheet(
                         onQuery = { query = it },
                     )
 
-                    1 -> if (lockedKind != null) {
-                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopStart) {
-                            Text("当前系统归档视图不支持按世界观或角色筛选。", style = T.bodySm, color = Muted)
-                        }
-                    } else {
+                    1 -> {
                         RoleFilterPage(
                             tax = tax,
                             worldId = worldId,
-                            onWorld = { next ->
-                                worldId = next
-                                roleIds = emptySet()
-                                excludedRoleIds = emptySet()
-                            },
+                            onWorld = { worldId = it },
                             includeMode = roleIncludeMode,
                             onIncludeMode = {
                                 focus.clearFocus()
@@ -441,8 +399,16 @@ fun FilterSheet(
                             roleIds = roleIds,
                             excludedRoleIds = excludedRoleIds,
                             roleMode = roleMode,
-                            onCycleRoleMode = { roleMode = roleMode.next() },
+                            onRoleMode = { roleMode = it },
+                            excludePets = excludePets,
+                            onWithoutPets = {
+                                excludePets = !excludePets
+                                if (excludePets) roleIds = roleIds.filterNotTo(linkedSetOf()) { id ->
+                                    tax.roles.any { it.id == id && it.pet }
+                                }
+                            },
                             onToggleRole = { rid ->
+                                if (roleIncludeMode && tax.roles.any { it.id == rid && it.pet }) excludePets = false
                                 val (inc, exc) = toggleIncludeExclude(rid, roleIncludeMode, roleIds, excludedRoleIds)
                                 roleIds = inc
                                 excludedRoleIds = exc
@@ -454,6 +420,9 @@ fun FilterSheet(
                     }
 
                     2 -> TagFilterPage(
+                        tagBook = tags,
+                        matchAllTags = matchAllTags,
+                        onAll = { matchAllTags = it },
                         tags0 = tags0,
                         groupedTags0 = groupedTags0,
                         includeMode = tagIncludeMode,
@@ -481,29 +450,48 @@ fun FilterSheet(
                         onOpenGroupAction = { gname, tagNames -> groupActionTarget = gname to tagNames },
                     )
 
-                    else -> AdvancedFilterScreen(
-                        arts = arts,
-                        baseFilter = currentDraft,
-                        tax = tax,
-                        names = names,
-                        tags = tags,
-                        onApply = { ruleGroups = it },
-                        onClose = onDismiss,
-                        embedded = true,
-                        onGroupsChange = { ruleGroups = it },
-                    )
+                    else -> androidx.compose.runtime.key(editorGeneration) {
+                        AdvancedFilterScreen(
+                            arts = arts, baseFilter = currentDraft, tax = tax, names = names, tags = tags,
+                            onApply = { ruleGroups = it }, onClose = onDismiss, embedded = true,
+                            onGroupsChange = { ruleGroups = it },
+                        )
+                    }
                 }
             }
 
-            // ── 底部固定操作栏 ──
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Ink.copy(alpha = 0.96f), Ink)))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                PrimaryButton("查看 $count 件", onClick = { onApply(draft()) }, enabled = true)
+            HairLine(color = OutlineSoft)
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 9.dp)) {
+                if (warning != null) Text(warning, color = Warn, style = T.label, modifier = Modifier.padding(bottom = 6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    StudioChoice("重置", false) {
+                        worldId = null
+                        artistId = null
+                        folderId = if (lockFolder) init.folderId else null
+                        excludedFolderIds = emptySet()
+                        roleIds = emptySet()
+                        excludedRoleIds = emptySet()
+                        roleMode = RoleMode.And
+                        excludePets = false
+                        selTags = emptySet()
+                        excludedTags = emptySet()
+                        matchAllTags = false
+                        gaps = emptySet()
+                        query = ""
+                        priceMin = ""
+                        priceMax = ""
+                        dateFrom = ""
+                        dateTo = ""
+                        starredOnly = false
+                        roleIncludeMode = true
+                        folderIncludeMode = true
+                        tagIncludeMode = true
+                        ruleGroups = emptyList()
+                        editorGeneration++
+                    }
+                    PrimaryButton("查看 $count 件", onClick = { onApply(draft()) },
+                        modifier = Modifier.weight(1f), enabled = warning == null)
+                }
             }
         }
     }
@@ -899,15 +887,13 @@ private fun buildFolderSummary(
     excludedFolderIds: Set<String>,
     folders: FolderBook,
 ): String {
-    val incLabel = folderId?.let { if (it == UNSORTED_FOLDER) "未分类" else folders.byId(it)?.name ?: "已删归档" }
+    val incLabel = folderId?.let { if (it == UNSORTED_FOLDER) "未分类" else folders.byId(it)?.name ?: "已删文件夹" }
     val excLabel = if (excludedFolderIds.isEmpty()) null else "排除 ${excludedFolderIds.size} 项"
     return listOfNotNull(incLabel, excLabel).joinToString(" · ")
 }
 
 @Composable
 private fun BasicFilterPage(
-    presetsCount: Int,
-    onOpenPresets: () -> Unit,
     showKind: Boolean,
     kind: KindFilter,
     onKind: (KindFilter) -> Unit,
@@ -949,183 +935,58 @@ private fun BasicFilterPage(
     }
 
     Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
     ) {
-        // ── 卡片 1：常规筛选与归档 ──
-        GroupedCard {
-            SelectRow(
-                title = "已存预设",
-                value = if (presetsCount > 0) "$presetsCount 个预设" else "",
-                placeholder = "暂无预设",
-                highlighted = false,
-                onClick = onOpenPresets,
-            )
-            HorizontalDivider(color = OutlineSoft)
-
-            if (showKind) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("类型", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    AppSpringSegmentBar(
-                        labels = KindFilter.entries.map { it.label },
-                        selectedIndex = KindFilter.entries.indexOf(kind),
-                        onSelect = { onKind(KindFilter.entries[it]) },
-                        height = 34.dp,
-                        modifier = Modifier.width(198.dp),
-                    )
-                }
-                HorizontalDivider(color = OutlineSoft)
+        Spacer(Modifier.height(12.dp))
+        if (showKind) {
+            val options = listOf(KindFilter.Showcase, KindFilter.Artwork, KindFilter.NonArt, KindFilter.All)
+            ChoiceTrack(options.map { it.label }, options.indexOf(kind), Modifier.fillMaxWidth()) {
+                onKind(options[it])
             }
-
-            // 只看星标（原生感滑动开关）
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleStarred)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "只看星标稿件",
-                    style = T.bodySm,
-                    color = Paper,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                CompactSwitch(checked = starredOnly)
-            }
-            HorizontalDivider(color = OutlineSoft)
-
-            SelectRow(
-                title = "待整理缺口",
-                value = gapSummary,
-                placeholder = "不限",
-                highlighted = gaps.isNotEmpty(),
-                onClick = onOpenGaps,
-            )
-            HorizontalDivider(color = OutlineSoft)
-
-            if (lockFolder) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("归档文件夹", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    Text("已锁定：$lockedFolderName", style = T.micro, color = Muted)
-                }
-            } else {
-                SelectRow(
-                    title = "归档文件夹",
-                    value = folderSummary,
-                    placeholder = "不限",
-                    highlighted = folderActive,
-                    dangerHighlight = folderExcludedOnly,
-                    onClick = onOpenFolders,
-                )
-            }
+            Spacer(Modifier.height(10.dp))
         }
-
-        // ── 卡片 2：收稿资料（画师、价格、日期、关键词） ──
-        Column {
-            Text(
-                "收稿资料",
-                style = T.micro,
-                color = Muted,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-            )
-            GroupedCard {
-                if (showArtist) {
-                    SelectRow(
-                        title = "画师",
-                        value = artistDisplay,
-                        placeholder = "不限",
-                        highlighted = artistDisplay.isNotEmpty(),
-                        onClick = onOpenArtist,
-                    )
-                    HorizontalDivider(color = OutlineSoft)
-                }
-
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("价格区间（元）", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        if (priceMin.isNotBlank() || priceMax.isNotBlank()) {
-                            Text(
-                                "清除",
-                                style = T.micro,
-                                color = Accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onClearPrice)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        NumField("最低 ¥（含 0）", priceMin, onPriceMin)
-                        Text("—", style = T.micro, color = Muted)
-                        NumField("最高 ¥", priceMax, onPriceMax)
-                    }
-                }
-                HorizontalDivider(color = OutlineSoft)
-
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("收稿日期", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        if (dateFrom.isNotBlank() || dateTo.isNotBlank()) {
-                            Text(
-                                "清除",
-                                style = T.micro,
-                                color = Accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onClearDates)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RangeDateSlot("起始日期", dateFrom, Modifier.weight(1f), onPickDateFrom, onClearDateFrom)
-                        Text("—", style = T.micro, color = Muted)
-                        RangeDateSlot("截止日期", dateTo, Modifier.weight(1f), onPickDateTo, onClearDateTo)
-                    }
-                }
-                HorizontalDivider(color = OutlineSoft)
-
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("关键词", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
-                    Field(query, onQuery, "标题 / 画师 / 标签 / 角色 / 平台 / 备注")
-                }
-            }
+        Field(query, onQuery, "标题、备注、角色或平台")
+        Spacer(Modifier.height(6.dp))
+        if (showArtist) {
+            SelectRow("画师", artistDisplay, "不限", artistDisplay.isNotBlank(), onClick = onOpenArtist)
+            HairLine(color = OutlineSoft)
         }
-        Spacer(Modifier.height(16.dp))
+        if (lockFolder) {
+            SettingRow("当前文件夹", value = lockedFolderName)
+        } else {
+            SelectRow("文件夹", folderSummary, "不限", folderActive, folderExcludedOnly, onOpenFolders)
+        }
+        HairLine(color = OutlineSoft)
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(onClick = onToggleStarred),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("只看星标", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
+            CompactSwitch(starredOnly)
+        }
+        HairLine(color = OutlineSoft)
+        Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("收稿日期", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
+            if (dateFrom.isNotEmpty() || dateTo.isNotEmpty())
+                Text("清除日期", color = Accent, style = T.label,
+                    modifier = Modifier.clickable(onClick = onClearDates).padding(vertical = 10.dp))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RangeDateSlot("从哪天", dateFrom, Modifier.weight(1f), onPickDateFrom, onClearDateFrom)
+            RangeDateSlot("到哪天", dateTo, Modifier.weight(1f), onPickDateTo, onClearDateTo)
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("价格（元）", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
+            if (priceMin.isNotBlank() || priceMax.isNotBlank()) Text("清除价格", color = Accent, style = T.label,
+                modifier = Modifier.clickable(onClick = onClearPrice).padding(vertical = 10.dp))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NumField("最低，含 0", priceMin, onPriceMin)
+            NumField("最高", priceMax, onPriceMax)
+        }
+        Spacer(Modifier.height(15.dp))
+        HairLine(color = OutlineSoft)
+        SelectRow("待整理", gapSummary, "选择缺失字段", gaps.isNotEmpty(), onClick = onOpenGaps)
+        HairLine(color = OutlineSoft)
+        Spacer(Modifier.height(26.dp))
     }
 }
 
@@ -1149,7 +1010,7 @@ private fun FolderFilterDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("归档文件夹", style = T.titleSm, color = Paper) },
+        title = { Text("文件夹", style = T.titleSm, color = Paper) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AppSpringSegmentBar(
@@ -1273,152 +1134,69 @@ private fun RoleFilterPage(
     roleIds: Set<String>,
     excludedRoleIds: Set<String>,
     roleMode: RoleMode,
-    onCycleRoleMode: () -> Unit,
+    onRoleMode: (RoleMode) -> Unit,
+    excludePets: Boolean,
+    onWithoutPets: () -> Unit,
     onToggleRole: (String) -> Unit,
     onClearCurrentMode: () -> Unit,
 ) {
     var worldDialogOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var collapsed by remember { mutableStateOf(emptySet<String?>()) }
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-
-    val baseRoles = remember(worldId, tax.roles) {
-        if (worldId == null) tax.roles else tax.rolesOf(worldId)
+    var showPets by rememberSaveable { mutableStateOf(false) }
+    val roles = remember(tax.roles, tax.worlds, query) {
+        // A work can feature guests from any world. The work's own world is an independent filter.
+        roleGroups(tax.roles, tax.worlds, null, query)
     }
-    val groups = remember(baseRoles, tax.worlds, query) {
-        roleGroups(baseRoles, tax.worlds, null, query)
-    }
-    val worlds = remember(tax.worlds) { tax.worlds.map { it.id to it.name } + (null to "未归入世界观") }
-    val hasCurPicked = if (includeMode) roleIds.isNotEmpty() else excludedRoleIds.isNotEmpty()
-    val showRoleMode = includeMode && roleIds.isNotEmpty()
-
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = listState) {
-        item(key = "world-selector") {
-            GroupedCard {
-                SelectRow(
-                    title = "世界观",
-                    value = tax.worlds.firstOrNull { it.id == worldId }?.name.orEmpty(),
-                    placeholder = "全部世界观",
-                    highlighted = worldId != null,
-                    onClick = { worldDialogOpen = true },
-                )
-            }
-            Spacer(Modifier.height(10.dp))
+    val chosen = Filter(roleIds = roleIds, excludedRoleIds = excludedRoleIds)
+    val pets = roles.values.flatten().filter { it.pet }
+    val grouped = (tax.worlds.map { it.id to it.name } + (null to "未归入世界观"))
+        .mapNotNull { (id, label) ->
+            roles[id]?.filterNot { it.pet }?.takeIf { it.isNotEmpty() }?.let { label to it }
         }
-        // 吸顶控制区：高度完全恒定，勾选首项零跳动
-        stickyHeader(key = "role-mode") {
-            Column(
-                Modifier.fillMaxWidth().background(Ink).padding(top = 2.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().height(24.dp).padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("角色筛选", style = T.micro, color = Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    val modeColor = if (roleMode == RoleMode.And) Mint else Accent
-                    val modeBg = if (roleMode == RoleMode.And) MintC else AccentC
-                    Row(
-                        Modifier
-                            .alpha(if (showRoleMode) 1f else 0f)
-                            .clip(RoundedCornerShape(50))
-                            .background(modeBg)
-                            .border(1.dp, modeColor.copy(alpha = 0.45f), RoundedCornerShape(50))
-                            .clickable(enabled = showRoleMode, onClick = onCycleRoleMode)
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(roleMode.short, style = T.micro, fontWeight = FontWeight.SemiBold, color = modeColor)
-                        Text("·", style = T.micro, color = modeColor.copy(alpha = 0.55f))
-                        Text(roleMode.hint, style = T.micro, color = Paper70)
-                        Text("⇄", style = T.micro, color = modeColor)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "清空",
-                        style = T.micro,
-                        color = Accent,
-                        modifier = Modifier
-                            .alpha(if (hasCurPicked) 1f else 0f)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = hasCurPicked, onClick = onClearCurrentMode)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-                AppSpringSegmentBar(
-                    labels = listOf(
-                        if (roleIds.isNotEmpty()) "包含 · ${roleIds.size}" else "包含",
-                        if (excludedRoleIds.isNotEmpty()) "排除 · ${excludedRoleIds.size}" else "排除",
-                    ),
-                    selectedIndex = if (includeMode) 0 else 1,
-                    onSelect = {
-                        val next = it == 0
-                        if (next != includeMode) {
-                            onIncludeMode(next)
-                            scope.launch { listState.scrollToItem(0) }
-                        }
-                    },
-                    height = 38.dp,
-                )
-                Field(query, { query = it }, "搜索角色或世界观")
+    Column(Modifier.fillMaxSize().padding(horizontal = 15.dp)) {
+        SelectRow("作品世界观", tax.worldName(worldId).orEmpty(), "不限",
+            highlighted = worldId != null, onClick = { worldDialogOpen = true })
+        MatchModeRow(roleMode, !includeMode) { next ->
+            onIncludeMode(next != null)
+            if (next != null) onRoleMode(next)
+        }
+        Spacer(Modifier.height(9.dp))
+        Field(query, { query = it }, "搜索角色或世界观")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clickable(onClick = onWithoutPets).padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("不含附属", color = if (excludePets) Warn else OnMid, style = T.label)
+                Spacer(Modifier.width(8.dp))
+                CompactSwitch(checked = excludePets)
+            }
+            Spacer(Modifier.weight(1f))
+            if ((if (includeMode) roleIds else excludedRoleIds).isNotEmpty()) {
+                Text(if (includeMode) "清除包含" else "清除排除", color = Accent, style = T.label,
+                    modifier = Modifier.clickable(onClick = onClearCurrentMode).padding(vertical = 8.dp))
             }
         }
-        if (groups.isEmpty()) {
-            item(key = "role-empty") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                    Text("没有匹配的角色", style = T.bodySm, color = Muted)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 14.dp)) {
+            if (roles.isEmpty()) item { Text("没有匹配的角色", style = T.bodySm, color = Muted) }
+            grouped.forEach { (label, members) ->
+                item {
+                    GroupHint(label)
+                    PortraitGrid(members, tax, chosen) { role -> onToggleRole(role.id) }
                 }
             }
-        } else {
-            worlds.forEach { (wid, wname) ->
-                val roles = groups[wid] ?: return@forEach
-                val folded = wid in collapsed && query.isBlank()
-                item(key = "world:$wid") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = query.isBlank()) {
-                                collapsed = if (folded) collapsed - wid else collapsed + wid
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(if (folded) "▸" else "▾", style = T.micro, color = Muted)
-                        Text(wname, style = T.micro, color = OnMid, fontWeight = FontWeight.SemiBold)
-                        Text("· ${roles.size}", style = T.micro, color = Muted)
-                    }
+            if (pets.isNotEmpty()) {
+                item {
+                    val selectedPets = pets.count { it.id in roleIds || it.id in excludedRoleIds }
+                    Text(buildString {
+                        append(if (showPets || query.isNotBlank()) "附属角色" else "展开附属角色")
+                        if (selectedPets > 0) append(" · 已选 $selectedPets")
+                    }, color = Accent, style = T.bodySm,
+                        modifier = Modifier.fillMaxWidth().clickable { showPets = !showPets }.padding(vertical = 14.dp))
                 }
-                if (!folded) {
-                    item(key = "world-card:$wid") {
-                        GroupedCard {
-                            roles.forEachIndexed { idx, role ->
-                                val isInc = role.id in roleIds
-                                val isExc = role.id in excludedRoleIds
-                                FilterRoleRow(
-                                    tax = tax,
-                                    role = role,
-                                    active = if (includeMode) isInc else isExc,
-                                    danger = !includeMode,
-                                    oppositeBadge = when {
-                                        includeMode && isExc -> "已排除"
-                                        !includeMode && isInc -> "已包含"
-                                        else -> null
-                                    },
-                                    oppositeDanger = includeMode && isExc,
-                                    onClick = { onToggleRole(role.id) },
-                                )
-                                if (idx < roles.lastIndex) HorizontalDivider(color = OutlineSoft)
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    }
+                if (showPets || query.isNotBlank()) item {
+                    PortraitGrid(pets, tax, chosen) { role -> onToggleRole(role.id) }
                 }
             }
         }
-        item(key = "role-bottom-spacer") { Spacer(Modifier.height(24.dp)) }
     }
 
     if (worldDialogOpen) {
@@ -1449,67 +1227,12 @@ private fun RoleFilterPage(
     }
 }
 
-/** 全宽纯白角色行：头像 + 名字 + 右侧内嵌「已排除/已包含」徽标，绝不挤掉底色。 */
-@Composable
-private fun FilterRoleRow(
-    tax: Taxonomy,
-    role: Role,
-    active: Boolean,
-    danger: Boolean,
-    oppositeBadge: String?,
-    oppositeDanger: Boolean,
-    onClick: () -> Unit,
-) {
-    val activeColor = if (danger) Warn else Accent
-    val avatar = remember(role.id) { tax.avatarFile(role)?.takeIf { it.isFile } }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(CardBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        FilterCheckBox(checked = active, danger = danger)
-        if (avatar != null) {
-            AsyncImage(
-                model = avatar,
-                contentDescription = role.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(32.dp).clip(CircleShape).background(CHigh),
-            )
-        } else {
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).background(AccentC),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    role.name.take(1).ifBlank { "?" },
-                    style = T.label,
-                    color = Accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-        Text(
-            text = role.name,
-            style = T.body,
-            color = if (active) activeColor else Paper,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (oppositeBadge != null) {
-            OppositeBadge(oppositeBadge, oppositeDanger)
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TagFilterPage(
+    tagBook: TagBook,
+    matchAllTags: Boolean,
+    onAll: (Boolean) -> Unit,
     tags0: List<Pair<String, Int>>,
     groupedTags0: List<Triple<String, String, List<Pair<String, Int>>>>?,
     includeMode: Boolean,
@@ -1531,14 +1254,17 @@ private fun TagFilterPage(
     val allTagsCollapsed = allGroupKeys.isNotEmpty() && allGroupKeys.all { it in collapsedTagGroups }
     val hasCurPicked = if (includeMode) selTags.isNotEmpty() else excludedTags.isNotEmpty()
 
-    val filteredFlat = remember(tags0, q) {
-        if (q.isEmpty()) tags0 else tags0.filter { it.first.contains(q, ignoreCase = true) }
+    val matches = remember(q, tagBook.all) {
+        tagBook.all.filter { it.name.contains(q, true) || it.aliases.any { alias -> alias.contains(q, true) } }
+            .mapTo(hashSetOf()) { it.name }
     }
-    val filteredGroups = remember(groupedTags0, q) {
-        groupedTags0?.mapNotNull { (gid, gname, list) ->
-            val hits = if (q.isEmpty() || gname.contains(q, ignoreCase = true)) list
-            else list.filter { it.first.contains(q, ignoreCase = true) }
-            if (hits.isEmpty()) null else Triple(gid, gname, hits)
+    val filteredFlat = remember(tags0, matches, q) {
+        if (q.isEmpty()) tags0 else tags0.filter { it.first in matches }
+    }
+    val filteredGroups = remember(groupedTags0, matches, q) {
+        groupedTags0?.mapNotNull { (id, name, list) ->
+            val visible = if (q.isEmpty() || name.contains(q, true)) list else list.filter { it.first in matches }
+            if (visible.isEmpty()) null else Triple(id, name, visible)
         }
     }
 
@@ -1549,242 +1275,62 @@ private fun TagFilterPage(
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = listState) {
-        // 吸顶控制区：高度恒定，零跳动
-        stickyHeader(key = "tag-mode") {
-            Column(
-                Modifier.fillMaxWidth().background(Ink).padding(top = 2.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().height(24.dp).padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("标签筛选", style = T.micro, color = Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    if (allGroupKeys.isNotEmpty()) {
-                        Text(
-                            if (allTagsCollapsed) "全部展开" else "全部折叠",
-                            style = T.micro,
-                            color = OnMid,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onToggleAllCollapse(allGroupKeys, allTagsCollapsed) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        "清空",
-                        style = T.micro,
-                        color = Accent,
-                        modifier = Modifier
-                            .alpha(if (hasCurPicked) 1f else 0f)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = hasCurPicked, onClick = onClearCurrentMode)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-                AppSpringSegmentBar(
-                    labels = listOf(
-                        if (selTags.isNotEmpty()) "包含 · ${selTags.size}" else "包含",
-                        if (excludedTags.isNotEmpty()) "排除 · ${excludedTags.size}" else "排除",
-                    ),
-                    selectedIndex = if (includeMode) 0 else 1,
-                    onSelect = {
-                        val next = it == 0
-                        if (next != includeMode) {
-                            onIncludeMode(next)
-                            scope.launch { listState.scrollToItem(0) }
-                        }
-                    },
-                    height = 38.dp,
-                )
-                Field(query, { query = it }, "搜索标签或分组")
+    val sections = filteredGroups ?: listOf(Triple("", "", filteredFlat)).filter { it.third.isNotEmpty() }
+    var showCounts by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(q) { listState.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 15.dp)) {
+        Spacer(Modifier.height(12.dp))
+        MatchControls(listOf("任一  OR", "全含  AND"), if (matchAllTags) 1 else 0, !includeMode,
+            setOperator = { op -> onIncludeMode(true); onAll(op == 1) },
+            toggleExclusion = { onIncludeMode(!includeMode) })
+        Spacer(Modifier.height(10.dp))
+        Field(query, { query = it }, "搜索标签、别名或分组")
+        Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (showCounts) "隐藏件数" else "显示件数", style = T.label, color = OnMid,
+                modifier = Modifier.clickable { showCounts = !showCounts }.padding(vertical = 9.dp))
+            Spacer(Modifier.weight(1f))
+            if (allGroupKeys.isNotEmpty() && q.isEmpty()) {
+                Text(if (allTagsCollapsed) "全部展开" else "全部折叠", style = T.label, color = OnMid,
+                    modifier = Modifier.clickable { onToggleAllCollapse(allGroupKeys, allTagsCollapsed) }.padding(8.dp))
             }
+            if (hasCurPicked) Text(if (includeMode) "清除包含" else "清除排除", style = T.label, color = Accent,
+                modifier = Modifier.clickable(onClick = onClearCurrentMode).padding(8.dp))
         }
-        if (filteredGroups == null) {
-            if (filteredFlat.isEmpty()) {
-                item(key = "tag-empty") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text("没有匹配的标签", style = T.bodySm, color = Muted)
-                    }
-                }
-            } else {
-                item(key = "tag-flat-card") {
-                    GroupedCard {
-                        filteredFlat.forEachIndexed { idx, (t, n) ->
-                            val isInc = t in selTags
-                            val isExc = t in excludedTags
-                            FilterTagRow(
-                                name = t,
-                                count = n,
-                                active = if (includeMode) isInc else isExc,
-                                danger = !includeMode,
-                                oppositeBadge = when {
-                                    includeMode && isExc -> "已排除"
-                                    !includeMode && isInc -> "已包含"
-                                    else -> null
-                                },
-                                oppositeDanger = includeMode && isExc,
-                                onClick = { onToggleTag(t) },
-                            )
-                            if (idx < filteredFlat.lastIndex) HorizontalDivider(color = OutlineSoft)
-                        }
-                    }
-                }
-            }
-        } else {
-            if (filteredGroups.isEmpty()) {
-                item(key = "tag-group-empty") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        Text("没有匹配的标签", style = T.bodySm, color = Muted)
-                    }
-                }
-            } else {
-                filteredGroups.forEach { (gid, gname, list) ->
-                    val folded = gid in collapsedTagGroups && q.isEmpty()
-                    val allNamesInGroup = groupedTags0?.firstOrNull { it.first == gid }?.third?.map { it.first } ?: list.map { it.first }
-                    val incCount = allNamesInGroup.count { it in selTags }
-                    val excCount = allNamesInGroup.count { it in excludedTags }
-                    // 分组眉题落在宣纸底，与下方纯白卡片形成明确视觉层级
-                    item(key = "tag-grp:$gid") {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp, bottom = 6.dp, start = 4.dp, end = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .combinedClickable(
-                                        onClick = { if (q.isEmpty()) onToggleCollapseGroup(gid) },
-                                        onLongClick = { onOpenGroupAction(gname, allNamesInGroup) },
-                                    )
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Text(if (folded) "▸" else "▾", style = T.micro, color = Muted)
-                                Text(gname, style = T.micro, color = OnMid, fontWeight = FontWeight.SemiBold)
-                                Text("${list.size}", style = T.micro, color = Muted)
-                                if (incCount > 0) {
-                                    Text(
-                                        "含 $incCount",
-                                        style = T.micro,
-                                        color = Accent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(AccentC)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
-                                if (excCount > 0) {
-                                    Text(
-                                        "排 $excCount",
-                                        style = T.micro,
-                                        color = Warn,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(WarnC)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState,
+            contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (sections.isEmpty()) item { Text("没有匹配的标签", color = Muted, style = T.bodySm) }
+            sections.forEach { (id, name, entries) ->
+                val wholeGroup = groupedTags0?.firstOrNull { it.first == id }?.third?.map { it.first }.orEmpty()
+                val folded = id in collapsedTagGroups && q.isEmpty()
+                if (name.isNotBlank()) {
+                    item(key = "heading:$id") {
+                        HairLine(color = OutlineSoft)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .combinedClickable(onClick = { if (q.isEmpty()) onToggleCollapseGroup(id) },
+                                onLongClick = { onOpenGroupAction(name, wholeGroup) }),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (q.isEmpty()) GIcon(if (folded) GI.ChevronRight else GI.ChevronDown, Muted, size = 15.dp)
+                            Text(name, color = Paper, style = T.bodySm, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
+                            if (folded && wholeGroup.any { it in selTags || it in excludedTags }) {
+                                Text("已选", style = T.label, color = Accent)
                             }
-                            Text(
-                                "整组 ⋯",
-                                style = T.micro,
-                                color = Muted,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onOpenGroupAction(gname, allNamesInGroup) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
+                            Tool(Mark.More, name + "整组操作") { onOpenGroupAction(name, wholeGroup) }
                         }
                     }
-                    if (!folded) {
-                        item(key = "tag-grp-card:$gid") {
-                            GroupedCard {
-                                list.forEachIndexed { idx, (t, n) ->
-                                    val isInc = t in selTags
-                                    val isExc = t in excludedTags
-                                    FilterTagRow(
-                                        name = t,
-                                        count = n,
-                                        active = if (includeMode) isInc else isExc,
-                                        danger = !includeMode,
-                                        oppositeBadge = when {
-                                            includeMode && isExc -> "已排除"
-                                            !includeMode && isInc -> "已包含"
-                                            else -> null
-                                        },
-                                        oppositeDanger = includeMode && isExc,
-                                        onClick = { onToggleTag(t) },
-                                    )
-                                    if (idx < list.lastIndex) HorizontalDivider(color = OutlineSoft)
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
+                }
+                if (!folded) item(key = "labels:$id") {
+                    FlowRow(Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        entries.forEach { (label, count) ->
+                            TagLabel(label, selected = label in selTags, excluded = label in excludedTags,
+                                count = count.takeIf { showCounts }) { onToggleTag(label) }
                         }
                     }
                 }
             }
         }
-        item(key = "tag-bottom-spacer") { Spacer(Modifier.height(24.dp)) }
-    }
-}
-
-@Composable
-private fun FilterTagRow(
-    name: String,
-    count: Int,
-    active: Boolean,
-    danger: Boolean,
-    oppositeBadge: String?,
-    oppositeDanger: Boolean,
-    onClick: () -> Unit,
-) {
-    val activeColor = if (danger) Warn else Accent
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(CardBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        FilterCheckBox(checked = active, danger = danger)
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text("#", style = T.bodySm, color = (if (active) activeColor else Paper).copy(alpha = 0.45f))
-            Spacer(Modifier.width(2.dp))
-            Text(
-                text = name,
-                style = T.bodySm,
-                color = if (active) activeColor else Paper,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (oppositeBadge != null) {
-            OppositeBadge(oppositeBadge, oppositeDanger)
-        }
-        Text("$count", style = T.micro, color = Muted)
-    }
-}
-
-@Composable
-private fun GroupedCard(content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBg)
-            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp)),
-    ) {
-        content()
     }
 }
 
@@ -1797,29 +1343,15 @@ private fun SelectRow(
     dangerHighlight: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = value.ifBlank { placeholder },
-            style = T.bodySm,
-            color = when {
-                highlighted && dangerHighlight -> Warn
-                highlighted -> Accent
-                else -> Muted
-            },
-            fontWeight = if (highlighted) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text("›", style = T.titleSm, color = Muted.copy(alpha = 0.7f))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Text(value.ifBlank { placeholder }, style = T.bodySm,
+                color = when { dangerHighlight -> Warn; highlighted -> Accent; else -> Muted },
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp))
+        }
+        GIcon(GI.ChevronRight, Muted, size = 16.dp)
     }
 }
 
@@ -1942,4 +1474,9 @@ private fun RowScope.NumField(hint: String, value: String, onChange: (String) ->
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+@Composable
+private fun GroupHint(text: String) {
+    androidx.compose.material3.Text(text, style = T.micro, color = Muted, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
 }
