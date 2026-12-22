@@ -53,6 +53,22 @@ sealed interface TrashEntry {
     }
 }
 
+/** 回收站永久删除并释放无引用原图的结果 */
+data class TrashPurgeResult(
+    val removedRecords: Int,
+    val freedBlobs: Int,
+    val freedBytes: Long,
+    val keptSharedBlobs: Int,
+)
+
+/** 即将永久删除的回收站条目的空间预估与共用原图来源 */
+data class TrashReclaimPreview(
+    val freedBlobs: Int,
+    val freedBytes: Long,
+    /** 仍被在库稿件共用的原图：(artId, artTitle) 去重列表 */
+    val sharedLiveArts: List<Pair<String, String>>,
+)
+
 /**
  * 回收站：`meta/artworks/.trash/`（整槽）+ `.trash/versions/`（槽里被删的单个版本）
  *
@@ -60,9 +76,8 @@ sealed interface TrashEntry {
  * - **删除**：整槽 JSON 移进来；删单个版本时把那一条版本对象存进 `versions/`
  * - **合并**：被并掉的槽也进这里（带 `deleted_via:"merge"` 标记）
  *
- * **图片 blob 永远不会被删**（内容寻址，一个 blob 可能被多个槽共享）。
- * 恢复只有两种：整槽搬回 `meta/artworks/`，或把版本对象塞回所属槽的数组。
- * 不做自动清理：一条 JSON 才几 KB，而删掉就再也拼不回「这张图是哪次约稿、多少钱、谁画的」。
+ * 日常删除/合并永远不动 `blobs/`；仅当用户在回收站内显式执行「彻底删除 / 清空」时，
+ * 才会在全库（所有在库稿件 + 剩余回收站条目）引用核验通过后，自动释放 0 引用的原图与缩略图。
  */
 class Trash(private val root: File) {
 
@@ -223,6 +238,163 @@ class Trash(private val root: File) {
             Purge.recordHints(root, allHints)
         }
         return count
+    }
+
+    /** 预估永久删除指定回收站条目后可释放的空间，以及仍共用同一原图的在库稿件列表（供确认弹窗展示超链接）。 */
+    fun reclaimPreview(targets: List<TrashEntry>, lib: Library): TrashReclaimPreview {
+        if (targets.isEmpty()) return TrashReclaimPreview(0, 0L, emptyList())
+        val targetFiles = targets.mapTo(HashSet()) { it.file.absolutePath }
+        val candidates = collectCandidateBlobs(targets)
+        if (candidates.isEmpty()) return TrashReclaimPreview(0, 0L, emptyList())
+
+        val liveRefs = scanLiveBlobRefs() ?: return TrashReclaimPreview(0, 0L, emptyList())
+        val otherTrashShas = scanRemainingTrashShas(excludePaths = targetFiles)
+
+        var freedBlobs = 0
+        var freedBytes = 0L
+        val sharedMap = LinkedHashMap<String, String>()
+        candidates.forEach { (sha, exts) ->
+            val liveOwners = liveRefs[sha]
+            if (!liveOwners.isNullOrEmpty()) {
+                liveOwners.forEach { (aid, title) -> sharedMap.putIfAbsent(aid, title) }
+            } else if (sha !in otherTrashShas) {
+                val files = findBlobAndThumbFiles(lib, sha, exts)
+                if (files.isNotEmpty()) {
+                    freedBlobs++
+                    freedBytes += files.sumOf { it.length() }
+                }
+            }
+        }
+        return TrashReclaimPreview(
+            freedBlobs = freedBlobs,
+            freedBytes = freedBytes,
+            sharedLiveArts = sharedMap.entries.map { it.key to it.value },
+        )
+    }
+
+    /** 永久删除单条回收站记录，并在全库引用核验无误后自动释放 0 引用的原图与缩略图。 */
+    fun purgeAndReclaim(e: TrashEntry, lib: Library): TrashPurgeResult {
+        val candidates = collectCandidateBlobs(listOf(e))
+        val deleted = runCatching { e.file.delete() }.getOrDefault(false)
+        if (!deleted) return TrashPurgeResult(0, 0, 0L, 0)
+        return reclaimUnreferenced(candidates, lib, removedRecords = 1)
+    }
+
+    /** 清空全部回收站记录，并在全库引用核验无误后自动释放 0 引用的原图与缩略图。 */
+    fun purgeAllAndReclaim(lib: Library): TrashPurgeResult {
+        val entries = list()
+        if (entries.isEmpty()) return TrashPurgeResult(0, 0, 0L, 0)
+        val deletedEntries = ArrayList<TrashEntry>(entries.size)
+        entries.forEach { e ->
+            if (runCatching { e.file.delete() }.getOrDefault(false)) {
+                deletedEntries += e
+            }
+        }
+        if (deletedEntries.isEmpty()) return TrashPurgeResult(0, 0, 0L, 0)
+        val candidates = collectCandidateBlobs(deletedEntries)
+        return reclaimUnreferenced(candidates, lib, removedRecords = deletedEntries.size)
+    }
+
+    private fun collectCandidateBlobs(entries: List<TrashEntry>): Map<String, Set<String>> {
+        val out = LinkedHashMap<String, MutableSet<String>>()
+        entries.forEach { e ->
+            when (e) {
+                is TrashEntry.Slot -> e.t.art?.versions?.forEach { v ->
+                    if (v.blob.isNotBlank()) {
+                        out.getOrPut(v.blob) { LinkedHashSet() }.add(v.ext)
+                    }
+                }
+                is TrashEntry.Version -> {
+                    val v = e.v.ver
+                    if (v.blob.isNotBlank()) {
+                        out.getOrPut(v.blob) { LinkedHashSet() }.add(v.ext)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 扫描全部在库稿件的 blob 引用。
+     * 安全底线：若有任何一份在库 JSON 读取/解析失败，返回 null，调用方必须放弃删除 blob，宁可多留也绝不误删。
+     */
+    private fun scanLiveBlobRefs(): Map<String, List<Pair<String, String>>>? {
+        val files = liveDir.listFiles { f -> f.isFile && f.extension == "json" } ?: return emptyMap()
+        val map = HashMap<String, MutableList<Pair<String, String>>>()
+        for (f in files) {
+            val art = runCatching { parseArt(f.readText()) }.getOrNull() ?: return null
+            val title = art.title.ifBlank { "未命名" }
+            art.versions.forEach { v ->
+                if (v.blob.isNotBlank()) {
+                    map.getOrPut(v.blob) { ArrayList() }.add(art.id to title)
+                }
+            }
+        }
+        return map
+    }
+
+    private fun scanRemainingTrashShas(excludePaths: Set<String> = emptySet()): Set<String> {
+        val shas = HashSet<String>()
+        list().forEach { e ->
+            if (e.file.absolutePath in excludePaths) return@forEach
+            when (e) {
+                is TrashEntry.Slot -> e.t.art?.versions?.forEach { if (it.blob.isNotBlank()) shas += it.blob }
+                is TrashEntry.Version -> if (e.v.ver.blob.isNotBlank()) shas += e.v.ver.blob
+            }
+        }
+        return shas
+    }
+
+    private fun findBlobAndThumbFiles(lib: Library, sha: String, exts: Set<String>): List<File> {
+        val out = ArrayList<File>()
+        val sub = File(lib.blobsDir, sha.take(2))
+        if (sub.isDirectory) {
+            val matched = sub.listFiles { f -> f.isFile && f.nameWithoutExtension == sha }
+            if (!matched.isNullOrEmpty()) {
+                out.addAll(matched)
+            } else {
+                exts.forEach { ext ->
+                    if (ext.isNotBlank()) {
+                        val f = File(sub, "$sha.$ext")
+                        if (f.isFile) out += f
+                    }
+                }
+            }
+        }
+        val thumb = File(lib.thumbsDir, "$sha.w640.webp")
+        if (thumb.isFile) out += thumb
+        return out
+    }
+
+    private fun reclaimUnreferenced(
+        candidates: Map<String, Set<String>>,
+        lib: Library,
+        removedRecords: Int,
+    ): TrashPurgeResult {
+        if (candidates.isEmpty()) return TrashPurgeResult(removedRecords, 0, 0L, 0)
+        val liveRefs = scanLiveBlobRefs() ?: return TrashPurgeResult(removedRecords, 0, 0L, candidates.size)
+        val trashRefs = scanRemainingTrashShas()
+        var freedBlobs = 0
+        var freedBytes = 0L
+        var keptShared = 0
+        candidates.forEach { (sha, exts) ->
+            if (sha in liveRefs || sha in trashRefs) {
+                keptShared++
+            } else {
+                val files = findBlobAndThumbFiles(lib, sha, exts)
+                var anyDeleted = false
+                files.forEach { f ->
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freedBytes += len
+                        anyDeleted = true
+                    }
+                }
+                if (anyDeleted) freedBlobs++
+            }
+        }
+        return TrashPurgeResult(removedRecords, freedBlobs, freedBytes, keptShared)
     }
 
     private fun extractHints(e: TrashEntry, reason: String): List<QuarantineHint> = when (e) {

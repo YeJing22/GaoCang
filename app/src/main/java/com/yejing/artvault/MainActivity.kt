@@ -1984,6 +1984,10 @@ private fun Root(
                 names = VaultNames(s.artists, s.tags),
                 onClose = { showTrash = false },
                 onChanged = { tick++ },
+                onOpenArt = { artId ->
+                    showTrash = false
+                    detailId = artId
+                },
             )
 
             OverlaySnap.Quarantine -> if (s.root != null) QuarantineScreen(

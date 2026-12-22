@@ -21,10 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -46,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -77,6 +81,7 @@ fun TrashScreen(
     names: VaultNames,
     onClose: () -> Unit,
     onChanged: () -> Unit,
+    onOpenArt: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,8 +118,8 @@ fun TrashScreen(
         loadedItems.orEmpty().filterIsInstance<TrashEntry.Version>().sortedByDescending { it.deletedAt }
     }
     val list = if (tab == 0) slots else versions
-    val gridState = rememberLazyGridState()
-    LaunchedEffect(tab) { gridState.scrollToItem(0) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(tab) { listState.scrollToItem(0) }
 
     fun restoreSlot(t: TrashedArt) {
         if (busy) return
@@ -168,19 +173,15 @@ fun TrashScreen(
         ) {
             RoundIconButton(GI.Back, onClick = { if (!busy) onClose() }, background = Color.Transparent)
             Spacer(Modifier.width(Space.xs))
-            Column(Modifier.weight(1f)) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("回收站", style = T.titleSm, color = Paper)
-                Text(
-                    when {
-                        loadedItems == null -> "加载中…"
-                        loadedItems.isEmpty() -> "空的"
-                        else -> "${loadedItems.size} 条记录 · 按删除时间排序 · 图片文件保留"
-                    },
-                    style = T.micro,
-                    color = Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!loadedItems.isNullOrEmpty()) {
+                    Text("${loadedItems.size}", style = T.micro, color = Muted)
+                }
             }
             if (!loadedItems.isNullOrEmpty()) {
                 Box(
@@ -196,40 +197,18 @@ fun TrashScreen(
             }
         }
 
-        // 与「角色库 / 统计」同一套分段控件：槽位 / 版本
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(50))
-                .background(CardBg)
-                .border(1.dp, OutlineSoft, RoundedCornerShape(50))
-                .padding(3.dp),
-        ) {
-            val tabLabels = if (loadedItems == null) {
-                listOf("槽位", "版本")
-            } else {
-                listOf("槽位 ${slots.size}", "版本 ${versions.size}")
-            }
-            tabLabels.forEachIndexed { i, label ->
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (tab == i) AccentC else Color.Transparent)
-                        .clickable { tab = i },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        style = T.bodySm,
-                        color = if (tab == i) Accent else Muted,
-                        fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
-                    )
-                }
-            }
+        val tabLabels = if (loadedItems == null) {
+            listOf("整件", "单版本")
+        } else {
+            listOf("整件 ${slots.size}", "单版本 ${versions.size}")
         }
+        AppSpringSegmentBar(
+            labels = tabLabels,
+            selectedIndex = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            height = 40.dp,
+        )
 
         when {
             loadedItems == null -> Spacer(Modifier.fillMaxWidth().weight(1f))
@@ -246,64 +225,101 @@ fun TrashScreen(
                 }
             }
             else -> {
-                Box(Modifier.fillMaxWidth().weight(1f)) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 10.dp,
-                            bottom = 24.dp + navBottom,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(list, key = { it.file.absolutePath }) { entry ->
-                            TrashGridCard(
-                                entry = entry,
-                                lib = lib,
-                                names = names,
-                                onClick = { inspecting = entry },
-                            )
-                        }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = 24.dp + navBottom,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(list, key = { it.file.absolutePath }) { entry ->
+                        TrashListCard(
+                            entry = entry,
+                            lib = lib,
+                            names = names,
+                            busy = busy,
+                            onPreview = { inspecting = entry },
+                            onOpenArt = onOpenArt,
+                            onRestore = {
+                                when (entry) {
+                                    is TrashEntry.Slot -> {
+                                        if (entry.t.viaMerge) confirmRestore = entry.t else restoreSlot(entry.t)
+                                    }
+                                    is TrashEntry.Version -> confirmVer = entry.v
+                                }
+                            },
+                            onPurge = { confirmOne = entry },
+                        )
                     }
-                    GridScrollBar(
-                        state = gridState,
-                        bubbleText = { idx ->
-                            list.getOrNull(idx)?.deletedAt?.let { formatDelDay(it) }.orEmpty()
-                        },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(bottom = navBottom + 8.dp),
-                    )
                 }
             }
         }
     }
 
-    // 点击卡片弹出预览与「恢复 / 彻底删除」操作框
+    // 点击卡片左侧缩略图弹出全屏大图预览（与隔离区预览一致）
     inspecting?.let { entry ->
-        TrashInspectDialog(
-            entry = entry,
-            lib = lib,
-            names = names,
-            onDismiss = { inspecting = null },
-            onRestore = {
-                inspecting = null
-                when (entry) {
-                    is TrashEntry.Slot -> {
-                        if (entry.t.viaMerge) confirmRestore = entry.t else restoreSlot(entry.t)
-                    }
-                    is TrashEntry.Version -> confirmVer = entry.v
+        val ver = when (entry) {
+            is TrashEntry.Slot -> entry.t.art?.primary
+            is TrashEntry.Version -> entry.v.ver
+        }
+        val fullFile = remember(ver?.blob, ver?.ext) {
+            ver?.let { lib.image(it) ?: lib.thumb(it).takeIf { f -> f.isFile } }
+        }
+        val title = when (entry) {
+            is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() } ?: "未命名"
+            is TrashEntry.Version -> entry.v.ver.label.ifBlank { "未命名版本" }
+        }
+        Dialog(
+            onDismissRequest = { inspecting = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { inspecting = null },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (fullFile != null) {
+                    AsyncImage(
+                        model = fullFile,
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 64.dp, horizontal = 8.dp),
+                    )
                 }
-            },
-            onPurge = {
-                inspecting = null
-                confirmOne = entry
-            },
-        )
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton(
+                        GI.Back,
+                        onClick = { inspecting = null },
+                        tint = Color.White,
+                        background = Color.White.copy(alpha = 0.14f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        title,
+                        style = T.bodySm,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 
     confirmVer?.let { v ->
@@ -369,25 +385,84 @@ fun TrashScreen(
     }
 
     confirmOne?.let { e ->
+        val ver = when (e) {
+            is TrashEntry.Slot -> e.t.art?.primary
+            is TrashEntry.Version -> e.v.ver
+        }
+        val thumb = remember(ver?.blob, ver?.ext) {
+            ver?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
+        }
         val name = when (e) {
             is TrashEntry.Slot ->
                 e.t.art?.title?.takeIf { it.isNotBlank() }
                     ?: e.t.art?.let { names.artistsText(it) }
                         ?.takeIf { it.isNotBlank() && it != VaultNames.MISSING }
                     ?: "未命名"
-            is TrashEntry.Version -> "「${e.v.artTitleNow ?: e.v.artTitle}」的版本「${e.v.ver.label}」"
+            is TrashEntry.Version -> "「${e.v.artTitleNow ?: e.v.artTitle}」· ${e.v.ver.label}"
+        }
+        val preview by produceState<TrashReclaimPreview?>(null, root, e.file.absolutePath) {
+            value = withContext(Dispatchers.IO) { Trash(root).reclaimPreview(listOf(e), lib) }
         }
         AlertDialog(
             onDismissRequest = { confirmOne = null },
             containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("彻底删除这条记录？", style = T.titleSm, color = Paper) },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("彻底删除？", style = T.titleSm, color = Paper) },
             text = {
-                Text(
-                    "「$name」的元数据会永久删掉，无法再恢复。\n图片文件不会被删。",
-                    style = T.bodySm,
-                    color = Muted,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 56.dp, height = 74.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CHigh)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp)),
+                        ) {
+                            if (ver?.hasAlpha == true) CheckerBoard(cell = 6.dp)
+                            if (thumb != null) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(ctx).data(thumb).size(240).build(),
+                                    contentDescription = name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(name, style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val p = preview
+                            Text(
+                                when {
+                                    p == null -> "正在计算可释放空间…"
+                                    p.freedBytes > 0L -> "永久删除并释放 ${formatFileSize(p.freedBytes)}"
+                                    p.sharedLiveArts.isNotEmpty() -> "原图仍被其他作品共用，仅删除记录"
+                                    else -> "将永久删除，无法恢复"
+                                },
+                                style = T.micro,
+                                color = if (p != null && p.freedBytes > 0L) Warn else Muted,
+                            )
+                        }
+                    }
+                    val sourceLinks = buildList {
+                        if (e is TrashEntry.Version && e.v.artExists) {
+                            add("原属稿件：${e.v.artTitleNow ?: e.v.artTitle}" to e.v.artId)
+                        } else if (e is TrashEntry.Slot && e.t.viaMerge && e.t.mergedInto != null && e.t.mergedIntoTitle != null) {
+                            add("并入目标：${e.t.mergedIntoTitle}" to e.t.mergedInto!!)
+                        }
+                        preview?.sharedLiveArts.orEmpty().forEach { (aid, title) ->
+                            if (none { it.second == aid }) add("共用原图：$title" to aid)
+                        }
+                    }.take(3)
+                    sourceLinks.forEach { (label, aid) ->
+                        TrashSourceLinkText(label = label) {
+                            confirmOne = null
+                            onOpenArt(aid)
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -395,11 +470,17 @@ fun TrashScreen(
                     busy = true
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            val ok = withContext(Dispatchers.IO) { Trash(root).purge(e) }
+                            val res = withContext(Dispatchers.IO) { Trash(root).purgeAndReclaim(e, lib) }
                             withContext(Dispatchers.Main.immediate) {
                                 busy = false
-                                toast(ctx, if (ok) "已彻底删除" else "删除失败")
-                                if (ok) {
+                                val msg = when {
+                                    res.removedRecords == 0 -> "删除失败"
+                                    res.freedBytes > 0L -> "已彻底删除，释放 ${formatFileSize(res.freedBytes)}"
+                                    res.keptSharedBlobs > 0 -> "已彻底删除（原图仍被共用，已保留）"
+                                    else -> "已彻底删除"
+                                }
+                                toast(ctx, msg)
+                                if (res.removedRecords > 0) {
                                     refresh++
                                     onChanged()
                                 }
@@ -417,17 +498,60 @@ fun TrashScreen(
     }
 
     if (confirmEmpty) {
+        val allEntries = loadedItems.orEmpty()
+        val emptyPreview by produceState<TrashReclaimPreview?>(null, root, allEntries.size) {
+            value = withContext(Dispatchers.IO) { Trash(root).reclaimPreview(allEntries, lib) }
+        }
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("清空回收站？", style = T.titleSm, color = Paper) },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("清空回收站（${allEntries.size} 项）？", style = T.titleSm, color = Paper) },
             text = {
-                Text(
-                    "将彻底删除全部 ${loadedItems?.size ?: 0} 条回收站记录（无法撤销）。\n图片文件保留不动。",
-                    style = T.bodySm,
-                    color = Muted,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(allEntries, key = { it.file.absolutePath }) { entry ->
+                            val v = when (entry) {
+                                is TrashEntry.Slot -> entry.t.art?.primary
+                                is TrashEntry.Version -> entry.v.ver
+                            }
+                            val tf = remember(v?.blob, v?.ext) {
+                                v?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
+                            }
+                            Box(
+                                Modifier
+                                    .size(width = 52.dp, height = 68.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(CHigh)
+                                    .border(0.8.dp, Outline, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        confirmEmpty = false
+                                        inspecting = entry
+                                    },
+                            ) {
+                                if (v?.hasAlpha == true) CheckerBoard(cell = 5.dp)
+                                if (tf != null) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(ctx).data(tf).size(200).build(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val p = emptyPreview
+                    Text(
+                        when {
+                            p == null -> "正在计算可释放空间…"
+                            p.freedBytes > 0L -> "永久删除全部记录，并释放 ${formatFileSize(p.freedBytes)}（被其他作品共用的原图自动保留）。点上方缩略图可逐张查看。"
+                            else -> "永久删除全部记录（原图仍被其他作品共用，自动保留）。"
+                        },
+                        style = T.micro,
+                        color = Muted,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -435,16 +559,21 @@ fun TrashScreen(
                     busy = true
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            val n = withContext(Dispatchers.IO) { Trash(root).purgeAll() }
+                            val res = withContext(Dispatchers.IO) { Trash(root).purgeAllAndReclaim(lib) }
                             withContext(Dispatchers.Main.immediate) {
                                 busy = false
-                                toast(ctx, "已清空 $n 条记录")
+                                val msg = if (res.freedBytes > 0L) {
+                                    "已清空 ${res.removedRecords} 项，释放 ${formatFileSize(res.freedBytes)}"
+                                } else {
+                                    "已清空 ${res.removedRecords} 项"
+                                }
+                                toast(ctx, msg)
                                 refresh++
                                 onChanged()
                             }
                         }
                     }
-                }) { Text("清空", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
+                }) { Text("清空并释放", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmpty = false }) {
@@ -455,124 +584,32 @@ fun TrashScreen(
     }
 }
 
-/** 3 列网格卡片：与稿库主界面 ArtCard 保持同款 3:4 构图、角标与双行脚注 */
+/** 统一沿用隔离区/体检页的超链接样式：主色加粗带下划线，一眼可点 */
 @Composable
-private fun TrashGridCard(
-    entry: TrashEntry,
-    lib: Library,
-    names: VaultNames,
-    onClick: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    val shape = RoundedCornerShape(12.dp)
-    val ver = when (entry) {
-        is TrashEntry.Slot -> entry.t.art?.primary
-        is TrashEntry.Version -> entry.v.ver
-    }
-    val thumb = remember(ver?.blob, ver?.ext) {
-        ver?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
-    }
-    val title = when (entry) {
-        is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() }
-            ?: entry.t.art?.let { names.artistsText(it) }
-                ?.takeIf { it.isNotBlank() && it != VaultNames.MISSING }
-            ?: "未命名"
-        is TrashEntry.Version -> entry.v.ver.label.ifBlank { "未命名版本" }
-    }
-    val subLine = when (entry) {
-        is TrashEntry.Slot -> formatDelShort(entry.deletedAt)
-        is TrashEntry.Version -> "${formatDelShort(entry.deletedAt)} · ${entry.v.artTitleNow ?: entry.v.artTitle}"
-    }
-    val topLeftBadge: Pair<String, Boolean>? = when (entry) {
-        is TrashEntry.Slot -> when {
-            entry.t.viaMerge -> "合并" to true
-            (entry.t.art?.versions?.size ?: 0) > 1 -> "${entry.t.art?.versions?.size} 版" to false
-            else -> null
-        }
-        is TrashEntry.Version -> "版本" to true
-    }
-
-    val badgeBg = if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.88f)
-    val badgeFg = if (ThemeState.palette.isDark) Color.White else Paper
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(3f / 4f)
-                .clip(shape)
-                .background(CardBg)
-                .border(1.dp, Outline, shape),
-        ) {
-            if (ver?.hasAlpha == true) CheckerBoard(cell = 8.dp)
-            if (thumb != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(ctx).data(thumb).size(360).build(),
-                    contentDescription = title,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            if (topLeftBadge != null) {
-                val (txt, accent) = topLeftBadge
-                Text(
-                    txt,
-                    style = T.micro,
-                    color = if (accent) Accent else badgeFg,
-                    fontWeight = if (accent) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (accent) AccentC else badgeBg)
-                        .border(1.dp, if (accent) AccentC2 else OutlineSoft, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                )
-            }
-            Text(
-                ago(entry.deletedAt),
-                style = T.micro,
-                color = badgeFg,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(badgeBg)
-                    .border(1.dp, OutlineSoft, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
-            )
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            title,
-            style = T.label,
-            color = Paper,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            subLine,
-            style = T.micro,
-            color = Muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+private fun TrashSourceLinkText(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        style = T.bodySm.copy(textDecoration = TextDecoration.Underline),
+        color = Accent,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 3.dp),
+    )
 }
 
-/** 网格卡片点击详情弹框：展示预览图 + 元数据 + 恢复/彻底删除 */
+/** 回收站横向卡片（与隔离区 QuarantineCard 1:1 对齐）：左侧 64×80 缩略图点开大图，右侧加粗下划线标题直达原稿，底部恢复/彻底删除 */
 @Composable
-private fun TrashInspectDialog(
+private fun TrashListCard(
     entry: TrashEntry,
     lib: Library,
     names: VaultNames,
-    onDismiss: () -> Unit,
+    busy: Boolean,
+    onPreview: () -> Unit,
+    onOpenArt: (String) -> Unit,
     onRestore: () -> Unit,
     onPurge: () -> Unit,
 ) {
@@ -584,9 +621,38 @@ private fun TrashInspectDialog(
     val thumb = remember(ver?.blob, ver?.ext) {
         ver?.let { lib.thumb(it).takeIf { f -> f.isFile } ?: lib.blob(it) }
     }
+    val fileSize by produceState("", ver?.blob, ver?.ext) {
+        value = withContext(Dispatchers.IO) {
+            val n = ver?.let { lib.blob(it)?.length() } ?: 0L
+            if (n > 0L) formatFileSize(n) else ""
+        }
+    }
     val title = when (entry) {
-        is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() } ?: "未命名"
-        is TrashEntry.Version -> entry.v.ver.label.ifBlank { "未命名版本" }
+        is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() }
+            ?: entry.t.art?.let { names.artistsText(it) }
+                ?.takeIf { it.isNotBlank() && it != VaultNames.MISSING }
+            ?: "未命名"
+        is TrashEntry.Version -> entry.v.artTitleNow ?: entry.v.artTitle
+    }
+    val originArtId: String? = when (entry) {
+        is TrashEntry.Version -> entry.v.artId.takeIf { entry.v.artExists }
+        is TrashEntry.Slot -> entry.t.mergedInto?.takeIf { entry.t.viaMerge && entry.t.mergedIntoTitle != null }
+    }
+    val badgeText: String? = when (entry) {
+        is TrashEntry.Slot -> when {
+            entry.t.viaMerge -> "合并旧槽"
+            (entry.t.art?.versions?.size ?: 0) > 1 -> "${entry.t.art?.versions?.size} 版"
+            else -> null
+        }
+        is TrashEntry.Version -> entry.v.ver.label.ifBlank { "单版本" }
+    }
+    val reasonText = when (entry) {
+        is TrashEntry.Slot -> when {
+            entry.t.viaMerge && entry.t.mergedIntoTitle != null -> "已并入「${entry.t.mergedIntoTitle}」"
+            entry.t.viaMerge -> "合并产生"
+            else -> entry.t.art?.let { names.artistsText(it) }?.takeIf { it.isNotBlank() && it != VaultNames.MISSING } ?: "整件删除"
+        }
+        is TrashEntry.Version -> if (entry.v.artExists) "单版本删除" else "原稿已不在"
     }
     val canRestore = when (entry) {
         is TrashEntry.Slot -> true
@@ -594,109 +660,142 @@ private fun TrashInspectDialog(
     }
     val restoreLabel = when (entry) {
         is TrashEntry.Slot -> if (entry.t.viaMerge) "恢复旧槽" else "恢复到稿库"
-        is TrashEntry.Version -> if (entry.v.artExists) "加回原槽" else "原槽已不在"
+        is TrashEntry.Version -> if (entry.v.artExists) "加回原稿" else "原稿已不在"
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardBg)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(width = 68.dp, height = 88.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CHigh)
+                    .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onPreview),
+            ) {
+                if (ver?.hasAlpha == true) CheckerBoard(cell = 8.dp)
+                if (thumb != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(ctx).data(thumb).size(240).build(),
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (originArtId != null) {
+                    Text(
+                        title,
+                        style = T.bodySm.copy(textDecoration = TextDecoration.Underline),
+                        color = Accent,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onOpenArt(originArtId) },
+                    )
+                } else {
+                    Text(
+                        title,
+                        style = T.bodySm,
+                        color = Paper,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (badgeText != null) {
+                        Text(
+                            badgeText,
+                            style = T.micro,
+                            color = Accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(AccentC)
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                    Text(
+                        reasonText,
+                        style = T.micro,
+                        color = OnMid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val spec = buildList {
+                    ver?.ext?.uppercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    if (ver != null && ver.w > 0 && ver.h > 0) add("${ver.w}×${ver.h}")
+                    if (fileSize.isNotBlank()) add(fileSize)
+                }.joinToString(" · ")
+                if (spec.isNotBlank()) {
+                    Text(spec, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(
-                    title,
-                    style = T.titleSm,
-                    color = Paper,
+                    "${formatDelFull(entry.deletedAt)} · ${ago(entry.deletedAt)}",
+                    style = T.micro,
+                    color = Muted,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
             }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CHigh)
-                        .border(1.dp, Outline, RoundedCornerShape(12.dp)),
-                ) {
-                    if (ver?.hasAlpha == true) CheckerBoard(cell = 8.dp)
-                    if (thumb != null) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(ctx).data(thumb).size(640).build(),
-                            contentDescription = title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-                val metaLines = buildList {
-                    add("删除时间：${formatDelFull(entry.deletedAt)}（${ago(entry.deletedAt)}）")
-                    when (entry) {
-                        is TrashEntry.Slot -> {
-                            val a = entry.t.art
-                            val hidePrices = LocalHidePrices.current
-                            if (a != null) {
-                                val artist = names.artistsText(a)
-                                if (artist.isNotBlank()) add("画师：$artist")
-                                if (a.priceTotal != null) add("价格：${if (hidePrices) "¥****" else "¥${a.priceTotal}"}")
-                                if (a.versions.size > 1) add("包含：${a.versions.size} 个版本")
-                            }
-                            if (entry.t.viaMerge) {
-                                add("来源：合并并入「${entry.t.mergedIntoTitle ?: "另一槽"}」")
-                            }
-                        }
-                        is TrashEntry.Version -> {
-                            add("原属稿件：${entry.v.artTitleNow ?: entry.v.artTitle}")
-                            if (!entry.v.artExists) add("状态：所属槽已不在库中，无法直接加回")
-                        }
-                    }
-                }
-                Text(metaLines.joinToString("\n"), style = T.micro, color = OnMid)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Space.s),
-                ) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (canRestore) AccentC else CHigh)
-                            .border(1.dp, if (canRestore) AccentC2 else OutlineSoft, RoundedCornerShape(10.dp))
-                            .clickable(enabled = canRestore, onClick = onRestore),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            restoreLabel,
-                            style = T.label,
-                            color = if (canRestore) Accent else Muted,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(WarnC)
-                            .border(1.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                            .clickable(onClick = onPurge),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("彻底删除", style = T.label, color = Warn, fontWeight = FontWeight.Medium)
-                    }
-                }
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (canRestore) AccentC else CHigh)
+                    .border(0.8.dp, if (canRestore) AccentC2 else OutlineSoft, RoundedCornerShape(10.dp))
+                    .clickable(enabled = !busy && canRestore, onClick = onRestore)
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    restoreLabel,
+                    style = T.micro,
+                    color = if (canRestore) Accent else Muted,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", style = T.label, color = Muted) }
-        },
-    )
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WarnC)
+                    .border(0.8.dp, Warn.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .clickable(enabled = !busy, onClick = onPurge)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("彻底删除", style = T.micro, color = Warn, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
 }
 
 /** 「今天 / 昨天 / N 天前」 */

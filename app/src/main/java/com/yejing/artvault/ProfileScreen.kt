@@ -1466,48 +1466,99 @@ fun ProfileScreen(
         }
 
         ProfileSub.Maintenance -> {
-            val quarantineStats by produceState(0 to 0L, root, purgeTick, quarantineTick) {
-                value = withContext(Dispatchers.IO) {
-                    val dir = root?.let { File(it, "blobs/.trash") }
-                    if (dir == null || !dir.isDirectory) 0 to 0L
-                    else {
-                        val files = dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.toList()
-                        files.size to files.sumOf { it.length() }
-                    }
-                }
+            val purgeReport by produceState<PurgeReport?>(null, root, lib, demo, purgeTick, quarantineTick) {
+                value = if (root != null && lib != null && !demo) {
+                    withContext(Dispatchers.IO) { runCatching { Purge.scan(root, lib) }.getOrNull() }
+                } else null
             }
-            val refBlobCount = remember(arts) { arts.flatMap { it.versions }.map { it.blob }.toSet().size }
+            val refBlobCount = purgeReport?.referencedCount
+                ?: remember(arts) { arts.flatMap { it.versions }.map { it.blob }.toSet().size }
+            val orphanCount = purgeReport?.orphanTotalCount ?: 0
+            val orphanBytes = (purgeReport?.orphanBytes ?: 0L) + (purgeReport?.orphanThumbBytes ?: 0L)
+            val isolatedCount = purgeReport?.isolatedBlobs?.size ?: 0
+            val isolatedBytes = (purgeReport?.isolatedBytes ?: 0L) + (purgeReport?.isolatedThumbBytes ?: 0L)
 
             ProfileSubPage(
-                title = "维护与清理",
-                subtitle = "一致性体检、无效图片清理与崩溃日志",
+                title = "空间与维护",
+                subtitle = "",
                 onBack = { subPage = null },
             ) {
-                SectionLabel("工具")
+                if (root != null && lib != null && !demo) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CardBg)
+                            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
+                            .padding(vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp)) {
+                                Text("有效原图", style = T.micro, color = Muted, maxLines = 1)
+                                Spacer(Modifier.height(4.dp))
+                                Text("$refBlobCount 张", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
+                            }
+                            Box(Modifier.width(1.dp).height(24.dp).background(OutlineSoft))
+                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                Text("残留文件", style = T.micro, color = Muted, maxLines = 1)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (purgeReport == null) "…" else if (orphanCount > 0) sizeText(orphanBytes) else "无",
+                                    style = T.bodySm,
+                                    color = if (orphanCount > 0) Amber else Paper,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            Box(Modifier.width(1.dp).height(24.dp).background(OutlineSoft))
+                            Column(Modifier.weight(1f).padding(start = 10.dp, end = 16.dp)) {
+                                Text("隔离区", style = T.micro, color = Muted, maxLines = 1)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (purgeReport == null) "…" else if (isolatedCount > 0) sizeText(isolatedBytes) else "空",
+                                    style = T.bodySm,
+                                    color = if (isolatedCount > 0) Warn else Paper,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        if (orphanCount > 0 || isolatedCount > 0) {
+                            HairLine(color = OutlineSoft)
+                            FlowRow(
+                                Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (orphanCount > 0) {
+                                    ChipPill("隔离残留 ($orphanCount)", selected = true) { showPurge = true }
+                                }
+                                if (isolatedCount > 0) {
+                                    ChipPill("查看隔离区 ($isolatedCount)") { onOpenQuarantine() }
+                                    ChipPill("清空隔离区") { showPurgeDelete = true }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 SubGroupCard {
                     SettingRow(
                         "一致性检查",
-                        sub = "主图 / 版本 id / 悬空引用 / 原图在位",
                         trailing = { ValuePill("体检 ›") },
                         enabled = root != null,
                         onClick = if (root != null) onOpenDoctor else null,
                     )
                     HairLine(color = OutlineSoft)
                     SettingRow(
-                        "清理无效图片",
-                        sub = "无任何稿件引用的原图与缩略图，先隔离",
-                        trailing = { ValuePill("清理 ›") },
-                        enabled = root != null && lib != null && !demo,
-                        onClick = if (root != null && lib != null && !demo) { { showPurge = true } } else null,
-                    )
-                    HairLine(color = OutlineSoft)
-                    SettingRow(
                         "隔离区",
-                        sub = "预览已隔离图片、查看来源、搬回稿库或彻底删除",
                         trailing = {
                             ValuePill(
-                                if (quarantineStats.first > 0) "${quarantineStats.first} 张 ›" else "查看 ›",
-                                warn = quarantineStats.first > 0,
+                                if (isolatedCount > 0) "$isolatedCount 张 ›" else "查看 ›",
+                                warn = isolatedCount > 0,
                             )
                         },
                         enabled = root != null && lib != null && !demo,
@@ -1516,69 +1567,11 @@ fun ProfileScreen(
                     HairLine(color = OutlineSoft)
                     SettingRow(
                         "崩溃日志",
-                        sub = "仅在本地保存最近一次异常堆栈",
                         trailing = { ValuePill(if (hasCrash) "查看 ›" else "无记录", warn = hasCrash) },
                         enabled = hasCrash,
                         onClick = if (hasCrash) {
                             { crashText = CrashLog.read(ctx) }
                         } else null,
-                    )
-                }
-
-                SectionLabel("无效图片 · 先隔离，可反悔")
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(CardBg)
-                        .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth()) {
-                        Text("库里被引用", style = T.bodySm, color = Muted, modifier = Modifier.weight(1f))
-                        Text("$refBlobCount 张", style = T.num, color = OnMid)
-                    }
-                    Row(Modifier.fillMaxWidth()) {
-                        Text("隔离区里已有", style = T.bodySm, color = Muted, modifier = Modifier.weight(1f))
-                        Text(
-                            if (quarantineStats.first > 0) "${quarantineStats.first} 个文件 · ${sizeText(quarantineStats.second)}" else "空",
-                            style = T.num,
-                            color = if (quarantineStats.first > 0) Amber else OnMid,
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text("移到隔离区后可在「隔离区」里随时预览、查看来源并一键搬回稿库。", style = T.micro, color = Muted)
-                    if (root != null && lib != null && !demo) {
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ChipPill("扫描并隔离无效图", selected = true) { showPurge = true }
-                            ChipPill(
-                                if (quarantineStats.first > 0) "查看隔离区 (${quarantineStats.first})" else "查看隔离区",
-                            ) { onOpenQuarantine() }
-                            if (quarantineStats.first > 0) {
-                                ChipPill("清空隔离区") { showPurgeDelete = true }
-                            }
-                        }
-                    }
-                }
-
-                SectionLabel("清理悬空引用 · 只动引用")
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CHigh)
-                        .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                ) {
-                    Text(
-                        "会把指向不存在实体的 id 清空：世界观 / 画师 / 归档置为「未填」，角色 / 标签从列表里摘掉。图片、标题、价格、备注都不动。",
-                        style = T.bodySm,
-                        color = OnMid,
                     )
                 }
             }
@@ -2060,7 +2053,9 @@ private fun ProfileSubPage(
                 Spacer(Modifier.width(Space.xxs))
                 Column(Modifier.weight(1f)) {
                     Text(title, style = T.titleSm, color = Paper)
-                    Text(subtitle, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotBlank()) {
+                        Text(subtitle, style = T.micro, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             HairLine(color = OutlineSoft)

@@ -451,7 +451,7 @@ private fun QuarantineRowCard(
         ) {
             Box(
                 Modifier
-                    .size(width = 64.dp, height = 80.dp)
+                    .size(width = 68.dp, height = 88.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(CHigh)
                     .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
@@ -468,7 +468,7 @@ private fun QuarantineRowCard(
                 )
             }
 
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (originArtId != null) {
                     Text(
                         title,
