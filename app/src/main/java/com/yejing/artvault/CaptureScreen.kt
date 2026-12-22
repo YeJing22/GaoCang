@@ -6,7 +6,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import coil.request.ImageRequest
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.DateTimeDialog
 import com.yejing.artvault.ui.component.GI
+import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.GuessDateHint
 import com.yejing.artvault.ui.component.HairLine
 import com.yejing.artvault.ui.component.Label
@@ -634,27 +636,64 @@ internal fun CaptureScreen(
                     }
                 }
 
-                // ── 多件切换条 ──
+                // ── 多件切换条：单行翻件 + 下拉直达，避免十余件时出现超长横滑胶囊条 ──
                 if (workGroups.size > 1) {
-                    val tabScroll = rememberScrollState()
+                    val curKey = curGroup.first().uri.toString()
+                    val curTitle = draftsByKey[curKey]?.title?.trim().orEmpty()
+                    val curLabel = buildString {
+                        append("第 ${safeIdx + 1} / ${workGroups.size} 件")
+                        if (curTitle.isNotEmpty()) append(" · $curTitle")
+                        else if (curGroup.size > 1) append(" · ${curGroup.size} 版")
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .scrollHint(tabScroll)
-                            .horizontalScroll(tabScroll)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        workGroups.forEachIndexed { idx, grp ->
-                            val k = grp.first().uri.toString()
-                            val d = draftsByKey[k]
-                            val titleHint = d?.title?.trim().orEmpty().take(6)
-                            val label = buildString {
-                                append("第${idx + 1}件")
-                                if (titleHint.isNotEmpty()) append(" · $titleHint")
-                                else if (grp.size > 1) append(" (${grp.size}版)")
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = safeIdx > 0) { activeWorkIdx = safeIdx - 1 },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GIcon(
+                                GI.ChevronRight,
+                                if (safeIdx > 0) Paper else Muted.copy(alpha = 0.35f),
+                                size = 18.dp,
+                                modifier = Modifier.graphicsLayer { rotationZ = 180f },
+                            )
+                        }
+                        RoleSelector(
+                            title = curLabel,
+                            modifier = Modifier.weight(1f),
+                            active = true,
+                            width = 256.dp,
+                        ) {
+                            workGroups.mapIndexed { idx, grp ->
+                                val k = grp.first().uri.toString()
+                                val t = draftsByKey[k]?.title?.trim().orEmpty()
+                                val itemLabel = if (t.isNotEmpty()) "第 ${idx + 1} 件 · $t" else "第 ${idx + 1} 件"
+                                RoleOption(
+                                    title = itemLabel,
+                                    selected = idx == safeIdx,
+                                    detail = "${grp.size} 张",
+                                ) { activeWorkIdx = idx }
                             }
-                            ChipPill(label, selected = idx == safeIdx) { activeWorkIdx = idx }
+                        }
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = safeIdx < workGroups.lastIndex) { activeWorkIdx = safeIdx + 1 },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GIcon(
+                                GI.ChevronRight,
+                                if (safeIdx < workGroups.lastIndex) Paper else Muted.copy(alpha = 0.35f),
+                                size = 18.dp,
+                            )
                         }
                     }
                 }
@@ -937,44 +976,42 @@ internal fun CaptureScreen(
                 }
             }
 
-            if (showArtistPicker) {
-                MultiArtistPickerDialog(
-                    pool = artistPool0,
-                    artists = artists,
-                    current = if (cur.selfMade) emptyList() else cur.artistList,
-                    onDismiss = { showArtistPicker = false },
-                    onConfirm = { pickedArtists ->
-                        updateCurrent {
-                            it.copy(
-                                artistList = pickedArtists,
-                                shareTexts = it.shareTexts.filterKeys { k -> k in pickedArtists },
-                                selfMade = false,
-                            )
-                        }
-                        showArtistPicker = false
-                    },
-                    onSelfMade = {
-                        updateCurrent { it.copy(artistList = emptyList(), shareTexts = emptyMap(), selfMade = true) }
-                        showArtistPicker = false
-                    },
-                )
-            }
+            MultiArtistPickerDialog(
+                pool = artistPool0,
+                artists = artists,
+                current = if (cur.selfMade) emptyList() else cur.artistList,
+                onDismiss = { showArtistPicker = false },
+                onConfirm = { pickedArtists ->
+                    updateCurrent {
+                        it.copy(
+                            artistList = pickedArtists,
+                            shareTexts = it.shareTexts.filterKeys { k -> k in pickedArtists },
+                            selfMade = false,
+                        )
+                    }
+                    showArtistPicker = false
+                },
+                onSelfMade = {
+                    updateCurrent { it.copy(artistList = emptyList(), shareTexts = emptyMap(), selfMade = true) }
+                    showArtistPicker = false
+                },
+                visible = showArtistPicker,
+            )
 
-            if (showTagPicker) {
-                TagPicker(
-                    pool = tagPool0,
-                    tags = tags,
-                    current = tagList(cur.tagStr),
-                    tax = tax,
-                    activeRoleIds = cur.roleIds.toSet(),
-                    autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
-                    onDismiss = { showTagPicker = false },
-                    onConfirm = {
-                        updateCurrent { d -> d.copy(tagStr = it.joinToString(" ")) }
-                        showTagPicker = false
-                    },
-                )
-            }
+            TagPicker(
+                pool = tagPool0,
+                tags = tags,
+                current = tagList(cur.tagStr),
+                tax = tax,
+                activeRoleIds = cur.roleIds.toSet(),
+                autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
+                onDismiss = { showTagPicker = false },
+                onConfirm = {
+                    updateCurrent { d -> d.copy(tagStr = it.joinToString(" ")) }
+                    showTagPicker = false
+                },
+                visible = showTagPicker,
+            )
 
             if (showDatePicker) {
                 DateTimeDialog(

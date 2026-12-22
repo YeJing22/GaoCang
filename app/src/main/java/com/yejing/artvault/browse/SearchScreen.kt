@@ -115,6 +115,7 @@ private fun RoleTile(role: Role, tax: Taxonomy, f: Filter, click: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     filter: Filter,
@@ -328,9 +329,10 @@ fun SearchScreen(
                 }
                 if (presets.isNotEmpty()) item {
                     Text("常用组合", style = T.titleSm, color = Paper)
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         presets.forEach { p ->
                             StudioChoice(p.name, filter.copy(sort = Sort()) == p.filter.copy(sort = Sort())) {
@@ -350,8 +352,12 @@ fun SearchScreen(
                             modifier = Modifier.clickable(onClick = onClearHistory).padding(8.dp),
                         )
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        history.forEach { h ->
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        history.take(8).forEach { h ->
                             StudioChoice(h, false) {
                                 onFilter(filter.copy(query = h))
                                 preview = true

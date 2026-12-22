@@ -476,42 +476,40 @@ fun EditScreen(
         }
     }
 
-    if (showArtistPicker) {
-        MultiArtistPickerDialog(
-            pool = artistPool0,
-            artists = artists,
-            current = if (selfMade) emptyList() else artistList,
-            onDismiss = { showArtistPicker = false },
-            onConfirm = { picked ->
-                artistList = picked
-                shareTexts = shareTexts.filterKeys { it in picked }
-                selfMade = false
-                showArtistPicker = false
-            },
-            onSelfMade = {
-                artistList = emptyList()
-                shareTexts = emptyMap()
-                selfMade = true
-                showArtistPicker = false
-            },
-        )
-    }
+    MultiArtistPickerDialog(
+        pool = artistPool0,
+        artists = artists,
+        current = if (selfMade) emptyList() else artistList,
+        onDismiss = { showArtistPicker = false },
+        onConfirm = { picked ->
+            artistList = picked
+            shareTexts = shareTexts.filterKeys { it in picked }
+            selfMade = false
+            showArtistPicker = false
+        },
+        onSelfMade = {
+            artistList = emptyList()
+            shareTexts = emptyMap()
+            selfMade = true
+            showArtistPicker = false
+        },
+        visible = showArtistPicker,
+    )
 
-    if (showTagPicker) {
-        TagPicker(
-            pool = tagPool0,
-            tags = tags,
-            current = tagList(tagStr),
-            tax = tax,
-            activeRoleIds = roleIds.toSet(),
-            autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
-            onDismiss = { showTagPicker = false },
-            onConfirm = {
-                tagStr = it.joinToString(" ")
-                showTagPicker = false
-            },
-        )
-    }
+    TagPicker(
+        pool = tagPool0,
+        tags = tags,
+        current = tagList(tagStr),
+        tax = tax,
+        activeRoleIds = roleIds.toSet(),
+        autoFoldIrrelevantRoles = prefs.autoFoldRoleTagGroups,
+        onDismiss = { showTagPicker = false },
+        onConfirm = {
+            tagStr = it.joinToString(" ")
+            showTagPicker = false
+        },
+        visible = showTagPicker,
+    )
 
     var checkDate by remember(art.id) {
         mutableStateOf(initialGap == Gap.NoTime && art.dateGuessed && !art.receivedAt.isNullOrBlank())

@@ -2405,6 +2405,7 @@ private fun Root(
                 tax = s.tax,
                 columns = columns,
                 names = names!!,
+                tagBook = s.tags,
                 openId = snap.openArtId,
                 onOpenId = {
                     val prev = roleOpenId

@@ -318,25 +318,24 @@ fun AssignScreen(
         confirmButton = { TextButton(onClick = { confirm = false; onApply(draft) }) { Text("确认应用", color = com.yejing.artvault.Warn) } },
     )
 
-    if (showArtistPicker) {
-        com.yejing.artvault.MultiArtistPickerDialog(
-            pool = artistPool0,
-            artists = artists,
-            current = if (selfMade) emptyList() else artistList,
-            clearLabel = "不改",
-            onDismiss = { showArtistPicker = false },
-            onConfirm = { picked ->
-                artistList = picked
-                selfMade = false
-                showArtistPicker = false
-            },
-            onSelfMade = {
-                artistList = emptyList()
-                selfMade = true
-                showArtistPicker = false
-            },
-        )
-    }
+    com.yejing.artvault.MultiArtistPickerDialog(
+        pool = artistPool0,
+        artists = artists,
+        current = if (selfMade) emptyList() else artistList,
+        clearLabel = "不改",
+        onDismiss = { showArtistPicker = false },
+        onConfirm = { picked ->
+            artistList = picked
+            selfMade = false
+            showArtistPicker = false
+        },
+        onSelfMade = {
+            artistList = emptyList()
+            selfMade = true
+            showArtistPicker = false
+        },
+        visible = showArtistPicker,
+    )
 
 
     if (showDatePicker) {

@@ -671,8 +671,8 @@ fun FilterSheet(
         )
     }
 
-    // ── 画师弹窗（直接复用单条编辑的 ArtistPickerDialog） ──
-    if (showArtistPicker && artists != null) {
+    // ── 画师选择页（直接复用全屏画师选择器，保持上下滑入退场动效） ──
+    if (artists != null) {
         val currentArtistName = when (artistId) {
             null, SELF_MADE_ARTIST -> ""
             else -> artists.byId(artistId!!)?.name.orEmpty()
@@ -691,6 +691,7 @@ fun FilterSheet(
                 showArtistPicker = false
                 artistId = SELF_MADE_ARTIST
             },
+            visible = showArtistPicker,
         )
     }
 
@@ -1025,6 +1026,11 @@ private fun FolderFilterDialog(
     val folderChoices = remember(folders.all) {
         listOf(UNSORTED_FOLDER to "未分类") + folders.all.filter { it.system == null }.map { it.id to it.name }
     }
+    var query by remember { mutableStateOf("") }
+    val q = query.trim()
+    val filteredChoices = remember(folderChoices, q) {
+        if (q.isEmpty()) folderChoices else folderChoices.filter { it.second.contains(q, ignoreCase = true) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
@@ -1041,8 +1047,11 @@ private fun FolderFilterDialog(
                     onSelect = { onIncludeMode(it == 0) },
                     height = 38.dp,
                 )
+                if (folderChoices.size > 10) {
+                    Field(query, { query = it }, "搜索文件夹")
+                }
                 LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                    if (includeMode) {
+                    if (includeMode && q.isEmpty()) {
                         item(key = "folder-all") {
                             FolderOptionRow(
                                 title = "不限文件夹",
@@ -1057,7 +1066,12 @@ private fun FolderFilterDialog(
                             HorizontalDivider(color = OutlineSoft)
                         }
                     }
-                    items(folderChoices, key = { it.first }) { (fid, fname) ->
+                    if (filteredChoices.isEmpty() && q.isNotEmpty()) {
+                        item(key = "folder-empty") {
+                            Text("没有匹配的文件夹", style = T.bodySm, color = Muted, modifier = Modifier.padding(vertical = 12.dp))
+                        }
+                    }
+                    items(filteredChoices, key = { it.first }) { (fid, fname) ->
                         val c = folderCounts[if (fid == UNSORTED_FOLDER) null else fid] ?: 0
                         val isInc = folderId == fid
                         val isExc = fid in excludedFolderIds

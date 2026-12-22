@@ -331,50 +331,58 @@ fun PosterScreen(
                 }
             }
 
-            // 底部常驻实时区：模板风格 + 列数 + 主题底色
+            // 底部常驻实时区：单行三栏下拉控制（风格 / 列数 / 底色）+ 底部生成按钮，为上方海报预览留出更大画幅
             Column(
                 Modifier
                     .fillMaxWidth()
                     .background(CardBg)
                     .border(1.dp, OutlineSoft, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // 第一排：海报模板 + 列数
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PosterStyle.entries.forEach { st ->
-                        ChipPill(st.label, selected = style == st) {
-                            style = st
-                            prefs.posterStyle = st.name
+                    RoleSelector(
+                        title = style.label,
+                        modifier = Modifier.weight(1f),
+                        active = true,
+                        description = "海报风格，${style.label}",
+                    ) {
+                        PosterStyle.entries.map { st ->
+                            RoleOption(st.label, selected = style == st) {
+                                style = st
+                                prefs.posterStyle = st.name
+                            }
                         }
                     }
-                    Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(16.dp).background(Outline))
-                    listOf(2, 3, 4).forEach { c ->
-                        ChipPill("${c}列", selected = columns == c) {
-                            columns = c
-                            prefs.posterColumns = c
+                    GraphDivider()
+                    RoleSelector(
+                        title = "${columns}列",
+                        modifier = Modifier.weight(0.8f),
+                        active = false,
+                        description = "海报列数，${columns}列",
+                    ) {
+                        listOf(2, 3, 4).map { c ->
+                            RoleOption("${c}列", selected = columns == c) {
+                                columns = c
+                                prefs.posterColumns = c
+                            }
                         }
                     }
-                }
-
-                // 第二排：底色主题
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PosterTheme.entries.forEach { t ->
-                        ChipPill(t.label, selected = theme == t) {
-                            theme = t
-                            prefs.posterTheme = t.name
+                    GraphDivider()
+                    RoleSelector(
+                        title = theme.label,
+                        modifier = Modifier.weight(1f),
+                        active = theme != PosterTheme.FollowApp,
+                        description = "海报底色，${theme.label}",
+                    ) {
+                        PosterTheme.entries.map { t ->
+                            RoleOption(t.label, selected = theme == t) {
+                                theme = t
+                                prefs.posterTheme = t.name
+                            }
                         }
                     }
                 }

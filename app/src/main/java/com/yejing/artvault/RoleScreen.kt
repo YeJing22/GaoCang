@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,7 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -53,6 +54,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.dragselectcompose.core.gridDragSelect
 import com.dragselectcompose.core.rememberDragSelectState
@@ -95,10 +98,9 @@ private sealed interface RoleInnerSnap {
 // Root 按库和角色持有。临时进入多选或打开批量编辑不改变用户的折叠偏好。
 internal class RolePageState {
     val grid = GridSession()
-    val selectedTag = mutableStateOf<String?>(null)
+    val tagFilter = mutableStateOf(TagFilterSelection())
     val showExtra = mutableStateOf(false)
     val extrasCollapsed = mutableStateOf(false)
-    val outfitsCollapsed = mutableStateOf(false)
 }
 
 /**
@@ -118,6 +120,7 @@ internal fun RoleScreen(
     columns: Int,
     /** id → 名字的解析器：本页要显示稿件上的标签名 */
     names: VaultNames,
+    tagBook: TagBook,
     /**
      * 正在看哪一件（null = 只看网格）。
      * **按 id 记、不按下标**，而且状态放在 Root：点「编辑 / 管理版本」时 Root 换分支，
@@ -164,7 +167,9 @@ internal fun RoleScreen(
         return
     }
 
-    var selectedTag by pageState.selectedTag
+    var tagFilter by pageState.tagFilter
+    var tagPickerOpen by remember(roleId) { mutableStateOf(false) }
+    var outfitsDialogOpen by remember(roleId) { mutableStateOf(false) }
     var menuOpen by remember(roleId) { mutableStateOf(false) }
     var renaming by remember(roleId) { mutableStateOf(false) }
     var confirmDelete by remember(roleId) { mutableStateOf(false) }
@@ -183,9 +188,8 @@ internal fun RoleScreen(
     val selecting = drag.inSelectionMode
 
     var showExtra by pageState.showExtra
-    /** 折叠关系栏与设定图/服设栏，增大下方稿件网格的可滑动区域 */
+    /** 折叠关系栏，增大下方稿件网格的可滑动区域 */
     var extrasCollapsed by pageState.extrasCollapsed
-    var outfitsCollapsed by pageState.outfitsCollapsed
     fun hasRole(a: Art): Boolean = roleId in a.roleIds
     val counted = remember(arts, roleId) { arts.filter { hasRole(it) && it.counted } }
     val extra = remember(arts, roleId) { arts.filter { hasRole(it) && !it.counted } }
@@ -199,20 +203,21 @@ internal fun RoleScreen(
     }
     // 换角色 / 切换筛选项时回顶并退出多选
     LaunchedEffect(roleId) { drag.disableSelectionMode() }
-    LaunchedEffect(showExtra, selectedTag) {
+    LaunchedEffect(showExtra, tagFilter) {
         drag.disableSelectionMode()
         gridState.scrollToItem(0)
     }
-    val tags = remember(roleArts) {
+    val roleTagCounts = remember(roleArts, names) {
         roleArts.flatMap { names.tagsOf(it.tagIds) }
             .groupingBy { it }
             .eachCount()
             .entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .map { it.key }
+            .map { it.key to it.value }
     }
-    val shown = remember(roleArts, selectedTag) {
-        if (selectedTag == null) roleArts else roleArts.filter { selectedTag in names.tagsOf(it.tagIds) }
+    val tags = remember(roleTagCounts) { roleTagCounts.map { it.first } }
+    val shown = remember(roleArts, tagFilter, names) {
+        if (!tagFilter.active) roleArts else roleArts.filter { tagFilter.matches(names.tagsOf(it.tagIds)) }
     }
     LaunchedEffect(shown) { drag.reconcile(shown) }
     LaunchedEffect(restoreIds) {
@@ -235,6 +240,21 @@ internal fun RoleScreen(
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val canMove = role.worldId != null || tax.worlds.any { it.id != role.worldId }
+    // ── 角色参考与设定：收进右上角菜单弹窗查看，不再占用主界面首屏 ──
+    val outfitSheets = remember(arts, roleId) {
+        val linkStats = referenceLinkStats(arts)
+        arts.filter { a -> roleId in a.roleIds && (a.reference || a.id in linkStats) }
+            .sortedWith(
+                compareByDescending<Art> { it.reference }
+                    .thenByDescending { linkStats[it.id]?.totalCount ?: 0 }
+                    .thenByDescending { it.receivedAt.orEmpty() }
+            )
+            .map { sheet ->
+                val st = linkStats[sheet.id]
+                Triple(sheet, st?.artCount ?: 0, st?.totalCount ?: 0)
+            }
+    }
+    val hasCollapsibleExtras = tax.roles.size >= 2
     val pageTransitioning = LocalPageTransitioning.current
     var gridReady by remember(roleId) { mutableStateOf(!pageTransitioning) }
     LaunchedEffect(roleId, pageTransitioning) {
@@ -267,39 +287,26 @@ internal fun RoleScreen(
                         onClick = { menuOpen = true },
                         background = Color.Transparent,
                     )
-                    if (menuOpen) RoleMenu({ menuOpen = false }, listOf(
-                        RoleOption("重命名") { renaming = true },
-                        RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true },
-                        RoleOption("更换原头像", enabled = target != null) {
+                    if (menuOpen) RoleMenu({ menuOpen = false }, buildList {
+                        if (outfitSheets.isNotEmpty()) {
+                            add(RoleOption("参考与设定", detail = "${outfitSheets.size} 张") { outfitsDialogOpen = true })
+                        }
+                        add(RoleOption("重命名") { renaming = true })
+                        add(RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true })
+                        add(RoleOption("更换原头像", enabled = target != null) {
                             cropAsCandidate = false
                             picking = true
-                        },
-                        RoleOption("移动到世界观", enabled = canMove) { moving = true },
-                        RoleOption("附属（不计分摊）", selected = role.pet) {
+                        })
+                        add(RoleOption("移动到世界观", enabled = canMove) { moving = true })
+                        add(RoleOption("附属（不计分摊）", selected = role.pet) {
                             if (!tax.setPet(role.id, !role.pet)) toast(ctx, "保存失败，检查库目录是否可写")
                             onChanged()
-                        },
-                        RoleOption("删除角色", destructive = true) { confirmDelete = true },
-                    ))
+                        })
+                        add(RoleOption("删除角色", destructive = true) { confirmDelete = true })
+                    })
                 }
             }
         }
-
-        // ── 角色参考与设定：合并「手动常用参考」与「关联设定图/公式立绘/服设」，保留各自来历 ──
-        val outfitSheets = remember(arts, roleId) {
-            val linkStats = referenceLinkStats(arts)
-            arts.filter { a -> roleId in a.roleIds && (a.reference || a.id in linkStats) }
-                .sortedWith(
-                    compareByDescending<Art> { it.reference }
-                        .thenByDescending { linkStats[it.id]?.totalCount ?: 0 }
-                        .thenByDescending { it.receivedAt.orEmpty() }
-                )
-                .map { sheet ->
-                    val st = linkStats[sheet.id]
-                    Triple(sheet, st?.artCount ?: 0, st?.totalCount ?: 0)
-                }
-        }
-        val hasCollapsibleExtras = tax.roles.size >= 2 || outfitSheets.isNotEmpty()
 
         Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp),
@@ -446,111 +453,87 @@ internal fun RoleScreen(
                         }
                     }
                 }
-
-                if (outfitSheets.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { outfitsCollapsed = !outfitsCollapsed }
-                                .padding(horizontal = 20.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "参考与设定（${outfitSheets.size}）",
-                                style = T.micro,
-                                color = Muted,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (outfitsCollapsed) "▸" else "▾",
-                                style = T.micro,
-                                color = Muted,
-                            )
-                        }
-                        AnimatedVisibility(visible = !outfitsCollapsed) {
-                            Column {
-                                Spacer(Modifier.height(6.dp))
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(outfitSheets.size, key = { "sheet_${outfitSheets[it].first.id}" }) { idx ->
-                                        val (sheet, artCnt, totalCnt) = outfitSheets[idx]
-                                        val pv = sheet.primary
-                                        Box(
-                                            Modifier
-                                                .size(width = 68.dp, height = 86.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(CardBg)
-                                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    if (totalCnt > 0) onOpenLinksView(sheet.id) else onOpenArt(sheet.id)
-                                                },
-                                        ) {
-                                            if (pv != null) {
-                                                AsyncImage(
-                                                    model = lib.thumb(pv),
-                                                    contentDescription = sheet.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                            val badgeText = when {
-                                                sheet.reference && artCnt > 0 -> "参考·${artCnt}稿"
-                                                sheet.reference && totalCnt > 0 -> "参考·${totalCnt}联"
-                                                sheet.reference -> "参考"
-                                                artCnt > 0 -> "${artCnt} 稿"
-                                                else -> "${totalCnt} 联"
-                                            }
-                                            Text(
-                                                badgeText,
-                                                style = T.micro,
-                                                color = if (sheet.reference) Mint else Accent,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .padding(4.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
-        if (tags.isNotEmpty() || extra.isNotEmpty() || selectedTag != null) {
+        if (tags.isNotEmpty() || extra.isNotEmpty() || tagFilter.active) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (tags.isNotEmpty() || selectedTag != null) {
-                    RoleSelector(selectedTag ?: "全部标签 ${roleArts.size}", modifier = Modifier.weight(1f),
-                        active = selectedTag != null, enabled = !selecting, width = 238.dp) {
-                        listOf(RoleOption("全部标签", selected = selectedTag == null, detail = "${roleArts.size} 件") {
-                            selectedTag = null
-                        }) + tags.map { tag ->
-                            RoleOption(tag, selected = selectedTag == tag) { selectedTag = if (selectedTag == tag) null else tag }
+                if (tags.isNotEmpty() || tagFilter.active) {
+                    val active = tagFilter.active
+                    val activeColor = if (tagFilter.included.isEmpty() && tagFilter.excluded.isNotEmpty()) Warn else Accent
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !selecting) { tagPickerOpen = true }
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (active) {
+                            Text(
+                                tagFilter.summary(),
+                                color = activeColor,
+                                style = T.bodySm,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "${shown.size}",
+                                color = activeColor.copy(alpha = 0.78f),
+                                style = T.micro,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !selecting) { tagFilter = TagFilterSelection() }
+                                    .padding(4.dp),
+                            ) {
+                                GIcon(GI.Close, activeColor, size = 14.dp, strokeWidth = 2f)
+                            }
+                        } else {
+                            Text(
+                                "全部标签",
+                                color = OnMid,
+                                style = T.bodySm,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${roleArts.size}",
+                                color = Muted,
+                                style = T.micro,
+                            )
                         }
+                        Spacer(Modifier.width(3.dp))
+                        GIcon(
+                            GI.ChevronRight,
+                            if (active) activeColor.copy(alpha = 0.72f) else Muted,
+                            size = 15.dp,
+                        )
                     }
                     if (extra.isNotEmpty()) GraphDivider()
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
                 if (extra.isNotEmpty()) {
                     Row(
-                        Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .toggleable(value = showExtra, enabled = !selecting, role = SemanticRole.Checkbox) { include ->
                                 showExtra = include
                                 toast(ctx, if (include) "含非稿件，共 ${counted.size + extra.size} 件"
                                     else "只看普通稿，共 ${counted.size} 件")
-                            },
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(16.dp).border(1.dp, if (showExtra) Accent else Outline, RoundedCornerShape(5.dp)),
                             contentAlignment = Alignment.Center) {
@@ -565,11 +548,11 @@ internal fun RoleScreen(
 
         if (shown.isEmpty()) {
             EmptyState(
-                title = if (roleArts.isEmpty()) "还没有这个角色的稿件" else "没有带这个标签的稿件",
+                title = if (roleArts.isEmpty()) "还没有这个角色的稿件" else "没有符合标签条件的稿件",
                 sub = if (roleArts.isEmpty()) "在稿件的「角色」字段里选上 ${role.name}，就会出现在这里"
-                else "换一个标签，或点「全部」",
-                action = if (selectedTag == null) null else "看全部",
-                onAction = { selectedTag = null },
+                else "调整包含 / 排除条件，或查看全部",
+                action = if (!tagFilter.active) null else "清除筛选",
+                onAction = { tagFilter = TagFilterSelection() },
             )
         } else if (!gridReady) {
             Spacer(Modifier.fillMaxWidth().weight(1f))
@@ -753,6 +736,108 @@ internal fun RoleScreen(
             }
         }
     }
+    }
+
+    TagFilterDialog(
+        pool = roleTagCounts,
+        tags = tagBook,
+        current = tagFilter,
+        title = "${role.name} · 标签筛选",
+        visible = tagPickerOpen,
+        onDismiss = { tagPickerOpen = false },
+        onApply = { next ->
+            tagFilter = next
+            tagPickerOpen = false
+        },
+        previewMatchCount = { candidate ->
+            if (!candidate.active) roleArts.size
+            else roleArts.count { candidate.matches(names.tagsOf(it.tagIds)) }
+        },
+        tax = tax,
+        activeRoleIds = setOf(roleId),
+        autoFoldIrrelevantRoles = true,
+    )
+
+    if (outfitsDialogOpen) {
+        Dialog(
+            onDismissRequest = { outfitsDialogOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(CardBg)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "参考与设定 · ${outfitSheets.size}",
+                        style = T.titleSm,
+                        color = Paper,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { outfitsDialogOpen = false }) {
+                        Text("关闭", style = T.label, color = Muted)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                ) {
+                    items(outfitSheets.size, key = { "sheet_dlg_${outfitSheets[it].first.id}" }) { idx ->
+                        val (sheet, artCnt, totalCnt) = outfitSheets[idx]
+                        val pv = sheet.primary
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.78f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Ink)
+                                .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    outfitsDialogOpen = false
+                                    if (totalCnt > 0) onOpenLinksView(sheet.id) else onOpenArt(sheet.id)
+                                },
+                        ) {
+                            if (pv != null) {
+                                AsyncImage(
+                                    model = lib.thumb(pv),
+                                    contentDescription = sheet.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            val badgeText = when {
+                                sheet.reference && artCnt > 0 -> "参考·${artCnt}稿"
+                                sheet.reference && totalCnt > 0 -> "参考·${totalCnt}联"
+                                sheet.reference -> "参考"
+                                artCnt > 0 -> "${artCnt} 稿"
+                                else -> "${totalCnt} 联"
+                            }
+                            Text(
+                                badgeText,
+                                style = T.micro,
+                                color = if (sheet.reference) Mint else Accent,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (ThemeState.palette.isDark) Ink60 else CardBg.copy(alpha = 0.92f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (moving) {

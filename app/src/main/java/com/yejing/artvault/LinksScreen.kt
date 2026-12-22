@@ -402,37 +402,57 @@ fun ArtLinkPicker(
             }
         }
 
-        // 单行轻筛选胶囊（不占纵向高度，把「同角色」融入主网格过滤）
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // 统一单行下拉筛选栏（沿用新版关系网 RoleSelector 规范，去掉横滑胶囊堆叠）
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(KindFilter.entries, key = { it.name }) { kf ->
-                ChipPill(kf.label, selected = kindTab == kf) {
-                    pickerFilter = pickerFilter.copy(kind = kf)
-                }
-            }
-            if (sameRoleCount > 0) {
-                item(key = "same_role") {
-                    ChipPill("同角色 $sameRoleCount", selected = sameRoleOnly) {
-                        sameRoleOnly = !sameRoleOnly
+            RoleSelector(
+                title = kindTab.label,
+                modifier = Modifier.weight(1f),
+                active = kindTab != KindFilter.All,
+                description = "类型筛选，${kindTab.label}",
+            ) {
+                KindFilter.entries.map { kf ->
+                    RoleOption(kf.label, selected = kindTab == kf) {
+                        pickerFilter = pickerFilter.copy(kind = kf)
                     }
                 }
             }
-            if (refSheetIds.isNotEmpty()) {
-                item(key = "ref_only") {
-                    ChipPill("设定图", selected = refOnly) {
-                        refOnly = !refOnly
+            if (sameRoleCount > 0 || refSheetIds.isNotEmpty()) {
+                GraphDivider()
+                val quickTitle = when {
+                    sameRoleOnly && refOnly -> "同角色 · 设定图"
+                    sameRoleOnly -> "同角色"
+                    refOnly -> "设定图"
+                    else -> "快捷范围"
+                }
+                RoleSelector(
+                    title = quickTitle,
+                    modifier = Modifier.weight(1f),
+                    active = sameRoleOnly || refOnly,
+                    description = "快捷范围，$quickTitle",
+                ) {
+                    buildList {
+                        if (sameRoleCount > 0) {
+                            add(RoleOption("同角色", selected = sameRoleOnly, detail = "$sameRoleCount") {
+                                sameRoleOnly = !sameRoleOnly
+                            })
+                        }
+                        if (refSheetIds.isNotEmpty()) {
+                            add(RoleOption("设定图", selected = refOnly) {
+                                refOnly = !refOnly
+                            })
+                        }
                     }
                 }
             }
-            item(key = "filter_sheet") {
-                ChipPill(
-                    text = if (extraFilterCount > 0) "筛选 · $extraFilterCount" else "筛选",
-                    selected = extraFilterCount > 0,
-                ) { showFilterSheet = true }
-            }
+            GraphDivider()
+            RelationAction(
+                text = if (extraFilterCount > 0) "筛选 · $extraFilterCount" else "筛选",
+                modifier = Modifier.weight(1f),
+                tint = if (extraFilterCount > 0) Accent else OnMid,
+            ) { showFilterSheet = true }
         }
 
         HairLine(color = OutlineSoft)
@@ -842,45 +862,58 @@ fun LinksScreen(
             }
         }
 
+        // 统一单行三栏下拉控制条（收拢原两排胶囊 + 关系标签横滑）
+        val sortLabel = when (sortMode) {
+            1 -> "最早"
+            2 -> "画师"
+            else -> "最新"
+        }
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            KindFilter.entries.forEach { kf ->
-                ChipPill(kf.label, selected = kindTab == kf) {
-                    kindTab = kf
-                    selectedLabel = null
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            val sortLabel = when (sortMode) {
-                1 -> "最早"
-                2 -> "画师"
-                else -> "最新"
-            }
-            ChipPill("排序·$sortLabel", selected = sortMode != 0) {
-                sortMode = (sortMode + 1) % 3
-            }
-        }
-
-        if (labelCounts.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            RoleSelector(
+                title = kindTab.label,
+                modifier = Modifier.weight(1f),
+                active = kindTab != KindFilter.All,
+                description = "类型筛选，${kindTab.label}",
             ) {
-                item {
-                    ChipPill("全部关系", selected = selectedLabel == null) { selectedLabel = null }
-                }
-                items(labelCounts, key = { it.first }) { (lbl, cnt) ->
-                    ChipPill("$lbl $cnt", selected = selectedLabel == lbl) {
-                        selectedLabel = if (selectedLabel == lbl) null else lbl
+                KindFilter.entries.map { kf ->
+                    RoleOption(kf.label, selected = kindTab == kf) {
+                        kindTab = kf
+                        selectedLabel = null
                     }
                 }
             }
+            if (labelCounts.isNotEmpty()) {
+                GraphDivider()
+                RoleSelector(
+                    title = selectedLabel ?: "全部关系",
+                    modifier = Modifier.weight(1f),
+                    active = selectedLabel != null,
+                    description = "关系筛选，${selectedLabel ?: "全部关系"}",
+                ) {
+                    listOf(RoleOption("全部关系", selected = selectedLabel == null) { selectedLabel = null }) +
+                        labelCounts.map { (lbl, cnt) ->
+                            RoleOption(lbl, selected = selectedLabel == lbl, detail = "$cnt") {
+                                selectedLabel = if (selectedLabel == lbl) null else lbl
+                            }
+                        }
+                }
+            }
+            GraphDivider()
+            RoleSelector(
+                title = "排序·$sortLabel",
+                modifier = Modifier.weight(1f),
+                active = sortMode != 0,
+                description = "排序方式，$sortLabel",
+            ) {
+                listOf(0 to "最新", 1 to "最早", 2 to "画师").map { (mode, lbl) ->
+                    RoleOption(lbl, selected = sortMode == mode) { sortMode = mode }
+                }
+            }
         }
+        HairLine(color = OutlineSoft)
 
         if (shown.isEmpty()) {
             Box(Modifier.fillMaxWidth().weight(1f)) {

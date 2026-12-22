@@ -684,37 +684,35 @@ private fun FolderScanConfigDialog(
         )
     }
 
-    if (showArtistPicker) {
-        ArtistPickerDialog(
-            pool = artistPool0,
-            artists = artists,
-            current = artist,
-            onDismiss = { showArtistPicker = false },
-            onPick = {
-                artist = it
-                selfMade = false
-                showArtistPicker = false
-            },
-            onSelfMade = {
-                artist = ""
-                selfMade = true
-                showArtistPicker = false
-            },
-        )
-    }
+    ArtistPickerDialog(
+        pool = artistPool0,
+        artists = artists,
+        current = artist,
+        onDismiss = { showArtistPicker = false },
+        onPick = {
+            artist = it
+            selfMade = false
+            showArtistPicker = false
+        },
+        onSelfMade = {
+            artist = ""
+            selfMade = true
+            showArtistPicker = false
+        },
+        visible = showArtistPicker,
+    )
 
-    if (showTagPicker) {
-        TagPicker(
-            pool = tagPool0,
-            tags = tags,
-            current = tagList(tagStr),
-            onDismiss = { showTagPicker = false },
-            onConfirm = {
-                tagStr = it.joinToString(" ")
-                showTagPicker = false
-            },
-        )
-    }
+    TagPicker(
+        pool = tagPool0,
+        tags = tags,
+        current = tagList(tagStr),
+        onDismiss = { showTagPicker = false },
+        onConfirm = {
+            tagStr = it.joinToString(" ")
+            showTagPicker = false
+        },
+        visible = showTagPicker,
+    )
 }
 
 @Composable
