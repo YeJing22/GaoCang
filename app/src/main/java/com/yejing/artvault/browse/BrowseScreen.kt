@@ -185,9 +185,11 @@ fun BrowseScreen(
     onOpenVersion: ((String, String) -> Unit)? = null,
     /** 是否全局摊开多版本槽位（由「我的」页面控制） */
     expandVersions: Boolean = false,
-    /** 图库首屏三视角：稿件（默认） / 参考 / 展厅 */
+    /** 图库首屏四视角：展厅（默认） / 参考 / 副库 / 全部 */
     galleryScope: GalleryScope = GalleryScope.Showcase,
     onGalleryScope: (GalleryScope) -> Unit = {},
+    /** 从「主界面 → 副库」快捷跳转「分类 → 文件夹 → 副库」 */
+    onOpenSubLibFolders: (() -> Unit)? = null,
     /** 全库「设定图/公式立绘/服设」关联统计（用于参考视角标注来历） */
     referenceLinkStats: Map<String, ReferenceLinkStat> = emptyMap(),
 ) {
@@ -227,8 +229,8 @@ fun BrowseScreen(
     val selecting = sel.active
 
     // 头部/胶囊/版本数是「当前列表范围」的口径，必须跟着图库视角与类型筛选走
-    val scopeArts = remember(arts, filter.kind, galleryScope, referenceLinkStats) {
-        if (filter.kind != KindFilter.Artwork) {
+    val scopeArts = remember(arts, filter.kind, filter.explicitKind, galleryScope, referenceLinkStats) {
+        if (filter.hasExplicitKind) {
             when (filter.kind) {
                 KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
                 KindFilter.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
@@ -308,6 +310,8 @@ fun BrowseScreen(
         if (pendingJumpId == null && searchAnchor == null) listState.scrollToItem(0)
         sel.clear()
     }
+    // 切换顶栏视角时清掉多选态，避免停留在「已选 0 件」的空动作条，同时保留各视角独立滚动位置。
+    LaunchedEffect(galleryScope) { sel.clear() }
     LaunchedEffect(galleryScope) {
         sel.clear()
     }
@@ -495,7 +499,16 @@ fun BrowseScreen(
                                 },
                             )
                         }
-                        if (galleryScope != GalleryScope.Reference) {
+                        if (galleryScope == GalleryScope.SubLibrary && onOpenSubLibFolders != null) {
+                            DropdownMenuItem(
+                                text = { Text("按副库分类查看", style = T.bodySm, color = Accent) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onOpenSubLibFolders()
+                                },
+                            )
+                        }
+                        if (galleryScope != GalleryScope.Reference || filter.starredOnly) {
                             DropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +517,12 @@ fun BrowseScreen(
                                             style = T.bodySm,
                                             color = if (filter.starredOnly) Accent else Paper,
                                         )
-                                        if (filter.starredOnly) {
+                                        if (filter.hasExplicitKind) {
+                    ChipPill("${filter.kind.label} ×", selected = true) {
+                        onFilter(filter.copy(kind = KindFilter.Artwork, explicitKind = false))
+                    }
+                }
+                if (filter.starredOnly) {
                                             Spacer(Modifier.width(Space.s))
                                             GIcon(GI.Check, Accent, size = 14.dp)
                                         }
@@ -593,6 +611,11 @@ fun BrowseScreen(
                 if (hasBatch) ChipPill("整理这批", selected = batchOnly, onClick = onBatch)
                 if (hasBatch && batchOnly) ChipPill("入库明细", onClick = onReceipt)
                 if (color != null) ChipPill("${color.label} ×", selected = true, onClick = onClearColor)
+                if (filter.hasExplicitKind) {
+                    ChipPill("${filter.kind.label} ×", selected = true) {
+                        onFilter(filter.copy(kind = KindFilter.Artwork, explicitKind = false))
+                    }
+                }
                 if (filter.starredOnly) {
                     ChipPill("星标 ×", selected = true) { onFilter(filter.copy(starredOnly = false)) }
                 }

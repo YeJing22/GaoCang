@@ -30,7 +30,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dragselectcompose.core.gridDragSelect
+import com.dragselectcompose.core.rememberDragSelectState
 import com.yejing.artvault.browse.RolePortrait
+import com.yejing.artvault.browse.SelectionActions
 import com.yejing.artvault.ui.component.*
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -81,10 +84,15 @@ internal fun StatsScreen(
     columns: Int,
     hidePrices: Boolean = LocalHidePrices.current,
     asTopTab: Boolean = false,
+    isTopActive: Boolean = true,
     onToggleHidePrices: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenArt: OpenReviewWork,
     onPoster: (ReviewPeriod, ReviewSlice) -> Unit,
+    onAssign: ((List<Art>) -> Unit)? = null,
+    onMerge: ((List<Art>) -> Unit)? = null,
+    onDelete: ((List<Art>) -> Unit)? = null,
+    onExport: ((List<Art>) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val index = remember(arts) { ReviewIndex(arts) }
@@ -96,13 +104,28 @@ internal fun StatsScreen(
         ReviewBook(index.works(period), tax, artists)
     }
     fun back() { if (state.drill != null) state.drill = null else onBack() }
-    if (LocalPageActive.current && (drill != null || !asTopTab)) BackHandler { back() }
+    // 一级 Tab 模式下返回键交由 MainActivity 根部统一仲裁（避免覆盖层在上方时双层 BackHandler 竞争）。
+    if (LocalPageActive.current && !asTopTab) BackHandler { back() }
 
     if (drill != null) {
         val slice = book.resolve(drill.focus)
         ReviewGallery(
-            drill, slice, book, lib, columns, hidePrices, ::back, onToggleHidePrices,
-            onOpenArtist, onOpenArt, onPoster,
+            drill = drill,
+            slice = slice,
+            book = book,
+            lib = lib,
+            columns = columns,
+            hidden = hidePrices,
+            isTopActive = isTopActive,
+            back = ::back,
+            toggle = onToggleHidePrices,
+            openArtist = onOpenArtist,
+            openArt = onOpenArt,
+            poster = onPoster,
+            onAssign = onAssign,
+            onMerge = onMerge,
+            onDelete = onDelete,
+            onExport = onExport,
         )
         return
     }
@@ -454,57 +477,147 @@ private fun RankingRow(
 
 @Composable
 private fun ReviewGallery(
-    drill: ReviewDrill, slice: ReviewSlice?, book: ReviewBook, lib: Library, columns: Int, hidden: Boolean,
-    back: () -> Unit, toggle: () -> Unit, openArtist: (String) -> Unit,
-    openArt: OpenReviewWork, poster: (ReviewPeriod, ReviewSlice) -> Unit,
+    drill: ReviewDrill,
+    slice: ReviewSlice?,
+    book: ReviewBook,
+    lib: Library,
+    columns: Int,
+    hidden: Boolean,
+    isTopActive: Boolean,
+    back: () -> Unit,
+    toggle: () -> Unit,
+    openArtist: (String) -> Unit,
+    openArt: OpenReviewWork,
+    poster: (ReviewPeriod, ReviewSlice) -> Unit,
+    onAssign: ((List<Art>) -> Unit)?,
+    onMerge: ((List<Art>) -> Unit)?,
+    onDelete: ((List<Art>) -> Unit)?,
+    onExport: ((List<Art>) -> Unit)?,
 ) {
     val list = slice?.arts.orEmpty()
     val name = if (drill.focus.metric == ReviewMetric.All) drill.period.label else slice?.name ?: drill.focus.metric.title
+    val canSelect = onAssign != null && onMerge != null && onDelete != null
+    val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
+    val gridState = drag.gridState
+    val selection = drag.selected
+    val selecting = canSelect && drag.inSelectionMode
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LaunchedEffect(drill) { drag.disableSelectionMode() }
+    LaunchedEffect(list) { drag.reconcile(list) }
     LaunchedEffect(drill, list) {
-        drill.session.returnPosition(list)?.let { (index, offset) -> drill.grid.scrollToItem(index, offset) }
+        drill.session.returnPosition(list)?.let { (index, offset) -> gridState.scrollToItem(index, offset) }
         drill.session.finish()
     }
-    Column(Modifier.fillMaxSize().background(Ink).navigationBarsPadding()) {
-        PageHeading("回顾", back) {
-            if (drill.focus.metric == ReviewMetric.Artist && drill.focus.id != null) {
-                TextButton(onClick = { drill.focus.id?.let(openArtist) }) { Text("画师档案", style = T.bodySm, color = OnMid) }
-            }
-            AmountToggle(hidden, toggle)
-        }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text(name, style = T.titleSm, color = Paper, fontWeight = FontWeight.SemiBold)
-            Text(buildString {
-                if (drill.focus.metric != ReviewMetric.All) append("${drill.period.label} · ")
-                append("${list.size} 件")
-                if (!hidden && slice != null) {
-                    val label = when (drill.focus.metric) {
-                        ReviewMetric.Role -> "分摊"
-                        ReviewMetric.Artist -> "份额"
-                        else -> "合计"
-                    }
-                    append(" · $label ${money(slice.spend)}")
-                }
-            }, style = T.bodySm, color = OnMid)
-        }
-        if (list.isEmpty()) {
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text("此范围暂无稿件", color = OnMid, style = T.body)
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns.coerceIn(2, 4)), state = drill.grid, modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                gridItems(list, key = { it.id }) { art ->
-                    ReviewCard(art, lib, book.amountFor(art, drill.focus), hidden) { expand ->
-                        drill.session.open(list, art.id, drill.grid.firstVisibleItemIndex, drill.grid.firstVisibleItemScrollOffset)
-                        openArt(list, art.id, name, expand)
+    if (selecting && isTopActive) {
+        BackHandler { drag.disableSelectionMode() }
+    }
+
+    Box(Modifier.fillMaxSize().background(Ink)) {
+        Column(Modifier.fillMaxSize()) {
+            if (selecting) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton(GI.Close, onClick = { drag.disableSelectionMode() }, background = androidx.compose.ui.graphics.Color.Transparent)
+                    Spacer(Modifier.width(Space.s))
+                    Text("已选 ${selection.size} 件", style = T.title, color = Paper, maxLines = 1, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        if (selection.size == list.size) drag.disableSelectionMode() else drag.updateSelected(list)
+                    }) {
+                        Text(if (selection.size == list.size) "全不选" else "全选", style = T.bodySm, color = Accent)
                     }
                 }
+            } else {
+                PageHeading("回顾", back) {
+                    if (drill.focus.metric == ReviewMetric.Artist && drill.focus.id != null) {
+                        TextButton(onClick = { drill.focus.id?.let(openArtist) }) { Text("画师档案", style = T.bodySm, color = OnMid) }
+                    }
+                    AmountToggle(hidden, toggle)
+                }
             }
-            PrimaryButton("用这 ${list.size} 件做海报", { if (slice != null) poster(drill.period, slice) },
-                Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(name, style = T.titleSm, color = Paper, fontWeight = FontWeight.SemiBold)
+                Text(buildString {
+                    if (drill.focus.metric != ReviewMetric.All) append("${drill.period.label} · ")
+                    append("${list.size} 件")
+                    if (!hidden && slice != null) {
+                        val label = when (drill.focus.metric) {
+                            ReviewMetric.Role -> "分摊"
+                            ReviewMetric.Artist -> "份额"
+                            else -> "合计"
+                        }
+                        append(" · $label ${money(slice.spend)}")
+                    }
+                }, style = T.bodySm, color = OnMid)
+            }
+            if (list.isEmpty()) {
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("此范围暂无稿件", color = OnMid, style = T.body)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns.coerceIn(2, 4)),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .then(if (canSelect) Modifier.gridDragSelect(items = list, state = drag) else Modifier),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 6.dp,
+                        bottom = if (selecting) 104.dp + navBottom else 6.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    gridItems(list, key = { it.id }) { art ->
+                        val isSel = selecting && drag.isSelected(art)
+                        ReviewCard(
+                            art = art,
+                            lib = lib,
+                            amount = book.amountFor(art, drill.focus),
+                            hidden = hidden,
+                            selecting = selecting,
+                            selected = isSel,
+                        ) { expand ->
+                            if (selecting) {
+                                if (drag.isSelected(art)) drag.removeSelected(art) else drag.addSelected(art)
+                            } else {
+                                drill.session.open(list, art.id, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                                openArt(list, art.id, name, expand)
+                            }
+                        }
+                    }
+                }
+                if (!selecting) {
+                    PrimaryButton(
+                        "用这 ${list.size} 件做海报",
+                        { if (slice != null) poster(drill.period, slice) },
+                        Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+        if (selecting) {
+            SelectionActions(
+                targets = selection,
+                onAssign = { onAssign(selection) },
+                onMerge = { onMerge(selection) },
+                onDelete = { onDelete(selection) },
+                onExport = onExport?.let { cb -> { cb(selection) } },
+                onPoster = {
+                    if (selection.isNotEmpty() && slice != null) {
+                        poster(drill.period, slice.copy(arts = selection))
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -512,13 +625,27 @@ private fun ReviewGallery(
 /** 复用图库的缩略图与版本条。金额用本次回顾的口径，原 Art 始终不变。 */
 @Composable
 private fun ReviewCard(
-    art: Art, lib: Library, amount: Long?, hidden: Boolean,
-    modifier: Modifier = Modifier, open: (expand: Boolean) -> Unit,
+    art: Art,
+    lib: Library,
+    amount: Long?,
+    hidden: Boolean,
+    modifier: Modifier = Modifier,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    open: (expand: Boolean) -> Unit,
 ) {
     Column(modifier) {
         val showTitle = LocalShowCardTitle.current
         CompositionLocalProvider(LocalHidePrices provides true, LocalShowCardTitle provides false) {
-            ArtCard(art, lib, onClick = { open(false) }, onExpandVersions = { open(true) })
+            ArtCard(
+                art = art,
+                lib = lib,
+                selecting = selecting,
+                selected = selected,
+                onLongClick = null,
+                onClick = { open(false) },
+                onExpandVersions = if (selecting) null else ({ open(true) }),
+            )
         }
         if (showTitle || !hidden) {
             Column(Modifier.fillMaxWidth().clickable { open(false) }.padding(horizontal = 2.dp, vertical = 6.dp)) {

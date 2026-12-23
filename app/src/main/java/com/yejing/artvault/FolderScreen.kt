@@ -290,9 +290,9 @@ internal fun FolderScreen(
             // 筛选（抽屉入口）与排序：和稿库同一条 FilterRow，只是不画状态胶囊。
             // 任何改动都强制把归档维度（与系统归档的 kind）按回去，抽屉里也是锁死的。
             FilterRow(
-                f = filter.copy(folderId = null, kind = KindFilter.Artwork),
+                f = filter.copy(folderId = null, kind = KindFilter.Artwork, explicitKind = false),
                 onOpen = onOpenFilter,
-                onChange = { onFilter(it.copy(folderId = locked, kind = lockedKind ?: it.kind)) },
+                onChange = { onFilter(it.copy(folderId = locked, kind = lockedKind ?: it.kind, explicitKind = false)) },
                 enabled = !selecting,
             )
         }

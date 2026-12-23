@@ -125,13 +125,16 @@ fun TaxonomyScreen(
     /** 从标签页跳去稿库看稿再回到分类 tab 时，保持停留在标签子页与原滚动位置 */
     resumeTagPage: Boolean = false,
     onConsumeResumeTag: () -> Unit = {},
+    /** 从「主界面 → 副库」快捷直达「分类 → 文件夹 → 副库」 */
+    openSubLibFolders: Boolean = false,
+    onConsumeOpenSubLibFolders: () -> Unit = {},
     tagListState: LazyListState = rememberLazyListState(),
     onBack: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    BackHandler { onBack() }
+    if (LocalPageActive.current) BackHandler { onBack() }
 
     var addWorld by remember { mutableStateOf(false) }
     var orderingWorlds by remember { mutableStateOf(false) }
@@ -226,7 +229,19 @@ fun TaxonomyScreen(
     }
 
     val sections = listOf("世界观·角色", "画师", "标签", "文件夹")
-    val pager = rememberPagerState(initialPage = if (resumeTagPage) 2 else 0) { sections.size }
+    val initialSection = when {
+        openSubLibFolders -> 3
+        resumeTagPage -> 2
+        else -> 0
+    }
+    val pager = rememberPagerState(initialPage = initialSection) { sections.size }
+    LaunchedEffect(openSubLibFolders) {
+        if (openSubLibFolders) {
+            folderSegment = 1
+            if (pager.currentPage != 3) pager.scrollToPage(3)
+            onConsumeOpenSubLibFolders()
+        }
+    }
     val tab = pager.currentPage
     val lists = listOf(rememberLazyListState(), rememberLazyListState(), tagListState, rememberLazyListState())
     // 避免切到「分类」Tab 首帧在主线程同步跑数百项 ICU Collator 造成转场掉帧

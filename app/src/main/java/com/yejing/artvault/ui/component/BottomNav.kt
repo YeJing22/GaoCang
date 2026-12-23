@@ -370,6 +370,7 @@ fun CenterActionMenuOverlay(
     onScan: () -> Unit,
     onAppend: () -> Unit,
     posterCount: Int,
+    posterSub: String = "当前 $posterCount 件",
     onPoster: () -> Unit,
 ) {
     if (visible) {
@@ -419,7 +420,7 @@ fun CenterActionMenuOverlay(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CenterMenuActionCard(GI.Folder, "扫描文件夹", "批量建库", visible, onScan, Modifier.weight(1f))
-                CenterMenuActionCard(GI.Image, "生成海报", "当前 $posterCount 件", visible && posterCount > 0, onPoster, Modifier.weight(1f))
+                CenterMenuActionCard(GI.Image, "生成海报", posterSub, visible && posterCount > 0, onPoster, Modifier.weight(1f))
             }
         }
     }

@@ -45,6 +45,7 @@ internal fun CriteriaStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         prefix()
+        if (f.hasExplicitKind) Term(f.kind.label) { onChange(f.copy(kind = KindFilter.Artwork, explicitKind = false)) }
         if (showQuery && f.query.isNotBlank()) Term("“${f.query.trim()}”") { onChange(f.copy(query = "")) }
         if (f.roleIds.size > 1 || (f.roleMode == RoleMode.Only && f.roleIds.isNotEmpty())) {
             Text(f.roleMode.short, color = OnMid, style = T.label)

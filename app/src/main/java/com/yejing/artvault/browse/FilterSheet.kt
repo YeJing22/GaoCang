@@ -173,6 +173,7 @@ fun FilterSheet(
     artists: ArtistBook? = null,
     lockFolder: Boolean = false,
     lockedKind: KindFilter? = null,
+    defaultKind: KindFilter? = null,
     hideKind: Boolean = false,
     countMatches: ((Filter) -> Int)? = null,
     transientScope: Boolean = false,
@@ -228,7 +229,10 @@ fun FilterSheet(
     /** 0 = 未打开，1 = 选起始日期，2 = 选截止日期 */
     var pickingRangeDate by remember { mutableStateOf(0) }
     var starredOnly by remember { mutableStateOf(init.starredOnly) }
-    var kind by remember { mutableStateOf(lockedKind ?: init.kind) }
+    var kind by remember {
+        mutableStateOf(lockedKind ?: if (init.hasExplicitKind || defaultKind == null) init.kind else defaultKind)
+    }
+    var kindTouched by remember { mutableStateOf(init.hasExplicitKind) }
 
     val effectiveKind = lockedKind ?: kind
     val kindScoped = remember(arts, effectiveKind) {
@@ -266,35 +270,40 @@ fun FilterSheet(
         if (artists != null) artistPool(kindScoped, artists) else emptyList()
     }
 
-    fun draft() = Filter(
-        worldId = worldId,
-        artistId = if (effectiveKind == KindFilter.NonArt) null else artistId,
-        folderId = if (lockFolder) init.folderId else folderId,
-        excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
-        roleIds = roleIds,
-        excludedRoleIds = excludedRoleIds,
-        roleMode = roleMode,
-        excludePets = excludePets,
-        requireAnyPet = requireAnyPet,
-        matchAllTags = matchAllTags,
-        tags = selTags,
-        excludedTags = excludedTags,
-        gaps = gaps,
-        query = query.trim(),
-        priceMin = priceMin.trim().toLongOrNull(),
-        priceMax = priceMax.trim().toLongOrNull(),
-        dateFrom = dateFrom.trim().ifBlank { null },
-        dateTo = dateTo.trim().ifBlank { null },
-        starredOnly = starredOnly,
-        kind = effectiveKind,
-        ruleGroups = ruleGroups,
-        sort = init.sort,
-    )
+    fun draft(): Filter {
+        val keepScope = defaultKind != null && lockedKind == null && !kindTouched && effectiveKind == defaultKind
+        return Filter(
+            worldId = worldId,
+            artistId = if (effectiveKind == KindFilter.NonArt) null else artistId,
+            folderId = if (lockFolder) init.folderId else folderId,
+            excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
+            roleIds = roleIds,
+            excludedRoleIds = excludedRoleIds,
+            roleMode = roleMode,
+            excludePets = excludePets,
+            requireAnyPet = requireAnyPet,
+            matchAllTags = matchAllTags,
+            tags = selTags,
+            excludedTags = excludedTags,
+            gaps = gaps,
+            query = query.trim(),
+            priceMin = priceMin.trim().toLongOrNull(),
+            priceMax = priceMax.trim().toLongOrNull(),
+            dateFrom = dateFrom.trim().ifBlank { null },
+            dateTo = dateTo.trim().ifBlank { null },
+            starredOnly = starredOnly,
+            kind = if (keepScope) KindFilter.Artwork else effectiveKind,
+            explicitKind = !keepScope && defaultKind != null && lockedKind == null,
+            ruleGroups = ruleGroups,
+            sort = init.sort,
+        )
+    }
 
     // 重置与补全旧组合沿用同样的入口限制。这里仅更新界面，不写回原组合。
-    fun loadDraft(next: Filter, repairName: String? = null) {
+    fun loadDraft(next: Filter, repairName: String? = null, resetKind: Boolean = false) {
         repairing = repairName
-        kind = lockedKind ?: next.kind
+        kind = lockedKind ?: if (resetKind && defaultKind != null) defaultKind else next.kind
+        kindTouched = if (resetKind) false else (defaultKind != null && lockedKind == null && (next.hasExplicitKind || next.kind != defaultKind))
         worldId = next.worldId
         artistId = next.artistId
         folderId = if (lockFolder) init.folderId else next.folderId
@@ -342,7 +351,7 @@ fun FilterSheet(
     val tabs = listOf("条件", "角色", "标签", "高级")
     val pager = rememberPagerState(initialPage = initialPage.coerceIn(tabs.indices)) { tabs.size }
     val modified = listOf(
-        (lockedKind == null && !hideKind && effectiveKind != init.kind) ||
+        (lockedKind == null && !hideKind && (if (defaultKind != null) kindTouched else effectiveKind != init.kind)) ||
             starredOnly ||
             gaps.isNotEmpty() ||
             (!lockFolder && (folderId != null || excludedFolderIds.isNotEmpty())) ||
@@ -388,7 +397,10 @@ fun FilterSheet(
                     0 -> BasicFilterPage(
                         showKind = lockedKind == null && !hideKind,
                         kind = kind,
-                        onKind = { kind = it },
+                        onKind = { next ->
+                            kind = next
+                            kindTouched = defaultKind == null || next != defaultKind
+                        },
                         starredOnly = starredOnly,
                         onToggleStarred = { starredOnly = !starredOnly },
                         gaps = gaps,
@@ -511,7 +523,7 @@ fun FilterSheet(
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 9.dp)) {
                 if (warning != null) Text(warning, color = Warn, style = T.label, modifier = Modifier.padding(bottom = 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    StudioChoice("重置", false) { loadDraft(Filter(kind = kind)) }
+                    StudioChoice("重置", false) { loadDraft(Filter(kind = lockedKind ?: defaultKind ?: KindFilter.Artwork), resetKind = true) }
                     PrimaryButton(if (count == null) "待补全" else "查看 $count 件", onClick = { onApply(draft()) },
                         modifier = Modifier.weight(1f), enabled = warning == null)
                 }

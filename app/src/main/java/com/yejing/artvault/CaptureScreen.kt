@@ -145,7 +145,8 @@ internal fun CaptureScreen(
 
     fun newWorkDraft(groupItems: List<MediaItem>, index: Int): WorkDraft {
         val gDate = guessDate(groupItems)
-        val useSense = index == 0 && draft != null
+        val sense = if (index == 0) draft else null
+        val senseArtist = sense?.artist?.trim()?.takeIf { it.isNotEmpty() }
         return WorkDraft(
             kind = kind,
             worldId = sourceArt?.worldId ?: if (tax.worlds.size == 1) tax.worlds.first().id else null,
@@ -153,17 +154,15 @@ internal fun CaptureScreen(
             nonArtFolderId = if (sourceArt == null) null
             else folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id,
             roleIds = sourceArt?.roleIds ?: emptyList(),
-            title = if (useSense) draft?.title.orEmpty() else "",
-            artistList = if (useSense && kind == ArtKind.Artwork && !draft?.artist.isNullOrBlank()) {
-                listOf(draft!!.artist!!.trim())
-            } else emptyList(),
+            title = sense?.title.orEmpty(),
+            artistList = if (kind == ArtKind.Artwork && senseArtist != null) listOf(senseArtist) else emptyList(),
             shareTexts = emptyMap(),
             selfMade = false,
-            platform = if (useSense && kind == ArtKind.Artwork) draft?.platform.orEmpty() else "",
-            price = if (useSense && kind == ArtKind.Artwork) (draft?.price?.toString() ?: "") else "",
-            date = (if (useSense) draft?.receivedAt else null) ?: gDate ?: Dates.now(),
+            platform = if (kind == ArtKind.Artwork) sense?.platform.orEmpty() else "",
+            price = if (kind == ArtKind.Artwork) (sense?.price?.toString() ?: "") else "",
+            date = sense?.receivedAt ?: gDate ?: Dates.now(),
             guessedDate = gDate,
-            dateTouched = useSense && draft?.receivedAt != null,
+            dateTouched = sense?.receivedAt != null,
             tagStr = "",
             note = "",
             pendingLinks = emptyList(),

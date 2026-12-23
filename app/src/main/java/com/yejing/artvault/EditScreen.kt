@@ -114,9 +114,9 @@ fun EditScreen(
         }.toMap()
     }
     var artistList by remember(art.id) {
+        val senseArtist = draft?.artist?.trim()?.takeIf { it.isNotEmpty() }
         mutableStateOf(
-            if (isArtwork && !draft?.artist.isNullOrBlank()) listOf(draft!!.artist!!.trim())
-            else initArtists
+            if (isArtwork && senseArtist != null) listOf(senseArtist) else initArtists
         )
     }
     var shareTexts by remember(art.id) {

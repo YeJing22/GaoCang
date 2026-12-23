@@ -266,7 +266,7 @@ fun TrashScreen(
             is TrashEntry.Version -> entry.v.ver
         }
         val fullFile = remember(ver?.blob, ver?.ext) {
-            ver?.let { lib.image(it) ?: lib.thumb(it).takeIf { f -> f.isFile } }
+            ver?.let { lib.image(it).takeIf { f -> f.isFile } ?: lib.thumb(it).takeIf { f -> f.isFile } }
         }
         val title = when (entry) {
             is TrashEntry.Slot -> entry.t.art?.title?.takeIf { it.isNotBlank() } ?: "未命名"

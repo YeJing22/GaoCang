@@ -118,6 +118,14 @@ enum class GalleryScope(val label: String) {
     Reference("参考"),
     SubLibrary("副库"),
     All("全部"),
+    ;
+
+    val defaultKindFilter: KindFilter get() = when (this) {
+        Showcase -> KindFilter.Showcase
+        Reference -> KindFilter.All
+        SubLibrary -> KindFilter.NonArt
+        All -> KindFilter.All
+    }
 }
 
 /** 视为「关联设定」的关联关系标签 */
@@ -268,11 +276,16 @@ data class Filter(
     /** 只看星标 */
     val starredOnly: Boolean = false,
     val kind: KindFilter = KindFilter.Artwork,
+    /** 是否由用户在筛选面板中显式指定了类型（用于区分「默认跟随顶栏视角」与「主动切回仅看稿件」）。 */
+    val explicitKind: Boolean = false,
     /** 高级条件组：组内满足全部(AND)，多组之间满足任一(OR) */
     val ruleGroups: List<FilterRuleGroup> = emptyList(),
     val sort: Sort = Sort(),
 ) {
     val activeRuleGroups: List<FilterRuleGroup> get() = ruleGroups.filter { it.rules.isNotEmpty() }
+
+    /** 用户在筛选/搜索中显式指定了作品类型（包括在「展厅」视角下显式切回「仅稿件」）。 */
+    val hasExplicitKind: Boolean get() = explicitKind || kind != KindFilter.Artwork
 
     val condCount: Int
         get() = listOf(
@@ -291,7 +304,7 @@ data class Filter(
             priceMin != null || priceMax != null,
             dateFrom != null || dateTo != null,
             starredOnly,
-            kind != KindFilter.Artwork,
+            hasExplicitKind,
         ).count { it } + activeRuleGroups.size
 
     val isEmpty: Boolean get() = condCount == 0
