@@ -20,6 +20,7 @@
      - 关联页、海报页收成单行 `RoleSelector`；搜索页常用组合与最近搜索改为折行 `FlowRow`；标签分组适用角色弹窗改分段切换 + 分组头像列表；批量收图件次切换改单行翻件下拉。
      - 高基数选择器升级为自底向上全屏滑入页（退场缓冲两帧防闪）：全屏分组标签选择/筛选页复用筛选页样式；全屏角色选择器（编辑、收图、高级筛选、批量赋值）统一复用 4 列 `PortraitGrid` 头像网格；全屏画师选择页改为轻线分割、54dp 行高、15sp 字号与右侧独立胶囊字母快捷跳转栏。
   9. **高级筛选（规则页）重构与精修**：[AdvancedFilterScreen.kt](../app/src/main/java/com/yejing/artvault/browse/AdvancedFilterScreen.kt) / [RuleEditor.kt](../app/src/main/java/com/yejing/artvault/browse/RuleEditor.kt) / [AdvancedRules.kt](../app/src/main/java/com/yejing/artvault/browse/AdvancedRules.kt) 彻底清零 `ChipPill`，满足组/排除组分区清晰、支持「查看逻辑」去重统计、未完成规则防护、2–3 项内联分段条与全屏头像网格/分组标签选择。
+  10. **AI 打标已退出项目**：移除 `VisionTagger.kt`、`VisionTagScreen.kt`、`scripts/vision_tag.py`、`scripts/run-vision-tag.ps1` 及分类页识别标签入口；离线 OCR（`VisionOcr.kt`）与色卡找图（`VisionColor.kt`）完整保留。
 
 ### 不可破坏的设计与工程边界
 - **克制、清爽、少噪声**：不在静态常驻页面堆砌大段说明小字、层层套卡片或到处挂数量角标。
@@ -30,15 +31,12 @@
 
 ## 二、剩余核心待办清单
 
-### 1. AI 打标彻底退出整个项目（功能移除 + 包体瘦身）
-- **现状痛点**：
-  - 内置 AI 模型识别打标在真实使用中仅试过一次，长期闲置；却占用了大量 APK 体积（ONNX Runtime / 模型资源）与入口复杂度。
-- **目标方向**：
-  - 盘点并彻底移除 AI 自动打标相关的所有 UI 入口、后台任务、模型文件与 Gradle 依赖（**动手前需确认图片文字 OCR 与颜色检索是否保留**）。
-  - 确保移除后旧库数据（已有手工标签、JSON 字段）100% 兼容、无悬空设置项，并明显减小 APK 体积。
+### 1. 账本与海报联动重构（下一阶段，交 Codex 推进）
+- 现状瓶颈与重构输入详见 [账本与海报瓶颈分析](ledger-poster-bottlenecks.md)。
+- 账本聚焦「按时间（年/月）合计」与「按角色分摊合计」，支持下钻看稿与一键出海报；海报重点解决原图高清导出、长/宽图裁切保护、按月合理分页、预览缩放与临时选图/换版/画师鸣谢落款。
 
 ### 2. 收尾合入 `main` 与正式发版
-- 完成上述清理并全链路验收后，将 `feat/product-v2` 合入 `main`，构建 Release + Debug 双包同步到 `D:\ArtVault\`。
+- 完成账本与海报重构并全链路验收后，将 `feat/product-v2` 合入 `main`，构建 Release + Debug 双包同步到 `D:\ArtVault\`。
 
 ---
 
@@ -46,5 +44,4 @@
 
 - **云盘轻量库（仅缩略图、原图按需下载）**：归属独立 `cloud` 分支与工作树，另行规划。
 - **角色关系网 · 关系词筛选**：前期称谓量可控，暂不改下拉。
-- **账本与月/年回顾 / 海报生成**：当前满足使用，暂不投入改造。
 - **头像轮换候选跨设备备份 / 单件自定义封面取景 / 电脑端界面**：留作更后期评估。

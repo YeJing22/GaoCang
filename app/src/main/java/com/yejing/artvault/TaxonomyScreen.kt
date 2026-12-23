@@ -125,10 +125,6 @@ fun TaxonomyScreen(
     resumeTagPage: Boolean = false,
     onConsumeResumeTag: () -> Unit = {},
     tagListState: LazyListState = rememberLazyListState(),
-    visionTick: Int = 0,
-    onOpenVisionTag: (String) -> Unit = {},
-    onOpenVisionIndex: () -> Unit = {},
-    onVisionChanged: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -142,11 +138,6 @@ fun TaxonomyScreen(
     var addNonArtFolder by remember { mutableStateOf(false) }
     var orderingFolders by remember { mutableStateOf(false) }
     var orderingNonArtFolders by remember { mutableStateOf(false) }
-    var visionQuery by remember { mutableStateOf("") }
-    var visionShowHidden by remember { mutableStateOf(false) }
-    var editingVisionAlias by remember { mutableStateOf<VisionTagger.AggregatedTag?>(null) }
-    var appendingVisionTag by remember { mutableStateOf<VisionTagger.AggregatedTag?>(null) }
-    var appendVisionBusy by remember { mutableStateOf<Busy?>(null) }
     LaunchedEffect(Unit) {
         if (resumeTagPage) {
             onConsumeResumeTag()
@@ -229,33 +220,10 @@ fun TaxonomyScreen(
         m
     }
 
-    val hasVisionTags = remember(root, visionTick) { VisionTagger.hasSyncData(root) }
     val sections = listOf("世界观·角色", "画师", "标签", "文件夹")
     val pager = rememberPagerState(initialPage = if (resumeTagPage) 2 else 0) { sections.size }
     val tab = pager.currentPage
-    var showRecognized by remember(root, hasVisionTags) { mutableStateOf(false) }
-    val visionList = rememberLazyListState()
     val lists = listOf(rememberLazyListState(), rememberLazyListState(), tagListState, rememberLazyListState())
-    val needVision = showRecognized && (tab == 2 || pager.targetPage == 2 || pager.isScrollInProgress)
-    val visionTags = remember(root, arts, tags, visionTick, visionShowHidden, needVision) {
-        if (!needVision) emptyList()
-        else VisionTagger.aggregateTags(ctx, root, arts, tags, showHidden = visionShowHidden)
-    }
-    val visionHiddenCount = remember(root, visionTick, needVision) {
-        if (!needVision) 0
-        else VisionTagger.hiddenCount(ctx, root)
-    }
-    val filteredVisionTags = remember(visionTags, visionQuery) {
-        val q = visionQuery.trim().lowercase()
-        if (q.isEmpty()) visionTags
-        else visionTags.filter { item ->
-            item.display.lowercase().contains(q) ||
-                item.raw.lowercase().contains(q) ||
-                item.raw.replace('_', ' ').lowercase().contains(q) ||
-                item.customAlias.lowercase().contains(q) ||
-                item.builtinZh.lowercase().contains(q)
-        }
-    }
     // 避免切到「分类」Tab 首帧在主线程同步跑数百项 ICU Collator 造成转场掉帧
     val needEntityData = tab in 1..2 || pager.isScrollInProgress
     val artistRows = remember(needEntityData, artists.all, artistWorks) {
@@ -389,19 +357,8 @@ fun TaxonomyScreen(
             modifier = Modifier.fillMaxWidth().weight(1f),
             verticalAlignment = Alignment.Top,
         ) { page ->
-            val recognized = page == 2 && showRecognized
-            val pageListState = if (recognized) visionList else lists[page]
-            Column(Modifier.fillMaxSize()) {
-                if (page == 2 && hasVisionTags) {
-                    AppSpringSegmentBar(
-                        labels = listOf("我的标签", "识别标签"),
-                        selectedIndex = if (recognized) 1 else 0,
-                        onSelect = { showRecognized = it == 1 },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-                androidx.compose.runtime.key(recognized) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            val pageListState = lists[page]
+            Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = pageListState,
                 contentPadding = PaddingValues(
@@ -463,71 +420,57 @@ fun TaxonomyScreen(
                         }
                         val allTagSectionsCollapsed =
                             allTagSectionKeys.size > 1 && allTagSectionKeys.all { it in collapsedTagGroupSet }
-                        if (page == 2 && (recognized || allTagSectionKeys.size > 1 || tags.writable)) item(key = "tag_tools") {
+                        if (page == 2 && (allTagSectionKeys.size > 1 || tags.writable)) item(key = "tag_tools") {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(Space.xs),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val count = if (recognized) filteredVisionTags.size else tagRows.size
-                                Text("$count 个标签", Modifier.weight(1f), style = T.label, color = Muted)
-                                if (recognized) {
+                                Text("${tagRows.size} 个标签", Modifier.weight(1f), style = T.label, color = Muted)
+                                if (allTagSectionKeys.size > 1) {
                                     Text(
-                                        "视觉索引 ›",
+                                        if (allTagSectionsCollapsed) "全展" else "全折",
                                         style = T.micro,
-                                        color = Accent,
+                                        color = OnMid,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(CHigh)
-                                            .clickable(onClick = onOpenVisionIndex)
+                                            .background(CardBg)
+                                            .border(0.8.dp, Outline, RoundedCornerShape(50))
+                                            .clickable {
+                                                collapsedTagGroups = if (allTagSectionsCollapsed) {
+                                                    collapsedTagGroups.filterNot { it in allTagSectionKeys }
+                                                } else {
+                                                    (collapsedTagGroups + allTagSectionKeys).distinct()
+                                                }
+                                            }
                                             .padding(horizontal = 9.dp, vertical = 5.dp),
                                     )
-                                } else {
-                                    if (allTagSectionKeys.size > 1) {
-                                        Text(
-                                            if (allTagSectionsCollapsed) "全展" else "全折",
-                                            style = T.micro,
-                                            color = OnMid,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(CardBg)
-                                                .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                                .clickable {
-                                                    collapsedTagGroups = if (allTagSectionsCollapsed) {
-                                                        collapsedTagGroups.filterNot { it in allTagSectionKeys }
-                                                    } else {
-                                                        (collapsedTagGroups + allTagSectionKeys).distinct()
-                                                    }
-                                                }
-                                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                    if (tags.writable) {
-                                        if (tags.groups.size > 1) {
-                                            Box(
-                                                Modifier
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .background(CardBg)
-                                                    .border(0.8.dp, Outline, CircleShape)
-                                                    .clickable { orderingTagGroups = true },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                GIcon(GI.Sort, OnMid, size = 14.dp)
-                                            }
-                                        }
+                                }
+                                if (tags.writable) {
+                                    if (tags.groups.size > 1) {
                                         Box(
                                             Modifier
                                                 .size(28.dp)
                                                 .clip(CircleShape)
-                                                .background(AccentC)
-                                                .clickable { addingTagGroup = true },
+                                                .background(CardBg)
+                                                .border(0.8.dp, Outline, CircleShape)
+                                                .clickable { orderingTagGroups = true },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            GIcon(GI.Plus, Accent, size = 14.dp, strokeWidth = 2.1f)
+                                            GIcon(GI.Sort, OnMid, size = 14.dp)
                                         }
+                                    }
+                                    Box(
+                                        Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(AccentC)
+                                            .clickable { addingTagGroup = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        GIcon(GI.Plus, Accent, size = 14.dp, strokeWidth = 2.1f)
                                     }
                                 }
                             }
@@ -578,7 +521,7 @@ fun TaxonomyScreen(
                                     )
                                 }
                             }
-                        } else if (!recognized) {
+                        } else {
                             if (tagGroups.isEmpty() && tags.groups.isEmpty()) {
                                 item {
                                     EmptyHint("还没有标签。\n标签在稿件的「标签」里输入就建好了。")
@@ -773,73 +716,6 @@ fun TaxonomyScreen(
                                     }
                                 }
                             }
-                        } else {
-                            // ── 识别打标：外置 AI 语义标签聚合管理 ──
-                            item(key = "vision_tag_bar") {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .weight(1f)
-                                            .height(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(CardBg)
-                                            .border(0.8.dp, Outline, RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 10.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        if (visionQuery.isEmpty()) {
-                                            Text("筛选中文或英文标签…", style = T.micro, color = Muted, maxLines = 1)
-                                        }
-                                        BasicTextField(
-                                            value = visionQuery,
-                                            onValueChange = { visionQuery = it },
-                                            singleLine = true,
-                                            textStyle = T.bodySm.copy(color = Paper),
-                                            cursorBrush = SolidColor(Accent),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    ChipPill(
-                                        if (visionHiddenCount > 0) "已屏蔽 ($visionHiddenCount)" else "已屏蔽",
-                                        selected = visionShowHidden,
-                                    ) {
-                                        visionShowHidden = !visionShowHidden
-                                    }
-                                }
-                            }
-
-                            if (filteredVisionTags.isEmpty()) {
-                                item(key = "vision_tag_empty") {
-                                    EmptyHint(
-                                        when {
-                                            visionShowHidden -> "还没有屏蔽任何识别标签。"
-                                            visionQuery.isNotBlank() -> "没有匹配「$visionQuery」的识别标签。"
-                                            else -> "还没有识别打标数据。\n可在电脑端运行 WD14 同步，或点右上角「视觉索引」配置外置模型扫描。"
-                                        },
-                                    )
-                                }
-                            } else {
-                                items(filteredVisionTags, key = { "vtag_${it.raw}" }) { item ->
-                                    VisionTagRow(
-                                        item = item,
-                                        onOpen = { onOpenVisionTag(item.raw) },
-                                        onEditAlias = { editingVisionAlias = item },
-                                        onAppendTags = { appendingVisionTag = item },
-                                        onToggleHide = {
-                                            VisionTagger.setHidden(ctx, root, item.raw, !item.hidden)
-                                            onVisionChanged()
-                                            toast(
-                                                ctx,
-                                                if (item.hidden) "已恢复显示「${item.display}」" else "已屏蔽「${item.display}」",
-                                            )
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -984,28 +860,13 @@ fun TaxonomyScreen(
                             .padding(top = 4.dp, bottom = 104.dp + navBottom),
                     )
                 }
-                page == 2 && !recognized -> {
+                page == 2 -> {
                     ListScrollBar(
                         state = pageListState,
                         unit = "项",
                         fixedThumb = true,
                         bubbleText = { idx ->
                             if (idx <= 1) "标签" else ""
-                        },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(top = 4.dp, bottom = 104.dp + navBottom),
-                    )
-                }
-                recognized && filteredVisionTags.isNotEmpty() -> {
-                    ListScrollBar(
-                        state = pageListState,
-                        unit = "个",
-                        fixedThumb = true,
-                        bubbleText = { idx ->
-                            // 前 2 项为顶栏胶囊行和筛选框行，偏移 2 对应到具体识别标签
-                            val item = filteredVisionTags.getOrNull((idx - 2).coerceAtLeast(0))
-                            if (item != null) "${item.display} · ${item.arts.size} 件" else ""
                         },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -1026,8 +887,6 @@ fun TaxonomyScreen(
                     )
                 }
             }
-            }
-                }
             }
         }
     }
@@ -1205,59 +1064,6 @@ fun TaxonomyScreen(
             },
         )
     }
-
-    editingVisionAlias?.let { vt ->
-        VisionTagAliasDialog(
-            rawTag = vt.raw,
-            currentAlias = vt.customAlias,
-            builtinZh = vt.builtinZh,
-            onDismiss = { editingVisionAlias = null },
-            onSave = { alias ->
-                VisionTagger.setAlias(ctx, root, vt.raw, alias)
-                editingVisionAlias = null
-                onVisionChanged()
-                toast(ctx, "已更新显示名")
-            },
-        )
-    }
-
-    appendingVisionTag?.let { vt ->
-        val r = root
-        if (r != null) {
-            VisionTagAppendDialog(
-                defaultTag = vt.display,
-                targetCount = vt.arts.size,
-                onDismiss = { appendingVisionTag = null },
-                onConfirm = { tagNames ->
-                    appendingVisionTag = null
-                    val total = vt.arts.size
-                    scope.launch {
-                        appendVisionBusy = Busy("正在追加标签", 0, total)
-                        val n = try {
-                            VisionTagger.appendFormalTags(r, vt.arts, tagNames, artists, tags, tax) { done, t ->
-                                val step = if (t <= 30) 1 else 5
-                                if (done % step == 0 || done == t) {
-                                    scope.launch { appendVisionBusy = Busy("正在追加标签", done, t) }
-                                }
-                            }
-                        } finally {
-                            appendVisionBusy = null
-                        }
-                        onChanged()
-                        val joined = tagNames.joinToString(" ") { "#$it" }
-                        toast(ctx, "已为 $n 件稿件追加 $joined（可撤销）")
-                    }
-                },
-            )
-        } else {
-            LaunchedEffect(vt) {
-                appendingVisionTag = null
-                toast(ctx, "演示库不能写入正式标签")
-            }
-        }
-    }
-
-    BusyOverlay(state = appendVisionBusy)
 
     if (addingTagGroup) {
         TextPromptDialog(

@@ -188,10 +188,6 @@ private sealed interface OverlaySnap {
         override val routeKey = "visionIndex"
         override val rank = 25
     }
-    data class VisionTag(val rawTag: String) : OverlaySnap {
-        override val routeKey = "visionTag:$rawTag"
-        override val rank = 15
-    }
     data object CardDisplay : OverlaySnap {
         override val routeKey = "cardDisplay"
         override val rank = 35
@@ -578,7 +574,6 @@ private fun Root(
     var visionTick by remember { mutableIntStateOf(0) }
     var colorIndexing by remember { mutableStateOf(false) }
     var showVisionIndex by remember { mutableStateOf(false) }
-    var visionTagView by remember { mutableStateOf<String?>(null) }
     fun closeSearch() {
         searchOpen = false
     }
@@ -994,7 +989,7 @@ private fun Root(
 
     fun fullOverlayOpen() = s0 != null &&
         (editId != null || assignTargets != null || picked != null || showMedia || showDirPicker || showFolderScan ||
-            searchOpen || showVisionIndex || visionTagView != null || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
+            searchOpen || showVisionIndex || versionOf != null || linkedArtId != null || roleViewId != null || worldView != null ||
             folderView != null || artistView != null || showTrash || showQuarantine || showHistory || showStats || showDoctor || showMirrorRules || showMirrorPreview || showCardDisplay || posterTarget != null ||
             linkPickerSources != null || linksViewArtId != null || roleGraphTarget != null)
 
@@ -1011,7 +1006,6 @@ private fun Root(
             showCardDisplay -> showCardDisplay = false
             showStats -> showStats = false
             showVisionIndex -> showVisionIndex = false
-            visionTagView != null -> visionTagView = null
             searchOpen -> closeSearch()
             versionOf != null -> {
                 android.util.Log.d("GaoCangBack", "main versionOf")
@@ -1630,10 +1624,6 @@ private fun Root(
                                     resumeTagPage = resumeTagPage,
                                     onConsumeResumeTag = { resumeTagPage = false },
                                     tagListState = taxonomyTagListState,
-                                    visionTick = visionTick,
-                                    onOpenVisionTag = { raw -> visionTagView = raw },
-                                    onOpenVisionIndex = { showVisionIndex = true },
-                                    onVisionChanged = { visionTick++ },
                                 )
 
                                 else -> ProfileScreen(
@@ -1886,7 +1876,6 @@ private fun Root(
             artistView != null -> OverlaySnap.Artist(artistView!!, artistOpenId, artistGrid)
             detailOpen && visibleDetailId != null -> OverlaySnap.Detail(visibleDetailId)
             showVisionIndex -> OverlaySnap.VisionIndex
-            visionTagView != null -> OverlaySnap.VisionTag(visionTagView!!)
             searchOpen -> OverlaySnap.Search
             showCardDisplay -> OverlaySnap.CardDisplay
             showStats -> OverlaySnap.Stats
@@ -2633,20 +2622,6 @@ private fun Root(
                 lib = s.lib,
                 onIndexChanged = { visionTick++ },
                 onClose = { showVisionIndex = false },
-            )
-
-            is OverlaySnap.VisionTag -> VisionTagDetailScreen(
-                rawTag = snap.rawTag,
-                root = s.root,
-                arts = s.arts,
-                lib = s.lib,
-                tax = s.tax,
-                artists = s.artists,
-                tags = s.tags,
-                onOpenArt = { id -> detailId = id },
-                onChanged = { tick++ },
-                onVisionChanged = { visionTick++ },
-                onClose = { visionTagView = null },
             )
 
             // 搜索页放在详情之后：从搜索结果进详情时，详情盖在上面；

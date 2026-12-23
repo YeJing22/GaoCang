@@ -191,16 +191,6 @@ class Prefs(ctx: Context) {
                 .apply()
         }
 
-    /** 外置语义分类模型目录（包含 model.onnx 与 selected_tags.csv）；null 时自动探测 <库>/models/wd14 */
-    var visionTaggerModelDir: String?
-        get() = sp.getString("vision_tagger_model_dir", null)?.takeIf { it.isNotBlank() }
-        set(v) = sp.edit().putString("vision_tagger_model_dir", v?.trim()?.takeIf { it.isNotEmpty() }).apply()
-
-    /** 外置语义分类置信度阈值（0.20..0.70），默认 0.35 */
-    var visionTaggerThreshold: Float
-        get() = sp.getFloat("vision_tagger_threshold", 0.35f).coerceIn(0.20f, 0.70f)
-        set(v) = sp.edit().putFloat("vision_tagger_threshold", v.coerceIn(0.20f, 0.70f)).apply()
-
     /** 选标签时是否根据当前出场角色自动折叠不相关角色的专属分组（true = 联动折叠，false = 始终同权展开） */
     var autoFoldRoleTagGroups: Boolean
         get() = sp.getBoolean("auto_fold_role_tag_groups", true)

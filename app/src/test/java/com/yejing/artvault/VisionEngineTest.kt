@@ -20,11 +20,4 @@ class VisionEngineTest {
         val deBlue = VisionColor.deltaE(colors[0].lab, blueSwatch.lab)
         assertTrue("Expected red closer than blue: deRed=$deRed, deBlue=$deBlue", deRed < 20f && deRed < deBlue)
     }
-
-    @Test
-    fun displayTagMapsBuiltinChineseAndCustomAlias() {
-        assertEquals("樱花", VisionTagger.displayTag("cherry_blossoms"))
-        assertEquals("表情差分", VisionTagger.displayTag("expression_chart", "表情差分 表情表"))
-        assertEquals("custom tag", VisionTagger.displayTag("custom_tag"))
-    }
 }

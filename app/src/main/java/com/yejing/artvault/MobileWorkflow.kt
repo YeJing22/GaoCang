@@ -12,13 +12,7 @@ internal data class QueryDraft(val filter: Filter, val colorId: String?, val bat
 
     fun results(ctx: Context, screen: Screen, names: VaultNames, source: List<Art>): List<Art> {
         val matches = filter.apply(source, names, screen.tax, tagBook = screen.tags) { art ->
-            val ocr = VisionOcr.textOf(ctx, art)
-            val tags = VisionTagger.searchTextOf(ctx, screen.root, art)
-            when {
-                ocr.isEmpty() -> tags
-                tags.isEmpty() -> ocr
-                else -> "$ocr $tags"
-            }
+            VisionOcr.textOf(ctx, art)
         }
         val color = VisionColor.swatchById(colorId) ?: return matches
         return VisionColor.matchAndSort(ctx, matches, color)

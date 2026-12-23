@@ -390,7 +390,7 @@ data class Filter(
         }
 
         if (query.isNotBlank()) {
-            // 空格拆分为多关键词（AND 交叉命中，如「角色名 画师名」；若提供视觉索引则同时匹配 OCR 与语义标签）
+            // 空格拆分为多关键词（AND 交叉命中，如「角色名 画师名」；若提供视觉索引则同时匹配 OCR 文字）
             val tokens = query.trim().lowercase().split(QUERY_SPLIT).filter { it.isNotEmpty() }
             val t0 = System.nanoTime()
             out = out.filter { a ->
