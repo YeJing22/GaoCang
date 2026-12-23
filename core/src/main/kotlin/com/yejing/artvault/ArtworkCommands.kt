@@ -211,6 +211,70 @@ object ArtworkCommands {
             }.getOrDefault(false)
         }
 
+    /** 批量设置/取消星标：值未变化的文件不重写、不增 rev；不进操作历史。 */
+    suspend fun setStarredBatch(
+        root: File,
+        ids: List<String>,
+        on: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = setFlagBatch(root, ids, "starred", on, onProgress)
+
+    /** 批量设置/移出常用参考：值未变化的文件不重写、不增 rev；不进操作历史。 */
+    suspend fun setReferenceBatch(
+        root: File,
+        ids: List<String>,
+        on: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = setFlagBatch(root, ids, "reference", on, onProgress)
+
+    private suspend fun setFlagBatch(
+        root: File,
+        ids: List<String>,
+        key: String,
+        on: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        val unique = ids.distinct()
+        val total = unique.size
+        if (total == 0) return@withContext 0
+
+        fun writeOne(id: String): Boolean {
+            val o = read(root, id) ?: return false
+            if (o.optBoolean(key, false) == on) return true
+            return runCatching {
+                if (on) o.put(key, true) else o.remove(key)
+                val ok = commit(root, id, o)
+                if (ok) VaultChanges.markStarOnly(id)
+                ok
+            }.getOrDefault(false)
+        }
+
+        if (total < 8) {
+            var n = 0
+            unique.forEachIndexed { i, id ->
+                if (writeOne(id)) n++
+                onProgress(i + 1, total)
+            }
+            return@withContext n
+        }
+
+        val done = AtomicInteger(0)
+        val okCount = AtomicInteger(0)
+        val parts = minOf(4, total)
+        val chunkSize = (total + parts - 1) / parts
+        coroutineScope {
+            unique.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.IO) {
+                    for (id in chunk) {
+                        if (writeOne(id)) okCount.incrementAndGet()
+                        onProgress(done.incrementAndGet(), total)
+                    }
+                }
+            }.awaitAll()
+        }
+        okCount.get()
+    }
+
     suspend fun edit(
         root: File,
         artId: String,

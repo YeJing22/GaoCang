@@ -2,569 +2,529 @@ package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role as SemanticRole
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.yejing.artvault.ui.component.EmptyState
-import com.yejing.artvault.ui.component.SectionLabel
-import java.time.YearMonth
+import androidx.compose.ui.unit.sp
+import com.yejing.artvault.browse.RolePortrait
+import com.yejing.artvault.ui.component.*
+import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.roundToInt
 
-/** 近 6 个自然月的约稿支出汇总（右端对齐库里最新一条稿的月份，而非系统今天） */
-private fun recentSixMonthsSpend(arts: List<Art>): SixMonthSpend = recentMonthsSpend(arts, 6)
+/** Root 持有一次回顾会话。进入详情、编辑或海报时，保留原范围、检索文字和列表位置。 */
+internal class ReviewSession {
+    var tab by mutableIntStateOf(0)
+    var period by mutableStateOf<ReviewPeriod?>(null)
+    var drill by mutableStateOf<ReviewDrill?>(null)
+    val time = LazyListState()
+    var chartByCount by mutableStateOf(false)
+    var monthAnchor: String? = null
+    val roles = ReviewRanking()
+    val artists = ReviewRanking()
 
-/**
- * 账本：只做「现有数据的汇总」，不引入新数据源。
- *
- * 顶部两个板块：
- * - 概览：资产主卡（含近 6 月迷你柱）+ 世界观分布
- * - 画师：画师反查入口（点进 [ArtistScreen] 看这个人画过的稿），
- *   放这里而不是塞进筛选菜单——按画师找人是「浏览」而不是「筛子」，筛菜单里一长串画师很难用
- */
+    fun select(next: ReviewPeriod) {
+        if (next == period) return
+        period = next
+        monthAnchor = null
+        time.requestScrollToItem(0)
+        roles.list.requestScrollToItem(0)
+        artists.list.requestScrollToItem(0)
+    }
+}
+
+internal class ReviewRanking {
+    var query by mutableStateOf("")
+    var sort by mutableStateOf(ReviewSort.Spend)
+    val list = LazyListState()
+}
+
+internal class ReviewDrill(val period: ReviewPeriod, val focus: ReviewFocus) {
+    val grid = LazyGridState()
+    val session = GridSession()
+}
+
+private fun money(value: Long?): String = value?.let { "¥" + String.format(Locale.US, "%,d", it) } ?: "—"
+
+private typealias OpenReviewWork = (List<Art>, String, String, Boolean) -> Unit
+
 @Composable
-fun StatsScreen(
+internal fun StatsScreen(
     arts: List<Art>,
     tax: Taxonomy,
     lib: Library,
     artists: ArtistBook,
-    names: VaultNames,
+    state: ReviewSession,
+    columns: Int,
     hidePrices: Boolean = LocalHidePrices.current,
-    onToggleHidePrices: (() -> Unit)? = null,
+    asTopTab: Boolean = false,
+    onToggleHidePrices: () -> Unit,
     onOpenArtist: (String) -> Unit,
-    onBack: (() -> Unit)? = null,
+    onOpenArt: OpenReviewWork,
+    onPoster: (ReviewPeriod, ReviewSlice) -> Unit,
+    onBack: () -> Unit,
 ) {
-    if (onBack != null) {
-        BackHandler { onBack() }
+    val index = remember(arts) { ReviewIndex(arts) }
+    val current = state.period ?: index.initialPeriod
+    LaunchedEffect(index) { if (state.period == null) state.period = index.initialPeriod }
+    val drill = state.drill
+    val period = drill?.period ?: current
+    val book = remember(index, period, tax.roles, tax.worlds, artists.all) {
+        ReviewBook(index.works(period), tax, artists)
     }
-    var tab by remember { mutableIntStateOf(0) }
-    val counted = remember(arts) { arts.countedOnly() }
-    val stats = remember(counted, artists) { artistStats(counted, artists) }
-    // 「自制」也是填过画师字段的，不算没填（口径同 Filter.matchesGap）
-    val noArtist = remember(counted) { counted.count { it.allArtistIds.isEmpty() && !it.selfMade } }
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    fun back() { if (state.drill != null) state.drill = null else onBack() }
+    if (LocalPageActive.current && (drill != null || !asTopTab)) BackHandler { back() }
 
-    Column(Modifier.fillMaxSize().background(Ink)) {
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 10.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = if (onBack != null) 12.dp else 20.dp, end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) {
-                    com.yejing.artvault.ui.component.RoundIconButton(
-                        com.yejing.artvault.ui.component.GI.Back,
-                        onClick = onBack,
-                        background = Color.Transparent,
-                    )
-                    Spacer(Modifier.width(Space.xs))
-                }
-                Text("账本", style = T.display, color = Paper, modifier = Modifier.weight(1f))
-                if (onToggleHidePrices != null) {
-                    com.yejing.artvault.ui.component.ChipPill(
-                        text = if (hidePrices) "金额已藏" else "隐藏金额",
-                        selected = hidePrices,
-                        onClick = onToggleHidePrices,
-                    )
-                }
-            }
-            Spacer(Modifier.height(Space.xs))
-            val nonArtCount = arts.size - counted.size
-            Text(
-                buildString {
-                    append("统计全库普通稿件 ${counted.size} 件")
-                    if (nonArtCount > 0) append("（不含 $nonArtCount 件非稿件）")
-                    append(" · ${tax.roles.size} 角色 · ${stats.size} 画师")
-                },
-                style = T.label,
-                color = Muted,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-
-            Spacer(Modifier.height(14.dp))
-            AppSpringSegmentBar(
-                labels = listOf("概览", "画师"),
-                selectedIndex = tab,
-                onSelect = { tab = it },
-                modifier = Modifier.padding(horizontal = 16.dp),
-                height = 42.dp,
-            )
-            Spacer(Modifier.height(Space.m))
-        }
-
-        AppDirectionalTabHost(
-            selectedIndex = tab,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        ) { page ->
-            Column(Modifier.fillMaxSize()) {
-                if (page == 0) {
-                    OverviewTab(arts = counted, tax = tax, navBottom = navBottom)
-                } else {
-                    ArtistTab(
-                        stats = stats,
-                        noArtist = noArtist,
-                        lib = lib,
-                        navBottom = navBottom,
-                        onOpen = onOpenArtist,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.OverviewTab(arts: List<Art>, tax: Taxonomy, navBottom: Dp) {
-    val priced = remember(arts) { arts.mapNotNull { it.priceTotal } }
-    val total = priced.sum()
-    val avg = if (priced.isEmpty()) 0L else total / priced.size
-    val max = priced.maxOrNull()
-    val sixMonths = remember(arts) { recentSixMonthsSpend(arts) }
-
-    val dist = remember(arts, tax) {
-        tax.worlds
-            .map { w -> w.name to arts.count { a -> a.worldId == w.id } }
-            .filter { it.second > 0 }
-            .sortedByDescending { it.second }
-            .take(6)
-    }
-    val maxCount = dist.maxOfOrNull { it.second } ?: 1
-    val distTotal = dist.sumOf { it.second }.coerceAtLeast(1)
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .weight(1f)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 118.dp + navBottom)
-    ) {
-        AssetHeroCard(
-            artCount = arts.size,
-            pricedCount = priced.size,
-            total = total,
-            avg = avg,
-            max = max,
-            sixMonths = sixMonths,
+    if (drill != null) {
+        val slice = book.resolve(drill.focus)
+        ReviewGallery(
+            drill, slice, book, lib, columns, hidePrices, ::back, onToggleHidePrices,
+            onOpenArtist, onOpenArt, onPoster,
         )
-
-        if (dist.isNotEmpty()) {
-            SectionLabel("世界观分布")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(Space.m),
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Ink),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    dist.forEachIndexed { i, (_, n) ->
-                        val color = ChartColors.getOrElse(i) { ChartColors.last() }
-                        Box(
-                            Modifier
-                                .weight(n.toFloat())
-                                .fillMaxHeight()
-                                .background(color)
-                        )
-                    }
-                }
-                dist.forEachIndexed { i, (name, n) ->
-                    val color = ChartColors.getOrElse(i) { ChartColors.last() }
-                    val pct = ((n * 100.0) / distTotal).roundToInt()
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, style = T.label, color = OnMid, modifier = Modifier.weight(1f))
-                            Text("$n 件 · $pct%", style = T.num, color = Muted)
-                        }
-                        Spacer(Modifier.height(Space.xs))
-                        val animFrac by rememberAppFloatAsState(n.toFloat() / maxCount, GlideSpring)
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(CHigh)
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(animFrac.coerceIn(0f, 1f))
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(color)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(Space.xl))
-        Text(
-            "月份支出曲线、单价 Top 这些图，等库整理完再补；按画师浏览已经放到「画师」板块。",
-            style = T.micro,
-            color = Muted,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun AssetHeroCard(
-    artCount: Int,
-    pricedCount: Int,
-    total: Long,
-    avg: Long,
-    max: Long?,
-    sixMonths: SixMonthSpend,
-) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CardBg)
-            .border(1.dp, Accent.copy(alpha = 0.28f), shape)
-            .padding(18.dp),
-    ) {
-        if (artCount == 0) {
-            Text("还没有稿件", style = T.bodySm, color = Muted)
-            return@Column
-        }
-
-        val pct = pricedCount * 1000 / artCount / 10.0
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "累计约稿总支出",
-                style = T.micro,
-                color = Muted,
-                modifier = Modifier.weight(1f),
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(AccentC)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        "记价率 %.1f%%".format(Locale.US, pct),
-                        style = T.micro.copy(fontFeatureSettings = "tnum"),
-                        color = Accent,
-                    )
-                }
-                Text(
-                    "已记价 $pricedCount 件",
-                    style = T.micro.copy(fontFeatureSettings = "tnum"),
-                    color = Muted,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(Space.s))
-
-        val hidePrices = LocalHidePrices.current
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppRollingNumber(
-                text = when {
-                    pricedCount == 0 -> "—"
-                    hidePrices -> "¥****"
-                    else -> "¥%,d".format(Locale.US, total)
-                },
-                style = T.display.copy(fontFeatureSettings = "tnum"),
-                color = Accent,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(Space.m))
-            SixMonthBars(sixMonths.months, hidePrices = hidePrices)
-        }
-
-        Spacer(Modifier.height(Space.l))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(OutlineSoft))
-        Spacer(Modifier.height(Space.m))
-
-        Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeroMetric(
-                label = "馆藏总量",
-                value = "%,d 件".format(Locale.US, artCount),
-                valueColor = Paper,
-                modifier = Modifier.weight(1f),
-            )
-            Box(Modifier.fillMaxHeight().padding(vertical = 2.dp).width(1.dp).background(OutlineSoft))
-            HeroMetric(
-                label = "平均单价",
-                value = when {
-                    pricedCount == 0 -> "—"
-                    hidePrices -> "¥****"
-                    else -> "¥%,d".format(Locale.US, avg)
-                },
-                valueColor = Paper,
-                modifier = Modifier.weight(1f).padding(start = Space.m),
-            )
-            Box(Modifier.fillMaxHeight().padding(vertical = 2.dp).width(1.dp).background(OutlineSoft))
-            HeroMetric(
-                label = "单件最高",
-                value = when {
-                    max == null -> "—"
-                    hidePrices -> "¥****"
-                    else -> "¥%,d".format(Locale.US, max)
-                },
-                valueColor = Accent,
-                modifier = Modifier.weight(1f).padding(start = Space.m),
-            )
-        }
-
-        if (sixMonths.undated > 0) {
-            Spacer(Modifier.height(Space.m))
-            Text(
-                "另有 ${sixMonths.undated} 件无日期未计入",
-                style = T.micro,
-                color = Muted,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroMetric(
-    label: String,
-    value: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier) {
-        Text(label, style = T.micro, color = Muted, maxLines = 1)
-        Spacer(Modifier.height(Space.xxs))
-        Text(
-            value,
-            style = T.numLg,
-            color = valueColor,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun SixMonthBars(months: List<Pair<String, Long>>, hidePrices: Boolean = false) {
-    val maxSpend = months.maxOfOrNull { it.second } ?: 0L
-    Row(
-        Modifier.height(36.dp),
-        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        months.forEachIndexed { i, (_, spend) ->
-            val h = when {
-                maxSpend <= 0L || spend <= 0L -> 2.dp
-                hidePrices -> 14.dp
-                else -> (36f * spend.toFloat() / maxSpend.toFloat()).dp.coerceAtLeast(2.dp)
-            }
-            val color = if (i == months.lastIndex) Accent else Accent.copy(alpha = 0.35f)
-            Box(
-                Modifier
-                    .width(10.dp)
-                    .height(h)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(color)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.ArtistTab(
-    stats: List<ArtistStat>,
-    noArtist: Int,
-    lib: Library,
-    navBottom: Dp,
-    onOpen: (String) -> Unit,
-) {
-    if (stats.isEmpty()) {
-        Column(Modifier.fillMaxWidth().weight(1f)) {
-            EmptyState(
-                title = "还没有记录画师",
-                sub = if (noArtist > 0) {
-                    "现在 $noArtist 件稿都还没填画师。\n在稿件信息里填上名字（或长按多选批量赋值），这里就会自动汇总。"
-                } else {
-                    "在稿件信息里填上画师名，这里就会自动汇总，点进去能看这个人画过的全部稿件。"
-                },
-            )
-        }
         return
     }
 
-    LazyColumn(
-        Modifier.fillMaxWidth().weight(1f),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 0.dp,
-            bottom = 118.dp + navBottom,
-        ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listBottomPad = if (asTopTab) 118.dp + navBottom else 30.dp
+    val pager = rememberPagerState(initialPage = state.tab) { 3 }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(pager.settledPage) { state.tab = pager.settledPage }
+    fun open(p: ReviewPeriod, slice: ReviewSlice) {
+        if (slice.count == 0) return
+        focusManager.clearFocus()
+        state.tab = pager.currentPage
+        state.drill = ReviewDrill(p, slice.focus)
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .then(if (asTopTab) Modifier else Modifier.navigationBarsPadding())
+            .imePadding(),
     ) {
+        if (asTopTab) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("回顾", style = T.display, color = Paper, modifier = Modifier.weight(1f))
+                AmountToggle(hidePrices, onToggleHidePrices)
+            }
+        } else {
+            PageHeading("回顾", ::back) { AmountToggle(hidePrices, onToggleHidePrices) }
+        }
+        EditionTabs(listOf("时间", "角色", "画师"), pager.targetPage) { tab ->
+            focusManager.clearFocus()
+            scope.launch { pager.animateScrollToPage(tab) }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            RoleSelector(
+                title = current.year?.let { "$it 年" } ?: current.label,
+                description = "选择年份", modifier = Modifier.widthIn(max = 108.dp),
+            ) {
+                buildList {
+                    add(RoleOption("全部年份", current.year == null && !current.undated) { state.select(ReviewPeriod()) })
+                    index.years.forEach { year ->
+                        add(RoleOption("$year 年", current.year == year) { state.select(ReviewPeriod(year)) })
+                    }
+                    if (index.hasUndated) add(RoleOption("日期未记", current.undated) { state.select(ReviewPeriod(undated = true)) })
+                }
+            }
+            if (current.year != null) {
+                GraphDivider()
+                RoleSelector(
+                    title = current.month?.let { "$it 月" } ?: "全年",
+                    modifier = Modifier.widthIn(max = 80.dp), description = "选择月份", active = current.month != null,
+                ) {
+                    listOf(RoleOption("全年", current.month == null) { state.select(ReviewPeriod(current.year)) }) +
+                        (1..12).map { month ->
+                            val p = ReviewPeriod(current.year, month)
+                            RoleOption("$month 月", current.month == month, detail = "${index.works(p).size} 件") {
+                                state.select(p)
+                            }
+                        }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (book.total.count != 0) {
+                TextButton(
+                    onClick = { onPoster(current, book.total) },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.semantics { contentDescription = "用${current.label}的全部稿件做海报" },
+                ) {
+                    if (LocalDensity.current.fontScale <= 1.2f) {
+                        GIcon(GI.Image, Accent, size = 17.dp)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(if (pager.targetPage == 0) "做海报" else "本期海报", color = Accent, style = T.bodySm)
+                }
+            }
+        }
+        HorizontalPager(pager, modifier = Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { tab ->
+            when {
+                book.total.count == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (index.works(ReviewPeriod()).isEmpty()) "还没有普通稿件" else "这段时间还没有收稿",
+                        style = T.body, color = OnMid)
+                }
+                tab == 0 -> ReviewTimeline(
+                    book, current, remember(index, current) { index.breakdown(current) }, state, hidePrices,
+                    lib, columns, listBottomPad, onOpenArt, ::open, onPoster,
+                )
+                else -> RankingTab(
+                    book, tax, if (tab == 1) state.roles else state.artists, tab == 1, hidePrices, listBottomPad,
+                    open = { open(current, it) }, poster = { onPoster(current, it) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AmountToggle(hidden: Boolean, toggle: () -> Unit) {
+    TextButton(onClick = toggle) { Text(if (hidden) "显示金额" else "隐藏金额", color = OnMid, style = T.bodySm) }
+}
+
+@Composable
+private fun ReviewTimeline(
+    book: ReviewBook,
+    period: ReviewPeriod,
+    rows: List<ReviewTimeRow>,
+    state: ReviewSession,
+    hidden: Boolean,
+    lib: Library,
+    columns: Int,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    openArt: OpenReviewWork,
+    open: (ReviewPeriod, ReviewSlice) -> Unit,
+    poster: (ReviewPeriod, ReviewSlice) -> Unit,
+) {
+    val byCount = hidden || state.chartByCount
+    val cols = columns.coerceIn(2, 4)
+    val visibleRows = remember(rows) {
+        val populated = rows.filter { it.slice.count != 0 }
+        if (period.year != null) populated.asReversed() else populated
+    }
+    LaunchedEffect(book.total.arts, cols) {
+        val id = state.monthAnchor ?: return@LaunchedEffect
+        state.monthAnchor = null
+        val at = book.total.arts.indexOfFirst { it.id == id }
+        if (at >= 0 && rows.isEmpty()) state.time.scrollToItem(2 + at / cols)
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = state.time, contentPadding = PaddingValues(bottom = bottomPadding)) {
         item {
-            SectionLabel("${stats.size} 位画师 · 按件数排")
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(CardBg)) {
+                Row(Modifier.fillMaxWidth().clickable { open(period, book.total) }.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (hidden) "收稿总数" else "累计支出", style = T.bodySm, color = OnMid)
+                        val total = if (hidden) "${book.total.count} 件" else book.total.spend?.let { money(it) } ?: "未记价"
+                        Text(total, style = T.display.copy(fontSize = when {
+                            total.length > 14 -> 18.sp
+                            total.length > 9 -> 24.sp
+                            else -> 31.sp
+                        }, fontFeatureSettings = "tnum"), color = Paper)
+                    }
+                    Text(if (hidden) "看稿" else "${book.total.count} 件", color = Accent, style = T.body)
+                    GIcon(GI.ChevronRight, Accent, size = 16.dp)
+                }
+                HairLine(Modifier.padding(horizontal = 16.dp), OutlineSoft)
+                Row(Modifier.fillMaxWidth()) {
+                    listOf(book.paid, book.free, book.missing, book.selfMade).forEach { part ->
+                        val self = part.focus.metric == ReviewMetric.SelfMade
+                        Column(Modifier.weight(if (self) 1.27f else 1f).clickable(enabled = part.count != 0) { open(period, part) }
+                            .padding(horizontal = 4.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (self && LocalDensity.current.fontScale <= 1.5f) "其中自制" else part.focus.metric.title,
+                                style = T.bodySm, color = OnMid)
+                            Text("${part.count} 件", style = T.body, fontWeight = FontWeight.Medium, color = Paper)
+                        }
+                    }
+                }
+                if (!hidden) {
+                    HairLine(Modifier.padding(horizontal = 16.dp), OutlineSoft)
+                    Row(Modifier.fillMaxWidth()) {
+                        MoneyLink("付费均价", book.total.paidAverage, Modifier.weight(1f)) { open(period, book.paid) }
+                        MoneyLink("单件最高", book.highest?.arts?.firstOrNull()?.priceTotal, Modifier.weight(1f)) {
+                            book.highest?.let { open(period, it) }
+                        }
+                    }
+                }
+            }
         }
-        itemsIndexed(stats, key = { _, s -> s.name }) { idx, s ->
-            ArtistRow(rank = idx + 1, stat = s, lib = lib, onClick = { onOpen(s.id) })
-        }
-        if (noArtist > 0) {
+        if (rows.isNotEmpty()) {
             item {
-                Text(
-                    "还有 $noArtist 件没填画师。在稿库长按多选 →「赋值」可以批量填，填好就会出现在上面的列表里。",
-                    style = T.micro,
-                    color = Muted,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                )
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (period.year == null) "按年回顾" else "每月收稿", style = T.titleSm, color = Paper, modifier = Modifier.weight(1f))
+                        if (period.year != null && !hidden) {
+                            RoleSelector(if (byCount) "按件数" else "按支出", Modifier.widthIn(max = 92.dp), description = "月度图表指标") {
+                                listOf(
+                                    RoleOption("按支出", selected = !byCount) { state.chartByCount = false },
+                                    RoleOption("按件数", selected = byCount) { state.chartByCount = true },
+                                )
+                            }
+                        } else Text(if (hidden) "件数" else "件数 / 支出", style = T.label, color = OnMid)
+                    }
+                    if (period.year != null) MonthChart(rows, byCount) { state.select(it) }
+                }
+            }
+            items(visibleRows, key = { it.period.label }) { row ->
+                val part = row.slice
+                val name = row.period.month?.let { "$it 月" } ?: row.period.label
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).clickable(role = SemanticRole.Button, onClickLabel = "查看稿件") { open(row.period, part) }
+                        .heightIn(min = 54.dp).padding(start = 16.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, color = Paper, style = T.body, modifier = Modifier.widthIn(min = if (period.year == null) 86.dp else 56.dp))
+                        Text("${part.count} 件", color = OnMid, style = T.bodySm)
+                        if (!hidden) Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                            Text(part.spend?.let { money(it) } ?: "未记价", style = T.numLg,
+                                color = if (part.spend == null) Muted else Paper)
+                        }
+                    }
+                    Box(Modifier.padding(end = 6.dp)) { PosterAction(row.period.label) { poster(row.period, part) } }
+                }
+                HairLine(Modifier.padding(horizontal = 16.dp), color = OutlineSoft)
+            }
+        } else {
+            item { Text("本期稿件", style = T.titleSm, color = Paper, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 12.dp)) }
+            items(book.total.arts.chunked(cols), key = { it.first().id }) { group ->
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    group.forEach { art ->
+                        ReviewCard(art, lib, art.priceTotal, hidden, Modifier.weight(1f)) { expand ->
+                            openArt(book.total.arts, art.id, period.label, expand)
+                        }
+                    }
+                    repeat(cols - group.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ArtistRow(rank: Int, stat: ArtistStat, lib: Library, onClick: () -> Unit) {
-    val hidePrices = LocalHidePrices.current
-    val sub = buildList {
-        add("${stat.count} 件")
-        if (stat.pricedCount > 0) add(if (hidePrices) "¥****" else "¥${stat.spend}")
-        stat.latest?.let { add("最近 ${Dates.datePart(it)}") }
-    }.joinToString("  ·  ")
-
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "%02d".format(Locale.US, rank),
-            style = T.num,
-            color = if (rank <= 3) Accent else Muted,
-            modifier = Modifier.width(24.dp),
-        )
-        Spacer(Modifier.width(Space.xs))
-        // 三张缩略图；不足三张补占位，否则每行左边宽度不一、名字会参差不齐
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            stat.preview.forEach { art ->
-                ThumbBox(art, lib)
-            }
-            repeat(3 - stat.preview.size) {
-                Box(
-                    Modifier
-                        .width(36.dp)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(0.8.dp, OutlineSoft, RoundedCornerShape(8.dp))
-                )
+private fun MonthChart(rows: List<ReviewTimeRow>, byCount: Boolean, select: (ReviewPeriod) -> Unit) {
+    val values = rows.map { if (byCount) it.slice.count.toLong() else it.slice.spend ?: 0L }
+    val max = values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp), verticalAlignment = Alignment.Bottom) {
+        rows.forEachIndexed { index, row ->
+            val hasArt = row.slice.count != 0
+            val value = values[index]
+            val label = if (byCount || !hasArt) "${row.slice.count} 件" else row.slice.spend?.let { money(it) } ?: "未记价"
+            Column(
+                Modifier.weight(1f).clickable(enabled = hasArt, role = SemanticRole.Button) { select(row.period) }
+                    .semantics(mergeDescendants = true) { contentDescription = "${row.period.label}，$label" },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.height(68.dp).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                    Box(Modifier.width(12.dp).height(if (value == 0L) 3.dp else (64f * value / max).coerceAtLeast(5f).dp)
+                        .background(if (hasArt) Accent else Outline, RoundedCornerShape(3.dp)))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text((index + 1).toString(), color = if (hasArt) Paper else Muted, style = T.label,
+                    modifier = Modifier.clearAndSetSemantics {})
             }
         }
-        Spacer(Modifier.width(Space.m))
-        Column(Modifier.weight(1f)) {
-            Text(
-                stat.name,
-                style = T.titleSm,
-                color = Paper,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                sub,
-                style = T.micro,
-                color = Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(Space.s))
-        // 件数用价格色：一眼能看出谁是「主力画师」，和概览里的金额是同一套语义
-        Text(
-            "${stat.count}",
-            style = T.titleSm.copy(fontFeatureSettings = "tnum"),
-            color = Accent,
-            fontWeight = FontWeight.SemiBold,
-        )
     }
 }
 
 @Composable
-private fun ThumbBox(art: Art, lib: Library) {
-    Box(
-        Modifier
-            .width(36.dp)
-            .height(48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(CardBg)
-    ) {
-        art.primary?.let { v ->
-            AsyncImage(
-                model = lib.thumb(v),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+private fun MoneyLink(title: String, amount: Long?, modifier: Modifier, click: () -> Unit) {
+    Column(modifier.clickable(enabled = amount != null, onClick = click).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(title, style = T.bodySm, color = OnMid)
+        Text(money(amount), style = T.numLg, fontWeight = FontWeight.Medium, color = Paper)
+    }
+}
+
+@Composable
+private fun PosterAction(label: String, click: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).semantics { contentDescription = "生成${label}海报" }
+        .clickable(role = SemanticRole.Button, onClick = click), contentAlignment = Alignment.Center) {
+        GIcon(GI.Image, OnMid, size = 19.dp)
+    }
+}
+
+@Composable
+private fun RankingTab(
+    book: ReviewBook, tax: Taxonomy, state: ReviewRanking, roles: Boolean,
+    hidden: Boolean, bottomPadding: androidx.compose.ui.unit.Dp, open: (ReviewSlice) -> Unit, poster: (ReviewSlice) -> Unit,
+) {
+    val people = if (roles) book.roles else book.painters
+    val ranked = remember(people, state.sort, state.query, hidden) { people.ranked(state.query, state.sort, hidden) }
+    val extras = if (roles) listOf(book.unassigned) else listOf(book.noArtist, book.selfMade)
+    val others = extras.filter { it.count != 0 && it.name.contains(state.query.trim(), true) }
+    val byId = remember(tax.roles) { tax.roles.associateBy { it.id } }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FullScreenSearchBar(state.query, {
+                state.query = it
+                state.list.requestScrollToItem(0)
+            }, when {
+                LocalDensity.current.fontScale > 1.15f -> if (roles) "搜角色" else "搜画师"
+                roles -> "角色或世界观"
+                else -> "画师或别名"
+            }, Modifier.weight(1f))
+            if (!hidden) RoleSelector(state.sort.label, Modifier.widthIn(max = 94.dp), active = true) {
+                ReviewSort.entries.map { sort ->
+                    RoleOption(sort.label, sort == state.sort) {
+                        state.sort = sort
+                        state.list.requestScrollToItem(0)
+                    }
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state.list, contentPadding = PaddingValues(bottom = bottomPadding)) {
+            item {
+                val heading = if (roles) "角色分摊" else "画师份额"
+                Text(if (hidden) "按件数 · ${ranked.size} 位" else "$heading · ${ranked.size} 位", style = T.label, color = OnMid,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
+            }
+            items(others, key = { it.focus.metric.name }) { part ->
+                RankingRow(part, null, null, tax, hidden, open, poster)
+            }
+            itemsIndexed(ranked, key = { _, row -> "person:${row.focus.id}" }) { i, part ->
+                RankingRow(part, i + 1, if (roles) byId[part.focus.id] else null, tax, hidden, open, poster)
+            }
+            if (others.isEmpty() && ranked.isEmpty()) item {
+                Text("没有匹配的记录", style = T.body, color = Muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 22.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankingRow(
+    part: ReviewSlice, rank: Int?, role: Role?, tax: Taxonomy, hidden: Boolean,
+    open: (ReviewSlice) -> Unit, poster: (ReviewSlice) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable { open(part) }.heightIn(min = 66.dp)
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (rank != null) Text(rank.toString(), style = T.num, color = Muted, modifier = Modifier.widthIn(min = 20.dp))
+            if (role != null) RolePortrait(tax = tax, role = role, modifier = Modifier.size(38.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(part.name, style = T.body, color = Paper, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("${part.count} 件", style = T.bodySm, color = OnMid)
+                }
+                if (!hidden) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(part.spend?.let { money(it) } ?: "未记价", style = T.numLg, color = OnMid)
+                        if (rank != null) part.paidAverage?.let {
+                            Text("付费均价 ${money(it)}", style = T.bodySm, color = OnMid)
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.padding(end = 6.dp)) { PosterAction(part.name) { poster(part) } }
+    }
+    HairLine(Modifier.padding(horizontal = 16.dp), color = OutlineSoft)
+}
+
+@Composable
+private fun ReviewGallery(
+    drill: ReviewDrill, slice: ReviewSlice?, book: ReviewBook, lib: Library, columns: Int, hidden: Boolean,
+    back: () -> Unit, toggle: () -> Unit, openArtist: (String) -> Unit,
+    openArt: OpenReviewWork, poster: (ReviewPeriod, ReviewSlice) -> Unit,
+) {
+    val list = slice?.arts.orEmpty()
+    val name = if (drill.focus.metric == ReviewMetric.All) drill.period.label else slice?.name ?: drill.focus.metric.title
+    LaunchedEffect(drill, list) {
+        drill.session.returnPosition(list)?.let { (index, offset) -> drill.grid.scrollToItem(index, offset) }
+        drill.session.finish()
+    }
+    Column(Modifier.fillMaxSize().background(Ink).navigationBarsPadding()) {
+        PageHeading("回顾", back) {
+            if (drill.focus.metric == ReviewMetric.Artist && drill.focus.id != null) {
+                TextButton(onClick = { drill.focus.id?.let(openArtist) }) { Text("画师档案", style = T.bodySm, color = OnMid) }
+            }
+            AmountToggle(hidden, toggle)
+        }
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(name, style = T.titleSm, color = Paper, fontWeight = FontWeight.SemiBold)
+            Text(buildString {
+                if (drill.focus.metric != ReviewMetric.All) append("${drill.period.label} · ")
+                append("${list.size} 件")
+                if (!hidden && slice != null) {
+                    val label = when (drill.focus.metric) {
+                        ReviewMetric.Role -> "分摊"
+                        ReviewMetric.Artist -> "份额"
+                        else -> "合计"
+                    }
+                    append(" · $label ${money(slice.spend)}")
+                }
+            }, style = T.bodySm, color = OnMid)
+        }
+        if (list.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("此范围暂无稿件", color = OnMid, style = T.body)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns.coerceIn(2, 4)), state = drill.grid, modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                gridItems(list, key = { it.id }) { art ->
+                    ReviewCard(art, lib, book.amountFor(art, drill.focus), hidden) { expand ->
+                        drill.session.open(list, art.id, drill.grid.firstVisibleItemIndex, drill.grid.firstVisibleItemScrollOffset)
+                        openArt(list, art.id, name, expand)
+                    }
+                }
+            }
+            PrimaryButton("用这 ${list.size} 件做海报", { if (slice != null) poster(drill.period, slice) },
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+        }
+    }
+}
+
+/** 复用图库的缩略图与版本条。金额用本次回顾的口径，原 Art 始终不变。 */
+@Composable
+private fun ReviewCard(
+    art: Art, lib: Library, amount: Long?, hidden: Boolean,
+    modifier: Modifier = Modifier, open: (expand: Boolean) -> Unit,
+) {
+    Column(modifier) {
+        val showTitle = LocalShowCardTitle.current
+        CompositionLocalProvider(LocalHidePrices provides true, LocalShowCardTitle provides false) {
+            ArtCard(art, lib, onClick = { open(false) }, onExpandVersions = { open(true) })
+        }
+        if (showTitle || !hidden) {
+            Column(Modifier.fillMaxWidth().clickable { open(false) }.padding(horizontal = 2.dp, vertical = 6.dp)) {
+                if (showTitle) Text(art.title.ifBlank { "未命名" }, style = T.label, color = OnMid)
+                if (!hidden) Text(amount?.let { money(it) } ?: "未记价", style = T.bodySm, color = if (amount == null) Muted else Accent)
+            }
         }
     }
 }

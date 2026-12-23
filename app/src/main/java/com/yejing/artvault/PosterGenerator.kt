@@ -5,60 +5,42 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withRotation
+import androidx.core.graphics.withSave
+import androidx.core.graphics.withTranslation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.Random
 import kotlin.coroutines.coroutineContext
+import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
-
-/** 单张海报最多收录的槽位数（防止超长图 OOM 或被社交平台过度压缩） */
-const val POSTER_MAX_SLOTS = 60
-
-/** 最多支持连续生成的系列海报张数 */
-const val POSTER_MAX_PAGES = 4
-
-/** 系列海报总槽位上限（4 张 × 60 件 = 240 件） */
-const val POSTER_MAX_TOTAL_SLOTS = POSTER_MAX_SLOTS * POSTER_MAX_PAGES
-
-/** 将稿件列表按最多 4 页、每页最多 60 件自动均分（避免尾页只剩零星几张） */
-fun splitPosterPages(arts: List<Art>): List<List<Art>> {
-    val capped = arts.take(POSTER_MAX_TOTAL_SLOTS)
-    if (capped.isEmpty()) return emptyList()
-    val pageCount = ((capped.size + POSTER_MAX_SLOTS - 1) / POSTER_MAX_SLOTS).coerceIn(1, POSTER_MAX_PAGES)
-    val base = capped.size / pageCount
-    val rem = capped.size % pageCount
-    val pages = ArrayList<List<Art>>(pageCount)
-    var offset = 0
-    for (p in 0 until pageCount) {
-        val len = base + if (p < rem) 1 else 0
-        pages += capped.subList(offset, offset + len)
-        offset += len
-    }
-    return pages
-}
-
-/** 高清输出宽度（px） */
-const val POSTER_EXPORT_WIDTH = 1080
-
-/** 预览输出宽度（px） */
-const val POSTER_PREVIEW_WIDTH = 540
-
-/** 总高度硬安全线（避免触及部分机型 GPU 纹理 16384px 上限） */
-private const val POSTER_MAX_HEIGHT = 15800
+import kotlin.math.sqrt
 
 enum class PosterStyle(val label: String) {
     Editorial("独立杂志"),
@@ -127,23 +109,25 @@ fun resolvePosterColors(theme: PosterTheme, appPalette: ThemePalette): PosterCol
     )
 }
 
-data class PosterConfig(
+/** 样式与展示项记在本机。标题和时间允许明确留空，只在本次海报里生效。 */
+internal data class PosterOptions(
     val style: PosterStyle = PosterStyle.Editorial,
-    val columns: Int = 2,
     val theme: PosterTheme = PosterTheme.FollowApp,
-    val colors: PosterColors = resolvePosterColors(PosterTheme.WarmPaper, ThemePreset.WarmPaper.palette),
+    val columns: Int = 2,
+    val width: Int = POSTER_EXPORT_WIDTH,
+    val fit: PosterFit = PosterFit.Whole,
+    val mat: PosterMat = PosterMat.Paper,
     val groupByMonth: Boolean = false,
     val showWatermark: Boolean = true,
     val showAvatars: Boolean = true,
     val showRoleNames: Boolean = false,
-    val bigTime: String = "",
-    val title: String = "稿件合集",
-    val avatarFiles: List<File> = emptyList(),
-    val extraAvatarCount: Int = 0,
-    val roleNames: List<String> = emptyList(),
-    val pageIndex: Int = 1,
-    val pageCount: Int = 1,
-    val startItemNumber: Int = 1,
+    val includePets: Boolean = false,
+    val swapDualRoles: Boolean = false,
+    val showCount: Boolean = true,
+    val showDates: Boolean = false,
+    val showCredits: Boolean = false,
+    val time: String? = null,
+    val title: String? = null,
 )
 
 data class PosterHeaderDefaults(
@@ -166,18 +150,17 @@ fun defaultPosterHeader(
     tax: Taxonomy,
     includePets: Boolean = false,
     swapDualRoles: Boolean = false,
+    portrait: (Role) -> File? = { tax.avatarFile(it) },
 ): PosterHeaderDefaults {
-    val capped = arts.take(POSTER_MAX_TOTAL_SLOTS)
-
     // 统计全部出场角色频次；若筛选指定了角色则优先排在最前
     val roleFreq = LinkedHashMap<String, Int>()
-    for (a in capped) {
+    for (a in arts) {
         for (rid in a.roleIds) {
             roleFreq[rid] = (roleFreq[rid] ?: 0) + 1
         }
     }
     val orderedRoleIds = buildList {
-        filter.roleIds.forEach { if (it !in this) add(it) }
+        filter.roleIds.forEach { if (it in roleFreq && it !in this) add(it) }
         roleFreq.entries.sortedByDescending { it.value }.forEach { (id, _) ->
             if (id !in this) add(id)
         }
@@ -190,22 +173,22 @@ fun defaultPosterHeader(
     } else {
         filteredRoles
     }
-    val allAvatars = resolvedRoles.mapNotNull { r -> tax.avatarFile(r)?.takeIf { it.isFile } }
+    val allAvatars = resolvedRoles.mapNotNull { r -> portrait(r)?.takeIf { it.isFile } }
     val shownAvatars = allAvatars.take(5)
     val extraAvatarCount = (allAvatars.size - shownAvatars.size).coerceAtLeast(0)
     val roleNames = resolvedRoles.map { it.name }.filter { it.isNotBlank() }.distinct()
 
-    val parsedDates = capped.mapNotNull { Dates.parse(it.receivedAt) }.sorted()
-    val firstD = parsedDates.firstOrNull()
-    val lastD = parsedDates.lastOrNull()
+    val months = arts.mapNotNull { it.reviewMonth() }
+    val firstD = months.minOrNull()
+    val lastD = months.maxOrNull()
     val sameMonth = firstD != null && lastD != null &&
-        firstD.year == lastD.year && firstD.monthValue == lastD.monthValue
-    val sameYear = firstD != null && lastD != null && firstD.year == lastD.year
+        firstD == lastD
+    val sameYear = firstD != null && lastD != null && firstD / 100 == lastD / 100
 
     val bigTime = when {
-        sameMonth -> "%04d.%02d".format(firstD.year, firstD.monthValue)
-        sameYear -> "%04d".format(firstD.year)
-        firstD != null && lastD != null -> "${firstD.year}–${lastD.year}"
+        sameMonth -> "%04d.%02d".format(Locale.ROOT, firstD / 100, firstD % 100)
+        sameYear -> "%04d".format(Locale.ROOT, firstD / 100)
+        firstD != null && lastD != null -> "${firstD / 100}–${lastD / 100}"
         else -> "ARCHIVE"
     }
 
@@ -228,609 +211,629 @@ fun defaultPosterHeader(
     )
 }
 
-private data class PosterItem(
-    val art: Art,
-    val file: File,
-    val aspectHOverW: Float,
-    val monthKey: String,
-    val monthTitle: String,
-)
+internal data class PosterPlan(
+    val lib: Library,
+    val options: PosterOptions,
+    val colors: PosterColors,
+    val header: PosterHeading,
+    val sources: List<PosterPick>,
+    val layout: PosterLayout,
+    val pages: List<PosterPage>,
+    val footers: List<PosterFooter>,
+) {
+    val batchCount: Int get() = (pages.size + POSTER_MAX_PAGES - 1) / POSTER_MAX_PAGES
+}
 
-private data class PlacedTile(
-    val index: Int,
-    val item: PosterItem,
-    val rect: RectF,
-    val imgRect: RectF,
-)
+internal data class PosterRender(val bitmap: Bitmap, val fallbackCount: Int, val missing: List<Int>)
 
-private data class MonthBanner(
-    val title: String,
-    val countText: String,
-    val y: Float,
-)
-
-/**
- * 后台离屏 Canvas 渲染 3 套高海报感瀑布流长图（独立杂志 / 拍立得 / 美术馆）。
- * 强制只画每个槽位的主图，无标题/金额/角标；逐张降采样解码并立即 recycle，避免 OOM。
- */
-suspend fun renderPosterBitmap(
-    arts: List<Art>,
-    lib: Library,
-    config: PosterConfig,
-    outputWidth: Int = POSTER_EXPORT_WIDTH,
-    onProgress: ((done: Int, total: Int) -> Unit)? = null,
-): Bitmap? = withContext(Dispatchers.Default) {
-    val capped = arts.take(POSTER_MAX_TOTAL_SLOTS)
-    if (capped.isEmpty()) return@withContext null
-
-    val scale = outputWidth / 1080f
-    val maxH = (POSTER_MAX_HEIGHT * scale).roundToInt().coerceAtLeast(1200)
-    val cols = config.columns.coerceIn(2, 4)
-    val pad = when (config.style) {
-        PosterStyle.Museum -> 66f * scale
-        else -> 54f * scale
+private fun typeset(
+    text: String, width: Float, size: Float, color: Int, bold: Boolean = false,
+    serif: Boolean = false, center: Boolean = false, minimum: Float = size,
+): StaticLayout? {
+    if (text.isBlank()) return null
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        this.color = color
+        typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        textSize = size
     }
-    val gap = when (config.style) {
-        PosterStyle.Polaroid -> 26f * scale
-        else -> 24f * scale
-    }
-    val colW = (outputWidth - pad * 2f - gap * (cols - 1)) / cols
+    val measured = paint.measureText(text)
+    if (measured > width && minimum < size) paint.textSize = max(minimum, size * (width - 2) / measured)
+    return StaticLayout.Builder.obtain(text, 0, text.length, paint, width.toInt())
+        .setAlignment(if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
+        .setIncludePad(true).setLineSpacing(0f, 1.04f)
+        .setBreakStrategy(LineBreaker.BREAK_STRATEGY_HIGH_QUALITY)
+        .build()
+}
 
-    val items = ArrayList<PosterItem>(capped.size)
-    for (art in capped) {
+private fun StaticLayout.drawAt(canvas: Canvas, x: Float, y: Float) {
+    canvas.withTranslation(x, y) { this@drawAt.draw(this) }
+}
+
+/** 刊头先排文字再定高，头像占位与实际头像栈同宽。所有坐标均使用同一份设计稿。 */
+internal class PosterHeading(
+    private val config: PosterOptions,
+    private val th: PosterColors,
+    private val info: PosterHeaderDefaults,
+    private val pad: Float,
+) {
+    private val editorial = config.style == PosterStyle.Editorial
+    private val museum = config.style == PosterStyle.Museum
+    private val avatars = if (config.showAvatars) info.avatarFiles else emptyList()
+    private val extra = info.extraAvatarCount
+    private val reserve = when {
+        editorial || avatars.isEmpty() -> 0f
+        avatars.size == 1 -> 206f
+        avatars.size == 2 && extra == 0 -> 344f
+        else -> avatarStackWidth(avatars.size, extra, 72f) + 40f
+    }
+    private val full = POSTER_DESIGN_WIDTH - pad * 2
+    private val time = typeset(info.bigTime, full - reserve, if (editorial) 138f else 120f,
+        if (config.style == PosterStyle.Polaroid) th.accent else th.paper, bold = true, serif = true,
+        center = editorial, minimum = 58f)
+    private val title = typeset(info.title, full - reserve, 42f, if (museum) th.accent else th.paper,
+        bold = true, center = editorial, minimum = 34f)
+    private val roles = if (config.showRoleNames) typeset(info.roleNames.joinToString("  ·  "), full, 26f, th.muted,
+        center = editorial) else null
+    private val avatarHeight = if (avatars.isEmpty()) 0f else if (editorial) 100f else 186f
+    private val start = when {
+        editorial -> 112f
+        museum -> 106f
+        else -> 62f
+    }
+    private val titleTop = start + (time?.height ?: 0) + (if (editorial) avatarHeight else 0f)
+    private val roleTop = max(titleTop + (title?.height ?: 0), start + avatarHeight) + if (roles != null) 12f else 0f
+    val height = roleTop + (roles?.height ?: 0) + if (editorial || museum) 68f else 42f
+
+    fun draw(canvas: Canvas, index: Int, count: Int) {
+        val w = POSTER_DESIGN_WIDTH
+        val fine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = th.line; strokeWidth = 1.5f }
+        val strong = Paint(fine).apply { color = th.paper; strokeWidth = 2.5f }
+        val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (museum) th.accent else th.muted
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = .13f
+        }
+        if (editorial) {
+            canvas.drawLine(pad, 48f, w - pad, 48f, strong)
+            canvas.drawText("GAOCANG ARCHIVE", pad, 78f, caption)
+            canvas.drawLine(pad, 94f, w - pad, 94f, fine)
+            canvas.drawLine(pad, height - 35f, w - pad, height - 35f, strong)
+            canvas.drawLine(pad, height - 27f, w - pad, height - 27f, fine)
+        } else if (museum) {
+            canvas.drawText("EXHIBITION  /  ARCHIVE", pad, 85f, caption)
+            val y = height - 38f
+            fine.color = withAlpha(th.accent, 145)
+            canvas.drawLine(pad, y, w / 2 - 22f, y, fine)
+            canvas.drawLine(w / 2 + 22f, y, w - pad, y, fine)
+            canvas.withRotation(45f, w / 2, y) {
+                drawRect(w / 2 - 6, y - 6, w / 2 + 6, y + 6, caption)
+            }
+        }
+        if (count > 1) {
+            caption.textAlign = Paint.Align.RIGHT
+            val y = if (editorial) 78f else if (museum) 85f else 45f
+            canvas.drawText("PART %02d / %02d".format(Locale.ROOT, index + 1, count), w - pad, y, caption)
+        }
+        time?.drawAt(canvas, pad, start)
+        title?.drawAt(canvas, pad, titleTop)
+        roles?.drawAt(canvas, pad, roleTop)
+        if (avatars.isEmpty()) return
+        val cy = start + (roleTop - start) / 2
+        when {
+            editorial -> drawAvatarStack(canvas, avatars, extra, w / 2, titleTop - 50f, 76f, th)
+            avatars.size > 2 || extra != 0 -> {
+                val stackWidth = avatarStackWidth(avatars.size, extra, 72f)
+                drawAvatarStack(canvas, avatars, extra, w - pad - stackWidth / 2, cy, 72f, th)
+            }
+            museum -> {
+                val size = if (avatars.size == 1) 144f else 128f
+                avatars.forEachIndexed { i, file ->
+                    val x = w - pad - size - 10f - (avatars.lastIndex - i) * (size + 32f)
+                    val ring = Paint(fine).apply { style = Paint.Style.STROKE }
+                    canvas.drawOval(x - 9f, cy - size / 2 - 9f, x + size + 9f, cy + size / 2 + 9f, ring)
+                    drawCircleAvatar(canvas, file, x, cy - size / 2, size, th.accent, 4f)
+                }
+            }
+            else -> {
+                val size = if (avatars.size == 1) 134f else 112f
+                avatars.forEachIndexed { i, file ->
+                    val x = w - pad - size - 30f - (avatars.lastIndex - i) * (size + 40f)
+                    drawTiltedMiniPolaroid(canvas, file, x, cy - (size + 38f) / 2, size, 1f,
+                        if (i == 0) -5f else 5f, th)
+                }
+            }
+        }
+    }
+}
+
+internal class PosterFooter(
+    val details: String,
+    val creditNames: List<String>,
+    private val config: PosterOptions,
+    private val th: PosterColors,
+    private val pad: Float,
+) {
+    private val width = POSTER_DESIGN_WIDTH - 2 * pad
+    private val centeredStyle = config.style != PosterStyle.Editorial
+    private val info = typeset(
+        details, width, 24f, withAlpha(th.paper, if (th.isDark) 216 else 210),
+        bold = true, center = centeredStyle,
+    )
+    private val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        color = withAlpha(th.paper, if (th.isDark) 216 else 208)
+        textSize = 23f
+        typeface = Typeface.DEFAULT
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(if (config.style == PosterStyle.Polaroid) th.accent else th.muted, 155)
+        textSize = 23f
+        typeface = Typeface.DEFAULT
+    }
+    private val museumHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.accent
+        textSize = 19f
+        letterSpacing = 0.18f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
+    private val polaroidHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.accent
+        textSize = 21f
+        letterSpacing = 0.10f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.SERIF
+    }
+    private val editorialMicroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.accent
+        textSize = 17f
+        letterSpacing = 0.16f
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val editorialTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.paper
+        textSize = 22f
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val dotText = "·"
+    private val dotPad = 12f
+    private val dotWidth = dotPaint.measureText(dotText)
+    private val sepWidth = dotWidth + dotPad * 2f
+    private val lineStep = 38f
+    private val creditMaxWidth = when (config.style) {
+        PosterStyle.Editorial -> width * 0.76f
+        PosterStyle.Museum -> width * 0.92f
+        PosterStyle.Polaroid -> width * 0.90f
+    }
+    internal val creditLines: List<List<String>> = if (creditNames.isEmpty()) emptyList() else {
+        val clipped = creditNames.map { raw ->
+            if (namePaint.measureText(raw) <= creditMaxWidth) raw
+            else TextUtils.ellipsize(raw, namePaint, creditMaxWidth, TextUtils.TruncateAt.END).toString()
+        }
+        wrapCreditLines(clipped, creditMaxWidth, sepWidth, namePaint::measureText)
+    }
+
+    // 用字体实际 ascent/descent 算视觉高度，确保上下留白与垂直居中严格对齐。
+    private val nameAscent = -namePaint.fontMetrics.ascent
+    private val nameDescent = namePaint.fontMetrics.descent
+    private val namesVisualHeight = if (creditLines.isEmpty()) 0f
+        else nameAscent + (creditLines.size - 1) * lineStep + nameDescent
+
+    private val editorialLeftStep = 30f
+    private val editorialLeftAscent = -editorialMicroPaint.fontMetrics.ascent
+    private val editorialLeftHeight = editorialLeftAscent + editorialLeftStep + editorialTitlePaint.fontMetrics.descent
+    private val editorialPadV = 34f
+
+    private val museumHeadTopGap = 20f
+    private val museumHeadHeight = -museumHeadPaint.fontMetrics.ascent + museumHeadPaint.fontMetrics.descent
+    private val museumBodyGap = 18f
+
+    private val polaroidHeadTopGap = 28f
+    private val polaroidHeadHeight = -polaroidHeadPaint.fontMetrics.ascent + polaroidHeadPaint.fontMetrics.descent
+    private val polaroidBodyGap = 18f
+
+    private val creditsHeight = if (creditLines.isEmpty()) 0f else when (config.style) {
+        PosterStyle.Editorial -> editorialPadV * 2f + max(editorialLeftHeight, namesVisualHeight)
+        PosterStyle.Museum -> museumHeadTopGap + museumHeadHeight + museumBodyGap + namesVisualHeight
+        PosterStyle.Polaroid -> polaroidHeadTopGap + polaroidHeadHeight + polaroidBodyGap + namesVisualHeight
+    }
+    private val topGap = when {
+        info == null && creditLines.isEmpty() -> 0f
+        info == null && config.style == PosterStyle.Museum -> 42f
+        else -> 36f
+    }
+    private val betweenGap = if (info != null && creditLines.isNotEmpty()) 26f else 0f
+    private val base = when {
+        !config.showWatermark -> when (config.style) {
+            PosterStyle.Museum -> 70f
+            PosterStyle.Editorial -> if (creditLines.isNotEmpty()) 20f else 54f
+            PosterStyle.Polaroid -> 52f
+        }
+        config.style == PosterStyle.Editorial -> if (creditLines.isNotEmpty()) 130f else 166f
+        config.style == PosterStyle.Museum -> if (creditLines.isNotEmpty()) 118f else 128f
+        else -> if (creditLines.isNotEmpty()) 112f else 128f
+    }
+    val height = base + topGap + (info?.height?.toFloat() ?: 0f) + betweenGap + creditsHeight
+
+    fun draw(canvas: Canvas, page: PosterPage) {
+        var y = page.bottom + topGap
+        info?.let {
+            it.drawAt(canvas, pad, y)
+            y += it.height + betweenGap
+        }
+        if (creditLines.isNotEmpty()) drawCredits(canvas, y)
+        if (!config.showWatermark) return
+        if (config.style == PosterStyle.Editorial) {
+            drawEditorialFooter(canvas, POSTER_DESIGN_WIDTH, page.height, pad, 1f, th)
+        } else {
+            val label = if (config.style == PosterStyle.Museum) "GAOCANG GALLERY  ·  CURATED EDITION" else "—  GAOCANG ARCHIVE  —"
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = th.muted
+                textSize = 20f
+                letterSpacing = .14f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.SERIF
+            }
+            canvas.drawText(label, POSTER_DESIGN_WIDTH / 2, page.height - 60f, p)
+        }
+    }
+
+    private fun drawCredits(canvas: Canvas, top: Float) {
+        val centerX = POSTER_DESIGN_WIDTH / 2f
+        when (config.style) {
+            PosterStyle.Museum -> {
+                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(th.accent, 180)
+                    strokeWidth = 2.5f
+                    strokeCap = Paint.Cap.ROUND
+                }
+                canvas.drawLine(centerX - 28f, top, centerX + 28f, top, barPaint)
+                val headBaseline = top + museumHeadTopGap - museumHeadPaint.fontMetrics.ascent
+                canvas.drawText("ARTISTS  ·  画师鸣谢", centerX, headBaseline, museumHeadPaint)
+                val namesFirstBaseline = top + museumHeadTopGap + museumHeadHeight + museumBodyGap + nameAscent
+                creditLines.forEachIndexed { idx, line ->
+                    drawCreditLine(canvas, line, pad, namesFirstBaseline + idx * lineStep, centered = true, centerX = centerX)
+                }
+            }
+            PosterStyle.Editorial -> {
+                val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(th.paper, 195)
+                    strokeWidth = 1.5f
+                }
+                canvas.drawLine(pad, top, POSTER_DESIGN_WIDTH - pad, top, rulePaint)
+                // 左右两栏都在两条分割线之间的区域内垂直居中。
+                val bandCenterY = top + creditsHeight / 2f
+                val leftTop = bandCenterY - editorialLeftHeight / 2f
+                canvas.drawText("CREDITS", pad, leftTop + editorialLeftAscent, editorialMicroPaint)
+                canvas.drawText("画师鸣谢", pad, leftTop + editorialLeftAscent + editorialLeftStep, editorialTitlePaint)
+                val rightX = pad + width * 0.24f
+                val rightFirstBaseline = bandCenterY - namesVisualHeight / 2f + nameAscent
+                creditLines.forEachIndexed { idx, line ->
+                    drawCreditLine(canvas, line, rightX, rightFirstBaseline + idx * lineStep, centered = false, centerX = centerX)
+                }
+            }
+            PosterStyle.Polaroid -> {
+                val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = th.line
+                    strokeWidth = 1.5f
+                    style = Paint.Style.STROKE
+                    pathEffect = DashPathEffect(floatArrayOf(9f, 9f), 0f)
+                }
+                val dashPath = Path().apply {
+                    moveTo(pad, top)
+                    lineTo(POSTER_DESIGN_WIDTH - pad, top)
+                }
+                canvas.drawPath(dashPath, dashPaint)
+                val headBaseline = top + polaroidHeadTopGap - polaroidHeadPaint.fontMetrics.ascent
+                canvas.drawText("Thanks to  ·  画师鸣谢", centerX, headBaseline, polaroidHeadPaint)
+                val namesFirstBaseline = top + polaroidHeadTopGap + polaroidHeadHeight + polaroidBodyGap + nameAscent
+                creditLines.forEachIndexed { idx, line ->
+                    drawCreditLine(canvas, line, pad, namesFirstBaseline + idx * lineStep, centered = true, centerX = centerX)
+                }
+            }
+        }
+    }
+
+    private fun drawCreditLine(
+        canvas: Canvas,
+        line: List<String>,
+        leftX: Float,
+        baselineY: Float,
+        centered: Boolean,
+        centerX: Float,
+    ) {
+        var total = 0f
+        for (i in line.indices) {
+            if (i > 0) total += sepWidth
+            total += namePaint.measureText(line[i])
+        }
+        var x = if (centered) centerX - total / 2f else leftX
+        for (i in line.indices) {
+            if (i > 0) {
+                x += dotPad
+                canvas.drawText(dotText, x, baselineY, dotPaint)
+                x += dotWidth + dotPad
+            }
+            canvas.drawText(line[i], x, baselineY, namePaint)
+            x += namePaint.measureText(line[i])
+        }
+    }
+}
+
+internal fun posterDetails(picks: List<PosterPick>, config: PosterOptions): String = buildList {
+    if (config.showCount) add("共 ${picks.size} 件")
+    if (config.showDates) {
+        val dates = picks.mapNotNull { item ->
+            item.art.receivedAt?.takeIf { Dates.sortKey(it) != Long.MIN_VALUE }?.trim()?.take(10)?.replace('-', '.')
+        }
+        val first = dates.minOrNull()
+        val last = dates.maxOrNull()
+        if (first != null && last != null) add(if (first == last) first else "$first — $last")
+    }
+}.joinToString("    /    ")
+
+internal fun posterCreditNames(picks: List<PosterPick>, names: VaultNames): List<String> =
+    picks.flatMap { it.art.allArtistIds }.distinct().mapNotNull(names::artistName).filter { it.isNotBlank() }
+
+/** 按画师名逐词测宽折行，保证分隔圆点只出现在同行名字之间，绝不悬挂在行尾。 */
+internal fun wrapCreditLines(
+    names: List<String>,
+    maxWidth: Float,
+    sepWidth: Float,
+    measure: (String) -> Float,
+): List<List<String>> {
+    if (names.isEmpty()) return emptyList()
+    val lines = ArrayList<List<String>>()
+    var current = ArrayList<String>()
+    var currentWidth = 0f
+    for (name in names) {
+        val w = measure(name)
+        if (current.isEmpty()) {
+            current.add(name)
+            currentWidth = w
+        } else if (currentWidth + sepWidth + w <= maxWidth) {
+            current.add(name)
+            currentWidth += sepWidth + w
+        } else {
+            lines.add(current)
+            current = arrayListOf(name)
+            currentWidth = w
+        }
+    }
+    if (current.isNotEmpty()) lines.add(current)
+    return lines
+}
+
+/** 由本机堆上限约束单张工作位图。额外保留解码、画布、预览缓存和应用其余页面的空间。 */
+internal fun posterHeightLimit(width: Int, heap: Long = Runtime.getRuntime().maxMemory()): Int {
+    val budget = min(112L * 1024 * 1024, heap / 3)
+    return min(POSTER_MAX_HEIGHT.toLong(), budget / (width * 4L)).toInt()
+}
+
+internal suspend fun preparePoster(
+    selected: List<PosterPick>, lib: Library, names: VaultNames,
+    options: PosterOptions, colors: PosterColors, header: PosterHeaderDefaults,
+): PosterPlan = withContext(Dispatchers.Default) {
+    require(selected.isNotEmpty()) { "请先选择要收录的稿件" }
+    // 正常版本自带宽高。调列数或换模板时，不为全年的每件稿反复访问原图目录。
+    val ratios = selected.map { pick ->
         coroutineContext.ensureActive()
-        val v = art.primary ?: continue
-        val file = lib.thumb(v).takeIf { it.isFile } ?: lib.blob(v)?.takeIf { it.isFile } ?: continue
-        val ratio = readAspectHOverW(file, v)
-        val dt = Dates.parse(art.receivedAt)
-        val mKey = dt?.let { "%04d-%02d".format(it.year, it.monthValue) } ?: "unknown"
-        val mTitle = dt?.let { "%02d %s · %04d".format(it.monthValue, MONTH_EN[it.monthValue - 1], it.year) } ?: "日期未知"
-        items += PosterItem(
-            art = art,
-            file = file,
-            aspectHOverW = ratio.coerceIn(0.55f, 2.0f),
-            monthKey = mKey,
-            monthTitle = mTitle,
-        )
+        val version = pick.version
+        PosterRatio(pick.month, if (version == null) 1f else readAspectHOverW(lib, version))
     }
-    if (items.isEmpty()) return@withContext null
-
-    val activeAvatars = if (config.showAvatars) config.avatarFiles.filter { it.isFile } else emptyList()
-    val hasAvatars = activeAvatars.isNotEmpty()
-    val roleNameLine = if (config.showRoleNames && config.roleNames.isNotEmpty()) {
-        val shown = config.roleNames.take(5).joinToString(" · ")
-        if (config.roleNames.size > 5) "$shown 等" else shown
-    } else ""
-    val hasRoleNameLine = roleNameLine.isNotEmpty()
-
-    val headerH = when (config.style) {
-        PosterStyle.Editorial -> {
-            var h = 110f * scale // top masthead bar
-            if (config.bigTime.isNotBlank()) h += 164f * scale
-            if (hasAvatars || config.title.isNotBlank()) {
-                h += if (activeAvatars.size >= 2) 156f * scale else 96f * scale
-            }
-            if (hasRoleNameLine) h += 42f * scale
-            h + 64f * scale
-        }
-        PosterStyle.Polaroid -> {
-            var h = 290f * scale
-            if (hasRoleNameLine) h += 42f * scale
-            h
-        }
-        PosterStyle.Museum -> {
-            var h = 344f * scale
-            if (hasRoleNameLine) h += 42f * scale
-            h
-        }
+    val pad = if (options.style == PosterStyle.Museum) 66f else 54f
+    val heading = PosterHeading(options, colors, header, pad)
+    val layout = PosterLayout(options.columns, options.style, options.fit, options.groupByMonth,
+        options.width, heading.height, posterHeightLimit(options.width))
+    val details = posterDetails(selected, options)
+    val footers = mutableMapOf<List<String>, PosterFooter>()
+    fun footer(start: Int, end: Int): PosterFooter {
+        val creditNames = if (options.showCredits) posterCreditNames(selected.subList(start, end), names) else emptyList()
+        return footers.getOrPut(creditNames) { PosterFooter(details, creditNames, options, colors, pad) }
     }
-
-    val monthBannerH = 78f * scale
-    val footerH = if (config.showWatermark) {
-        when (config.style) {
-            PosterStyle.Editorial -> 166f * scale
-            PosterStyle.Museum -> 160f * scale
-            PosterStyle.Polaroid -> 136f * scale
-        }
-    } else {
-        when (config.style) {
-            PosterStyle.Museum -> 76f * scale
-            else -> 58f * scale
-        }
+    val pages = layout.pages(ratios) { start, end ->
+        coroutineContext.ensureActive()
+        footer(start, end).height
     }
+    PosterPlan(lib, options, colors, heading, selected, layout, pages, pages.map { footer(it.start, it.end) })
+}
 
-    val polaroidSide = 14f * scale
-    val polaroidChin = 46f * scale
-    val placements = ArrayList<PlacedTile>(items.size)
-    val banners = ArrayList<MonthBanner>()
-    var curY = headerH
-    var globalIdx = 0
-
-    fun layoutMasonry(chunk: List<PosterItem>, startY: Float): Float {
-        val colY = FloatArray(cols) { startY }
-        for (item in chunk) {
-            var bestCol = 0
-            for (c in 1 until cols) {
-                if (colY[c] < colY[bestCol]) bestCol = c
-            }
-            val x = pad + bestCol * (colW + gap)
-            val y = colY[bestCol]
-            if (config.style == PosterStyle.Polaroid) {
-                val imgW = (colW - polaroidSide * 2f).coerceAtLeast(24f)
-                val imgH = imgW * item.aspectHOverW
-                val cardH = polaroidSide + imgH + polaroidChin
-                if (y + cardH + footerH > maxH) continue
-                val cardRect = RectF(x, y, x + colW, y + cardH)
-                val imgRect = RectF(x + polaroidSide, y + polaroidSide, x + polaroidSide + imgW, y + polaroidSide + imgH)
-                placements += PlacedTile(globalIdx++, item, cardRect, imgRect)
-                colY[bestCol] = y + cardH + gap
-            } else {
-                val h = colW * item.aspectHOverW
-                if (y + h + footerH > maxH) continue
-                val rect = RectF(x, y, x + colW, y + h)
-                placements += PlacedTile(globalIdx++, item, rect, rect)
-                colY[bestCol] = y + h + gap
-            }
-        }
-        val deepest = colY.maxOrNull() ?: startY
-        return if (deepest > startY) deepest - gap else startY
+private fun drawMonths(canvas: Canvas, page: PosterPage, layout: PosterLayout, th: PosterColors) {
+    val monthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.paper
+        textSize = 31f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
-
-    if (config.groupByMonth) {
-        var i = 0
-        while (i < items.size) {
-            val key = items[i].monthKey
-            var j = i
-            while (j < items.size && items[j].monthKey == key) j++
-            val group = items.subList(i, j)
-            if (curY + monthBannerH + colW * 0.6f + footerH > maxH) break
-            banners += MonthBanner(items[i].monthTitle, "${group.size} 件", curY)
-            curY += monthBannerH
-            curY = layoutMasonry(group, curY) + 32f * scale
-            i = j
-        }
-        if (banners.isNotEmpty()) curY -= 32f * scale
-    } else {
-        curY = layoutMasonry(items, curY)
-    }
-
-    val totalH = (curY + footerH).roundToInt().coerceIn((420 * scale).roundToInt(), maxH)
-
-    val out = Bitmap.createBitmap(outputWidth, totalH, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(out)
-    val th = config.colors
-    canvas.drawColor(th.bg)
-
-    // 铺一层极克制的纸张/胶片微颗粒（消除平涂数码感）
-    drawSubtleGrain(canvas, outputWidth, totalH, if (th.isDark) 7 else 9)
-
-    // 外框装饰（美术馆模板独有）
-    if (config.style == PosterStyle.Museum) {
-        drawMuseumFrame(canvas, outputWidth.toFloat(), totalH.toFloat(), scale, th.accent)
-    }
-
-    // 绘制各模板专属刊头
-    when (config.style) {
-        PosterStyle.Editorial -> drawEditorialHeader(
-            canvas, outputWidth.toFloat(), pad, headerH, scale, th,
-            config.bigTime, config.title, activeAvatars, config.extraAvatarCount, roleNameLine,
-            config.pageIndex, config.pageCount,
-        )
-        PosterStyle.Polaroid -> drawPolaroidHeader(
-            canvas, outputWidth.toFloat(), pad, scale, th,
-            config.bigTime, config.title, activeAvatars, config.extraAvatarCount, roleNameLine,
-        )
-        PosterStyle.Museum -> drawMuseumHeader(
-            canvas, outputWidth.toFloat(), pad, headerH, scale, th,
-            config.bigTime, config.title, activeAvatars, config.extraAvatarCount, roleNameLine,
-            config.pageIndex, config.pageCount,
-        )
-    }
-
-    // 月份分隔标头
-    if (banners.isNotEmpty()) {
-        val pMonth = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.paper
-            textSize = 30f * scale
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        }
-        val pCnt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.muted
-            textSize = 22f * scale
-        }
-        val pRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.line
-            strokeWidth = 1.5f * scale
-        }
-        for (b in banners) {
-            val baseY = b.y + 40f * scale
-            canvas.drawText(b.title, pad, baseY, pMonth)
-            val mw = pMonth.measureText(b.title)
-            canvas.drawText(b.countText, pad + mw + 16f * scale, baseY - 1f * scale, pCnt)
-            canvas.drawLine(pad, b.y + 58f * scale, outputWidth - pad, b.y + 58f * scale, pRule)
-        }
-    }
-
-    // 逐格绘制瀑布流主图（画完即 recycle，零 OOM）
-    val cornerR = when (config.style) {
-        PosterStyle.Editorial -> 9f * scale
-        PosterStyle.Polaroid -> 5f * scale
-        PosterStyle.Museum -> 11f * scale
-    }
-    val pShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (config.style == PosterStyle.Polaroid) 0xFFFFFDFA.toInt() else th.card
-        val shadowCol = if (th.isDark) 0x80000000.toInt() else 0x261C1814
-        setShadowLayer(14f * scale, 0f, 7f * scale, shadowCol)
-    }
-    val pCardBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = th.card }
-    val pBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = when (config.style) {
-            PosterStyle.Editorial -> if (th.isDark) 0x26FFFFFF else 0xB3FFFFFF.toInt()
-            PosterStyle.Polaroid -> 0x16000000
-            PosterStyle.Museum -> withAlpha(th.accent, 72)
-        }
-        style = Paint.Style.STROKE
-        strokeWidth = 2f * scale
-    }
-    val pImg = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    val pPolNum = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFA59C90.toInt()
-        textSize = 18f * scale
-        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = th.muted
+        textSize = 23f
         textAlign = Paint.Align.RIGHT
     }
-    val path = Path()
-    val totalTiles = placements.size
+    val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = th.line; strokeWidth = 1.5f }
+    for (month in page.months) {
+        val label = month.key?.let { key ->
+            "%02d  %s  /  %04d".format(Locale.ROOT, key % 100, MONTH_EN[key % 100 - 1], key / 100)
+        } ?: "日期未记"
+        val end = POSTER_DESIGN_WIDTH - layout.pad
+        canvas.drawText(label, layout.pad, month.y + 39f, monthPaint)
+        canvas.drawText("${month.count} 件", end, month.y + 39f, countPaint)
+        canvas.drawLine(layout.pad, month.y + 57f, end, month.y + 57f, line)
+    }
+}
 
-    for ((idx, tile) in placements.withIndex()) {
+/** 逐格解码，渲染完成后才交出整页。预览用缩略图，导出按实际画格尺寸从原图降采样。 */
+internal suspend fun renderPosterPage(
+    plan: PosterPlan,
+    pageIndex: Int,
+    preview: Boolean,
+): PosterRender {
+    val options = plan.options
+    val page = plan.pages[pageIndex]
+    val width = if (preview) posterPreviewWidth(page.height) else options.width
+    val scale = width / POSTER_DESIGN_WIDTH
+    val layout = plan.layout
+    val th = plan.colors
+    val height = ceil(page.height * scale).toInt()
+    require(height in 1..POSTER_MAX_HEIGHT)
+    val out = createBitmap(width, height)
+    try {
+        val canvas = Canvas(out)
+        canvas.drawColor(th.bg)
+        drawSubtleGrain(canvas, width, height, if (th.isDark) 7 else 9)
+        canvas.scale(scale, scale)
+        val polaroid = options.style == PosterStyle.Polaroid
+        if (options.style == PosterStyle.Museum) drawMuseumFrame(canvas, POSTER_DESIGN_WIDTH, page.height, 1f, th.accent)
+        plan.header.draw(canvas, pageIndex, plan.pages.size)
+        drawMonths(canvas, page, layout, th)
+        val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (polaroid && !th.isDark) 0xFFFFFDFA.toInt() else th.card
+            setShadowLayer(12f, 0f, 6f, if (th.isDark) 0x77000000 else 0x241C1814)
+        }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (options.style == PosterStyle.Museum) withAlpha(th.accent, 75) else th.border
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = th.muted
+            textSize = 20f
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+        }
+        val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val mat = Paint()
+        val path = Path()
+        val missing = arrayListOf<Int>()
+        var fallback = 0
+        for (cell in page.cells) {
+            coroutineContext.ensureActive()
+            val source = plan.sources[cell.index]
+            val card = RectF(cell.x, cell.y, cell.x + cell.width, cell.y + cell.height)
+            val target = RectF(card.left + layout.frame, card.top + layout.frame, card.right - layout.frame, card.bottom - layout.chin)
+            val reqW = ceil(target.width() * scale).toInt()
+            val reqH = ceil(target.height() * scale).toInt()
+            val whole = options.fit == PosterFit.Whole
+            val bitmap = source.version?.let { ver ->
+                fun original() = plan.lib.blob(ver)?.let { decodeSampledBitmap(it, reqW, reqH, whole) }
+                fun thumbnail() = decodeSampledBitmap(plan.lib.thumb(ver), reqW, reqH, whole)
+                if (preview) thumbnail() ?: original() else original() ?: thumbnail()?.also { fallback++ }
+            }
+            try {
+                val radius = if (polaroid) 5f else 9f
+                canvas.drawRoundRect(card, radius, radius, frame)
+                canvas.withSave {
+                    if (polaroid) canvas.clipRect(target) else {
+                        path.reset()
+                        path.addRoundRect(target, radius, radius, Path.Direction.CW)
+                        canvas.clipPath(path)
+                    }
+                    mat.color = when (options.mat) {
+                        PosterMat.Paper -> if (polaroid) th.bg else th.card
+                        PosterMat.Light -> 0xFFF7F6F3.toInt()
+                        PosterMat.Dark -> 0xFF252628.toInt()
+                    }
+                    canvas.drawRect(target, mat)
+                    if (bitmap == null) {
+                        missing += cell.index + 1
+                        val label = Paint(number).apply {
+                            textAlign = Paint.Align.CENTER
+                            textSize = 23f
+                            color = if (options.mat == PosterMat.Dark) 0xFFFFFFFF.toInt() else th.muted
+                        }
+                        canvas.drawText("第 ${cell.index + 1} 件不可用", target.centerX(), target.centerY(), label)
+                    } else {
+                        drawFitted(canvas, bitmap, target, imagePaint, whole)
+                    }
+                }
+                if (polaroid) {
+                    canvas.drawRect(target, border)
+                    canvas.drawText("No.%02d".format(Locale.ROOT, cell.index + 1), target.right, card.bottom - 15f, number)
+                } else canvas.drawRoundRect(card, radius, radius, border)
+            } finally {
+                bitmap?.recycle()
+            }
+        }
         coroutineContext.ensureActive()
-        val cardRect = tile.rect
-        val imgRect = tile.imgRect
-        val tw = imgRect.width().roundToInt().coerceAtLeast(1)
-        val thPx = imgRect.height().roundToInt().coerceAtLeast(1)
-        val bmp = decodeSampledBitmap(tile.item.file, tw, thPx)
-
-        // 先画带柔影的卡片底板
-        canvas.drawRoundRect(cardRect, cornerR, cornerR, pShadow)
-
-        // 再裁剪并画主图
-        val save = canvas.save()
-        path.reset()
-        if (config.style == PosterStyle.Polaroid) {
-            path.addRect(imgRect, Path.Direction.CW)
-        } else {
-            path.addRoundRect(imgRect, cornerR, cornerR, Path.Direction.CW)
-        }
-        canvas.clipPath(path)
-        canvas.drawRect(imgRect, pCardBg)
-        if (bmp != null) {
-            drawCenterCrop(canvas, bmp, imgRect, pImg)
-            bmp.recycle()
-        }
-        canvas.restoreToCount(save)
-
-        if (config.style == PosterStyle.Polaroid) {
-            canvas.drawRect(imgRect, pBorder)
-            val num = "No.%02d".format(config.startItemNumber + tile.index)
-            canvas.drawText(num, cardRect.right - polaroidSide, cardRect.bottom - 15f * scale, pPolNum)
-        } else {
-            canvas.drawRoundRect(cardRect, cornerR, cornerR, pBorder)
-        }
-        onProgress?.invoke(idx + 1, totalTiles)
-    }
-
-    // 页脚落款
-    if (config.showWatermark) {
-        when (config.style) {
-            PosterStyle.Editorial -> drawEditorialFooter(canvas, outputWidth.toFloat(), totalH.toFloat(), pad, scale, th)
-            PosterStyle.Polaroid -> {
-                val pFoot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = th.muted
-                    textSize = 20f * scale
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                    letterSpacing = 0.16f
-                    textAlign = Paint.Align.CENTER
-                }
-                val footTxt = if (config.pageCount > 1) {
-                    "—  GAOCANG ARCHIVE  ·  %02d / %02d  —".format(config.pageIndex, config.pageCount)
-                } else {
-                    "—  GAOCANG ARCHIVE  —"
-                }
-                canvas.drawText(footTxt, outputWidth / 2f, totalH - 54f * scale, pFoot)
-            }
-            PosterStyle.Museum -> {
-                val fy = totalH - 92f * scale
-                val pRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = withAlpha(th.accent, 110)
-                    strokeWidth = 1.5f * scale
-                }
-                canvas.drawLine(pad, fy - 18f * scale, outputWidth - pad, fy - 18f * scale, pRule)
-                val pFoot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = th.muted
-                    textSize = 19f * scale
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                    letterSpacing = 0.18f
-                    textAlign = Paint.Align.CENTER
-                }
-                canvas.drawText("GAOCANG GALLERY · CURATED EDITION", outputWidth / 2f, fy + 16f * scale, pFoot)
-            }
-        }
-    }
-
-    out
-}
-
-private fun drawEditorialHeader(
-    canvas: Canvas,
-    w: Float,
-    pad: Float,
-    headerH: Float,
-    scale: Float,
-    th: PosterColors,
-    bigTime: String,
-    title: String,
-    avatars: List<File>,
-    extraAvatars: Int,
-    roleNameLine: String,
-    pageIndex: Int,
-    pageCount: Int,
-) {
-    // 顶部双细线杂志刊头栏
-    val pTopLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = withAlpha(th.paper, 210)
-        strokeWidth = 2.5f * scale
-    }
-    val pHairLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = th.line
-        strokeWidth = 1.5f * scale
-    }
-    canvas.drawLine(pad, 48f * scale, w - pad, 48f * scale, pTopLine)
-
-    val pMicro = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = th.muted
-        textSize = 18f * scale
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        letterSpacing = 0.16f
-    }
-    canvas.drawText("GAOCANG ARCHIVE", pad, 76f * scale, pMicro)
-    val rightMicro = Paint(pMicro).apply { textAlign = Paint.Align.RIGHT }
-    val rightTag = if (pageCount > 1) "PART %02d / %02d".format(pageIndex, pageCount) else "COLLECTION"
-    canvas.drawText(rightTag, w - pad, 76f * scale, rightMicro)
-    canvas.drawLine(pad, 92f * scale, w - pad, 92f * scale, pHairLine)
-
-    var cy = 104f * scale
-    if (bigTime.isNotBlank()) {
-        val pYear = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.paper
-            textSize = 148f * scale
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val fitText = ellipsize(bigTime, pYear, w - pad * 2f)
-        canvas.drawText(fitText, w / 2f, cy + 132f * scale, pYear)
-        cy += 164f * scale
-    }
-
-    val pTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = th.paper
-        textSize = 40f * scale
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-
-    if (avatars.size == 1 && title.isNotBlank()) {
-        // 单角色：头像 + 标题并排居中
-        val avSize = 72f * scale
-        val gap = 20f * scale
-        val maxTw = w - pad * 2f - avSize - gap
-        val tStr = ellipsize(title, pTitle, maxTw)
-        val tw = pTitle.measureText(tStr)
-        val startX = (w - (avSize + gap + tw)) / 2f
-        drawCircleAvatar(canvas, avatars.first(), startX, cy + 6f * scale, avSize, th.accent, 4f * scale)
-        canvas.drawText(tStr, startX + avSize + gap, cy + 56f * scale, pTitle)
-        cy += 96f * scale
-    } else {
-        // 多角色头像栈 或 纯标题：上下居中叠排
-        if (avatars.isNotEmpty()) {
-            val avSize = 74f * scale
-            drawAvatarStack(canvas, avatars, extraAvatars, w / 2f, cy + avSize / 2f + 4f * scale, avSize, th)
-            cy += avSize + 24f * scale
-        }
-        if (title.isNotBlank()) {
-            pTitle.textAlign = Paint.Align.CENTER
-            canvas.drawText(ellipsize(title, pTitle, w - pad * 2f), w / 2f, cy + 40f * scale, pTitle)
-            cy += 60f * scale
-        }
-    }
-
-    if (roleNameLine.isNotEmpty()) {
-        val pRoles = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.muted
-            textSize = 22f * scale
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(ellipsize(roleNameLine, pRoles, w - pad * 2f), w / 2f, cy + 28f * scale, pRoles)
-    }
-
-    // 底部双线收口
-    canvas.drawLine(pad, headerH - 34f * scale, w - pad, headerH - 34f * scale, pTopLine)
-    canvas.drawLine(pad, headerH - 26f * scale, w - pad, headerH - 26f * scale, pHairLine)
-}
-
-private fun drawPolaroidHeader(
-    canvas: Canvas,
-    w: Float,
-    pad: Float,
-    scale: Float,
-    th: PosterColors,
-    bigTime: String,
-    title: String,
-    avatars: List<File>,
-    extraAvatars: Int,
-    roleNameLine: String,
-) {
-    val rightReserve = when {
-        avatars.isEmpty() -> 0f
-        avatars.size == 1 -> 210f * scale
-        avatars.size == 2 && extraAvatars == 0 -> 320f * scale
-        else -> 280f * scale
-    }
-    val maxLeftW = (w - pad * 2f - rightReserve).coerceAtLeast(200f * scale)
-
-    var cy = 62f * scale
-    if (bigTime.isNotBlank()) {
-        val pYear = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.accent
-            textSize = 116f * scale
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        }
-        canvas.drawText(ellipsize(bigTime, pYear, maxLeftW), pad, cy + 96f * scale, pYear)
-        cy += 126f * scale
-    }
-    if (title.isNotBlank()) {
-        val pTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.paper
-            textSize = 38f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText(ellipsize(title, pTitle, maxLeftW), pad + 4f * scale, cy + 40f * scale, pTitle)
-        cy += 56f * scale
-    }
-    if (roleNameLine.isNotEmpty()) {
-        val pRoles = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.muted
-            textSize = 22f * scale
-        }
-        canvas.drawText(ellipsize(roleNameLine, pRoles, maxLeftW), pad + 4f * scale, cy + 26f * scale, pRoles)
-    }
-
-    // 右上角：1人单枚倾斜拍立得；2人对称微倾双拍立得（左右可选）；3人起退出拍立得改为圆形头像栈
-    if (avatars.size == 1) {
-        drawTiltedMiniPolaroid(canvas, avatars.first(), w - pad - 156f * scale, 56f * scale, 140f * scale, scale, angleDeg = -5f)
-    } else if (avatars.size == 2 && extraAvatars == 0) {
-        val imgS = 112f * scale
-        val b = 10f * scale
-        val pw = imgS + b * 2f
-        val rightX = w - pad - pw - 8f * scale
-        val leftX = rightX - pw - 14f * scale
-        drawTiltedMiniPolaroid(canvas, avatars[0], leftX, 68f * scale, imgS, scale, angleDeg = -6.5f)
-        drawTiltedMiniPolaroid(canvas, avatars[1], rightX, 62f * scale, imgS, scale, angleDeg = 6.5f)
-    } else if (avatars.size >= 2) {
-        val avSize = 72f * scale
-        val stackW = avatarStackWidth(avatars.size, extraAvatars, avSize)
-        drawAvatarStack(canvas, avatars, extraAvatars, w - pad - stackW / 2f, 148f * scale, avSize, th)
+        plan.footers[pageIndex].draw(canvas, page)
+        return PosterRender(out, fallback, missing)
+    } catch (failure: Throwable) {
+        out.recycle()
+        throw failure
     }
 }
 
-private fun drawMuseumHeader(
+private fun readAspectHOverW(lib: Library, ver: Ver): Float {
+    if (ver.w > 0 && ver.h > 0) return ver.h.toFloat() / ver.w
+    val file = lib.thumb(ver).takeIf { it.isFile } ?: lib.blob(ver) ?: return 1f
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, opts)
+    return if (opts.outWidth > 0 && opts.outHeight > 0) opts.outHeight.toFloat() / opts.outWidth else 1f
+}
+
+private fun decodeSampledBitmap(file: File, reqW: Int, reqH: Int, whole: Boolean = false): Bitmap? {
+    return try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            val sx = reqW.toDouble() / w
+            val sy = reqH.toDouble() / h
+            val scale = minOf(1.0, if (whole) min(sx, sy) else max(sx, sy), sqrt(6_000_000.0 / w / h))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSize(max(1, ceil(w * scale).toInt()), max(1, ceil(h * scale).toInt()))
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+}
+
+private fun drawFitted(canvas: Canvas, bitmap: Bitmap, dst: RectF, paint: Paint, whole: Boolean) {
+    val sx = dst.width() / bitmap.width
+    val sy = dst.height() / bitmap.height
+    val scale = if (whole) min(sx, sy) else max(sx, sy)
+    val matrix = Matrix().apply {
+        setScale(scale, scale)
+        postTranslate(dst.centerX() - bitmap.width * scale / 2, dst.centerY() - bitmap.height * scale / 2)
+    }
+    canvas.drawBitmap(bitmap, matrix, paint)
+}
+
+private fun drawCenterCrop(canvas: Canvas, bmp: Bitmap, dst: RectF, paint: Paint) =
+    drawFitted(canvas, bmp, dst, paint, whole = false)
+
+// 刊头按 1080 设计，头像至少为最宽导出保留足够的像素。
+private fun decodePosterAvatar(file: File, size: Float): Bitmap? {
+    val pixels = (size * POSTER_EXPORT_WIDTH / POSTER_DESIGN_WIDTH).roundToInt().coerceAtLeast(64)
+    return decodeSampledBitmap(file, pixels, pixels)
+}
+
+private fun drawCircleAvatar(
     canvas: Canvas,
-    w: Float,
-    pad: Float,
-    headerH: Float,
-    scale: Float,
-    th: PosterColors,
-    bigTime: String,
-    title: String,
-    avatars: List<File>,
-    extraAvatars: Int,
-    roleNameLine: String,
-    pageIndex: Int,
-    pageCount: Int,
+    file: File,
+    x: Float,
+    y: Float,
+    size: Float,
+    borderColor: Int,
+    borderWidth: Float,
 ) {
-    val pMicro = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = th.accent
-        textSize = 18f * scale
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        letterSpacing = 0.18f
-    }
-    val microTag = if (pageCount > 1) "EXHIBITION / PART %02d OF %02d".format(pageIndex, pageCount) else "EXHIBITION / ARCHIVE"
-    canvas.drawText(microTag, pad, 88f * scale, pMicro)
-
-    val rightReserve = when {
-        avatars.isEmpty() -> 0f
-        avatars.size == 1 -> 186f * scale
-        avatars.size == 2 && extraAvatars == 0 -> 332f * scale
-        else -> 280f * scale
-    }
-    val maxLeftW = (w - pad * 2f - rightReserve).coerceAtLeast(200f * scale)
-
-    var cy = 104f * scale
-    if (bigTime.isNotBlank()) {
-        val pYear = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.paper
-            textSize = 132f * scale
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    val bmp = decodePosterAvatar(file, size) ?: return
+    val rect = RectF(x, y, x + size, y + size)
+    try {
+        canvas.withClip(Path().apply { addOval(rect, Path.Direction.CW) }) {
+            drawCenterCrop(canvas, bmp, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         }
-        canvas.drawText(ellipsize(bigTime, pYear, maxLeftW), pad, cy + 114f * scale, pYear)
-        cy += 142f * scale
+    } finally {
+        bmp.recycle()
     }
-    if (title.isNotBlank()) {
-        val pTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.accent
-            textSize = 38f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText(ellipsize(title, pTitle, maxLeftW), pad + 2f * scale, cy + 40f * scale, pTitle)
-        cy += 56f * scale
+    val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = borderColor
+        style = Paint.Style.STROKE
+        strokeWidth = borderWidth
     }
-    if (roleNameLine.isNotEmpty()) {
-        val pRoles = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = th.muted
-            textSize = 22f * scale
-        }
-        canvas.drawText(ellipsize(roleNameLine, pRoles, maxLeftW), pad + 2f * scale, cy + 26f * scale, pRoles)
-    }
-
-    if (avatars.size == 1) {
-        val avSize = 144f * scale
-        val ax = w - pad - avSize
-        val ay = 108f * scale
-        val pOuterRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(th.accent, 115)
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * scale
-        }
-        canvas.drawOval(RectF(ax - 11f * scale, ay - 11f * scale, ax + avSize + 11f * scale, ay + avSize + 11f * scale), pOuterRing)
-        drawCircleAvatar(canvas, avatars.first(), ax, ay, avSize, th.accent, 4.5f * scale)
-    } else if (avatars.size == 2 && extraAvatars == 0) {
-        // 双人保持与单人接近的大尺寸双金环徽章，并排留缝不遮挡
-        val avSize = 132f * scale
-        val pairGap = 32f * scale
-        val rightAx = w - pad - avSize - 8f * scale
-        val leftAx = rightAx - avSize - pairGap
-        val ay = 114f * scale
-        val pOuterRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(th.accent, 115)
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * scale
-        }
-        for ((idx, f) in avatars.withIndex()) {
-            val ax = if (idx == 0) leftAx else rightAx
-            canvas.drawOval(RectF(ax - 9f * scale, ay - 9f * scale, ax + avSize + 9f * scale, ay + avSize + 9f * scale), pOuterRing)
-            drawCircleAvatar(canvas, f, ax, ay, avSize, th.accent, 4.2f * scale)
-        }
-    } else if (avatars.size >= 2) {
-        val avSize = 72f * scale
-        val stackW = avatarStackWidth(avatars.size, extraAvatars, avSize)
-        drawAvatarStack(canvas, avatars, extraAvatars, w - pad - stackW / 2f, 178f * scale, avSize, th)
-    }
-
-    // 中心菱形金色分隔线
-    val divY = headerH - 40f * scale
-    val pLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = withAlpha(th.accent, 115)
-        strokeWidth = 1.5f * scale
-    }
-    canvas.drawLine(pad, divY, w / 2f - 20f * scale, divY, pLine)
-    canvas.drawLine(w / 2f + 20f * scale, divY, w - pad, divY, pLine)
-    val diamond = Path().apply {
-        val r = 7f * scale
-        moveTo(w / 2f, divY - r)
-        lineTo(w / 2f + r, divY)
-        lineTo(w / 2f, divY + r)
-        lineTo(w / 2f - r, divY)
-        close()
-    }
-    canvas.drawPath(diamond, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(th.accent, 225) })
+    canvas.drawOval(rect, bp)
 }
 
 private fun drawMuseumFrame(canvas: Canvas, w: Float, h: Float, scale: Float, accentColor: Int) {
@@ -970,46 +973,48 @@ private fun drawTiltedMiniPolaroid(
     y: Float,
     imgSize: Float,
     scale: Float,
-    angleDeg: Float = -5f,
+    angleDeg: Float,
+    palette: PosterColors,
 ) {
     val b = 10f * scale
     val chin = 28f * scale
     val pw = imgSize + b * 2f
     val ph = imgSize + b + chin
-    val save = canvas.save()
-    canvas.rotate(angleDeg, x + pw / 2f, y + ph / 2f)
+    canvas.withRotation(angleDeg, x + pw / 2f, y + ph / 2f) {
+        val pFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (palette.isDark) palette.card else 0xFFFFFDFA.toInt()
+            setShadowLayer(14f * scale, 0f, 8f * scale, 0x331E1812)
+        }
+        canvas.drawRoundRect(RectF(x, y, x + pw, y + ph), 5f * scale, 5f * scale, pFrame)
 
-    val pFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFFDFA.toInt()
-        setShadowLayer(14f * scale, 0f, 8f * scale, 0x331E1812)
+        val imgRect = RectF(x + b, y + b, x + b + imgSize, y + b + imgSize)
+        val bmp = decodePosterAvatar(file, imgSize)
+        if (bmp != null) {
+            try {
+                canvas.withClip(imgRect) {
+                    drawCenterCrop(canvas, bmp, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }
     }
-    canvas.drawRoundRect(RectF(x, y, x + pw, y + ph), 5f * scale, 5f * scale, pFrame)
-
-    val imgRect = RectF(x + b, y + b, x + b + imgSize, y + b + imgSize)
-    val bmp = decodeSampledBitmap(file, imgSize.roundToInt().coerceAtLeast(64), imgSize.roundToInt().coerceAtLeast(64))
-    if (bmp != null) {
-        val s2 = canvas.save()
-        canvas.clipRect(imgRect)
-        drawCenterCrop(canvas, bmp, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        bmp.recycle()
-        canvas.restoreToCount(s2)
-    }
-    canvas.restoreToCount(save)
 
     // 顶部斜贴一截半透明和纸胶带（角度与拍立得对称反向）
-    val tapeSave = canvas.save()
     val tw = (imgSize * 0.44f).coerceAtLeast(44f * scale)
     val th = 19f * scale
     val tx = x + pw / 2f - tw / 2f
     val ty = y - 6f * scale
-    canvas.rotate(if (angleDeg < 0f) 6f else -6f, tx + tw / 2f, ty + th / 2f)
-    canvas.drawRect(tx, ty, tx + tw, ty + th, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xA8D8C6A8.toInt() })
-    canvas.restoreToCount(tapeSave)
+    canvas.withRotation(if (angleDeg < 0f) 6f else -6f, tx + tw / 2f, ty + th / 2f) {
+        drawRect(tx, ty, tx + tw, ty + th, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(palette.accent, if (palette.isDark) 92 else 72)
+        })
+    }
 }
 
 private fun drawSubtleGrain(canvas: Canvas, w: Int, h: Int, maxAlpha: Int) {
     val tileSize = 128
-    val tile = Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
+    val tile = createBitmap(tileSize, tileSize)
     val rng = Random(2026)
     val pixels = IntArray(tileSize * tileSize)
     for (i in pixels.indices) {
@@ -1040,7 +1045,7 @@ suspend fun savePosterToGallery(
     bitmap: Bitmap,
     batchStamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")),
     pageSuffix: String = "",
-): Uri? = withContext(Dispatchers.IO) {
+): Uri = withContext(Dispatchers.IO) {
     val name = "GaoCang_poster_${batchStamp}${pageSuffix}.jpg"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -1049,93 +1054,19 @@ suspend fun savePosterToGallery(
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val resolver = ctx.contentResolver
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw IOException("无法在相册创建图片")
     try {
         resolver.openOutputStream(uri)?.use { out ->
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
-                throw IllegalStateException("Bitmap compress failed")
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)) {
+                throw IOException("海报编码失败")
             }
-        } ?: throw IllegalStateException("Cannot open output stream")
+        } ?: throw IOException("无法写入系统相册")
+        coroutineContext.ensureActive()
         val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-        resolver.update(uri, done, null, null)
+        if (resolver.update(uri, done, null, null) != 1) throw IOException("相册写入未完成")
         uri
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
         runCatching { resolver.delete(uri, null, null) }
-        null
+        throw error
     }
-}
-
-private fun readAspectHOverW(file: File, ver: Ver): Float {
-    if (ver.w > 0 && ver.h > 0) return ver.h.toFloat() / ver.w.toFloat()
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, opts)
-    return if (opts.outWidth > 0 && opts.outHeight > 0) {
-        opts.outHeight.toFloat() / opts.outWidth.toFloat()
-    } else {
-        4f / 3f
-    }
-}
-
-private fun decodeSampledBitmap(file: File, reqW: Int, reqH: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= reqW && bounds.outHeight / (sample * 2) >= reqH) {
-        sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
-}
-
-private fun drawCenterCrop(canvas: Canvas, bmp: Bitmap, dst: RectF, paint: Paint) {
-    val bw = bmp.width.toFloat()
-    val bh = bmp.height.toFloat()
-    if (bw <= 0f || bh <= 0f) return
-    val scale = max(dst.width() / bw, dst.height() / bh)
-    val dx = dst.left + (dst.width() - bw * scale) * 0.5f
-    val dy = dst.top + (dst.height() - bh * scale) * 0.5f
-    val m = Matrix().apply {
-        setScale(scale, scale)
-        postTranslate(dx, dy)
-    }
-    canvas.drawBitmap(bmp, m, paint)
-}
-
-private fun drawCircleAvatar(
-    canvas: Canvas,
-    file: File,
-    x: Float,
-    y: Float,
-    size: Float,
-    borderColor: Int,
-    borderWidth: Float,
-) {
-    val px = size.roundToInt().coerceAtLeast(64)
-    val bmp = decodeSampledBitmap(file, px, px) ?: return
-    val rect = RectF(x, y, x + size, y + size)
-    val save = canvas.save()
-    val clip = Path().apply { addOval(rect, Path.Direction.CW) }
-    canvas.clipPath(clip)
-    drawCenterCrop(canvas, bmp, rect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-    bmp.recycle()
-    canvas.restoreToCount(save)
-    val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = borderColor
-        style = Paint.Style.STROKE
-        strokeWidth = borderWidth
-    }
-    canvas.drawOval(rect, bp)
-}
-
-private fun ellipsize(text: String, paint: Paint, maxW: Float): String {
-    if (maxW <= 0f || paint.measureText(text) <= maxW) return text
-    val ellipsis = "…"
-    val ew = paint.measureText(ellipsis)
-    var end = text.length
-    while (end > 0 && paint.measureText(text, 0, end) + ew > maxW) end--
-    return if (end <= 0) ellipsis else text.substring(0, end) + ellipsis
 }

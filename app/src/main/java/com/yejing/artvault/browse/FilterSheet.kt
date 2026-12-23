@@ -954,7 +954,7 @@ private fun BasicFilterPage(
             HairLine(color = OutlineSoft)
         }
         if (lockFolder) {
-            SettingRow("当前文件夹", value = lockedFolderName)
+            SettingRow("当前文件夹", value = lockedFolderName, horizontalPadding = 0.dp)
         } else {
             SelectRow("文件夹", folderSummary, "不限", folderActive, folderExcludedOnly, onOpenFolders)
         }

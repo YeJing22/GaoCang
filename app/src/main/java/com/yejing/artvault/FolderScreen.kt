@@ -137,8 +137,13 @@ internal fun FolderScreen(
     var confirmDelete by remember(folderId) { mutableStateOf(false) }
 
     val locked = folderId ?: UNSORTED_FOLDER
-    // 非稿件分类锁定 kind = All（非稿件住在这里，万一误塞进普通稿也能看见）
-    val lockedKind = if (folder?.isNonArt == true) KindFilter.All else null
+    // 非稿件分类锁定 kind = All（非稿件住在这里，万一误塞进普通稿也能看见）；未分类按入口锁死稿库/副库
+    val lockedKind = when {
+        folder?.isNonArt == true -> KindFilter.All
+        folderId == null && filter.kind == KindFilter.NonArt -> KindFilter.NonArt
+        folderId == null -> KindFilter.Artwork
+        else -> null
+    }
 
     val mine = remember(arts, folderId) { arts.filter { it.folderId == folderId } }
     // 筛选 + 排序：和稿库同一条路径（Filter.apply）
@@ -199,7 +204,7 @@ internal fun FolderScreen(
                     RoundIconButton(GI.Back, onClick = onClose, background = Color.Transparent)
                     Spacer(Modifier.width(Space.s))
                     Text(
-                        folder?.name ?: "未分类",
+                        folder?.name ?: if (filter.kind == KindFilter.NonArt) "副库 · 未分类" else "未分类",
                         style = T.title,
                         color = if (folderId != null && folder == null) Warn else Paper,
                         maxLines = 1,

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.ExportChoiceDialog
 import com.yejing.artvault.ui.component.RoundIconButton
@@ -393,32 +395,28 @@ internal fun DetailScreen(
                 size = 36.dp,
                 iconSize = 18.dp,
             )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                "${pager.currentPage + 1} / ${arts.size}",
-                style = T.numLg,
-                color = barInk70,
-            )
-            Spacer(Modifier.width(10.dp))
-            // 只读的条件提示：现在看的是「筛过的 1765 件」还是「全库」。
-            // 刻意不给点击——点开去改筛选，会让当前翻页位置失去意义。
-            // 不给 weight：占满会变成一条长横条，胶囊要贴着文字收口，右边用 Spacer 把全屏钮顶到边上。
-            Box(
+            // 紧凑双行抬头（无胶囊壳，占剩余弹性宽度），避免长来处名挤压右侧三颗 36dp 圆形功能钮。
+            val headerLabel = rangeLabel ?: if (filter.isEmpty) filter.kind.label else "筛选 ${filter.condCount} 项"
+            Column(
                 Modifier
-                    .widthIn(max = 168.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(barVeil)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .weight(1f)
+                    .padding(horizontal = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
-                    rangeLabel ?: if (filter.isEmpty) filter.kind.label else "筛选 ${filter.condCount} 项",
-                    style = T.micro,
-                    color = barInk70,
+                    headerLabel,
+                    style = T.bodySm.copy(fontWeight = FontWeight.Medium, lineHeight = 16.sp),
+                    color = barInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    "${pager.currentPage + 1} / ${arts.size}",
+                    style = T.micro.copy(fontFeatureSettings = "tnum", lineHeight = 13.sp),
+                    color = barInk70,
+                    maxLines = 1,
+                )
             }
-            Spacer(Modifier.weight(1f))
             val cur = arts.getOrNull(pager.currentPage)
             var optimisticRef by remember(cur?.id, cur?.reference) { mutableStateOf(cur?.reference == true) }
             val refTint by rememberAppColorAsState(if (optimisticRef) Mint else barInk, 160)

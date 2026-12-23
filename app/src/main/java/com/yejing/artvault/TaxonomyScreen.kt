@@ -70,6 +70,7 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.yejing.artvault.browse.FolderCoverCard
 import com.yejing.artvault.ui.component.ChipPill
+import com.yejing.artvault.ui.component.ChoiceTrack
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.ListScrollBar
@@ -187,14 +188,18 @@ fun TaxonomyScreen(
      * 覆盖表里记为「删除：角色的批量移动与批量删除」。
      */
 
-    // 文件夹分组：普通稿件文件夹在上，非稿件二级分类（制品 / 捏人 / 表格 / 自定义）在下
+    // 文件夹分组：顶部两段切换「稿库 | 副库」，各自独立维护「未分类」
+    var folderSegment by rememberSaveable { mutableIntStateOf(0) }
     val userFolders = remember(folders.all) { folders.artworkFolders }
     val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
 
-    // 「未分类」（folder_id 为空）的稿件：导出时会落到「未分类」目录，这里必须能看见、能点进去筛，
-    // 否则这批稿在任何文件夹展柜里都不出现。放在 LazyColumn 外面算——LazyListScope 里不能调 remember。
-    val unsorted = remember(arts) {
-        arts.filter { it.folderId == null }.sortedByDescending { Dates.sortKey(it.receivedAt) }
+    val unsortedArtworks = remember(arts) {
+        arts.filter { it.kind == ArtKind.Artwork && it.folderId == null }
+            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+    }
+    val unsortedNonArts = remember(arts) {
+        arts.filter { it.kind == ArtKind.NonArt && it.folderId == null }
+            .sortedByDescending { Dates.sortKey(it.receivedAt) }
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -311,12 +316,13 @@ fun TaxonomyScreen(
                     // 单独给一个"新建画师"入口会造出一堆没有任何作品的空画师。
                     val onPlus: (() -> Unit)? = when (tab) {
                         0 -> { { addWorld = true } }
-                        3 -> { { addFolder = true } }
+                        3 -> if (folderSegment == 0) ({ addFolder = true }) else ({ addNonArtFolder = true })
                         else -> null
                     }
                     val onSort: (() -> Unit)? = when {
                         tab == 0 && tax.worlds.size > 1 -> { { orderingWorlds = true } }
-                        tab == 3 && userFolders.size > 1 -> { { orderingFolders = true } }
+                        tab == 3 && folderSegment == 0 && userFolders.size > 1 -> { { orderingFolders = true } }
+                        tab == 3 && folderSegment == 1 && nonArtFolders.size > 1 -> { { orderingNonArtFolders = true } }
                         else -> null
                     }
                     if (onSort != null) {
@@ -719,117 +725,89 @@ fun TaxonomyScreen(
                         }
                     }
 
-                    // ── 文件夹：复用副库 2 列封面墙 ──
+                    // ── 文件夹：顶部「稿库 | 副库」两段切换，2 列封面墙，共用右上角 ＋ 与排序 ──
                     else -> {
-                        if (userFolders.isEmpty() && nonArtFolders.isEmpty() && unsorted.isEmpty()) {
-                            item {
-                                EmptyHint("还没有文件夹。\n点右上角 ＋ 建一个（比如「原创」「同人」），导相册时按它建目录。")
+                        item(key = "folder_segment_switch") {
+                            ChoiceTrack(
+                                labels = listOf("稿库", "副库"),
+                                index = folderSegment,
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                height = 40.dp,
+                            ) { folderSegment = it }
+                        }
+                        if (folderSegment == 0) {
+                            val userFolderItems = buildList<Triple<String?, String, Boolean>> {
+                                userFolders.forEach { add(Triple(it.id, it.name, false)) }
+                                if (unsortedArtworks.isNotEmpty()) add(Triple(null, "未分类", true))
+                            }
+                            if (userFolderItems.isEmpty()) {
+                                item(key = "uf_empty") {
+                                    EmptyHint("还没有稿库文件夹。\n点右上角 ＋ 建一个（比如「原创」「同人」）。")
+                                }
+                            } else {
+                                val userFolderRows = userFolderItems.chunked(2)
+                                items(userFolderRows.size, key = { idx -> "uf_row_${userFolderRows[idx].first().first ?: "unsorted"}" }) { rowIdx ->
+                                    val pair = userFolderRows[rowIdx]
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        pair.forEach { (fid, fname, isMuted) ->
+                                            val works = remember(arts, fid, unsortedArtworks) {
+                                                if (fid == null) unsortedArtworks
+                                                else arts.filter { it.kind == ArtKind.Artwork && it.folderId == fid }
+                                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                                            }
+                                            FolderCoverCard(
+                                                name = fname,
+                                                count = works.size,
+                                                thumb = works.firstOrNull()?.primary,
+                                                lib = lib,
+                                                muted = isMuted,
+                                                onClick = { onOpenFolder(FolderTarget(fid, nonArt = false)) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
                             }
                         } else {
-                            item(key = "folder_export_hint") {
-                                Text(
-                                    "导出相册时按归档文件夹建一级目录；未归档稿件落入「未分类」",
-                                    style = T.micro,
-                                    color = Muted,
-                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp),
-                                )
+                            val nonArtItems = buildList<Triple<String?, String, Boolean>> {
+                                nonArtFolders.forEach { add(Triple(it.id, it.name, false)) }
+                                if (unsortedNonArts.isNotEmpty()) add(Triple(null, "未分类", true))
                             }
-                        }
-                        val userFolderItems = buildList<Triple<String?, String, Boolean>> {
-                            userFolders.forEach { add(Triple(it.id, it.name, false)) }
-                            if (unsorted.isNotEmpty()) add(Triple(null, "未分类", true))
-                        }
-                        val userFolderRows = userFolderItems.chunked(2)
-                        items(userFolderRows.size, key = { idx -> "uf_row_${userFolderRows[idx].first().first ?: "unsorted"}" }) { rowIdx ->
-                            val pair = userFolderRows[rowIdx]
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                pair.forEach { (fid, fname, isMuted) ->
-                                    val works = remember(arts, fid, unsorted) {
-                                        if (fid == null) unsorted
-                                        else arts.filter { it.folderId == fid }
-                                            .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                            if (nonArtItems.isEmpty()) {
+                                item(key = "naf_empty") {
+                                    EmptyHint("还没有副库分类。\n点右上角 ＋ 新建一个分类。")
+                                }
+                            } else {
+                                val nonArtRows = nonArtItems.chunked(2)
+                                items(nonArtRows.size, key = { idx -> "naf_row_${nonArtRows[idx].first().first ?: "unsorted"}" }) { rowIdx ->
+                                    val pair = nonArtRows[rowIdx]
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        pair.forEach { (fid, fname, isMuted) ->
+                                            val works = remember(arts, fid, unsortedNonArts) {
+                                                if (fid == null) unsortedNonArts
+                                                else arts.filter { it.folderId == fid }
+                                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
+                                            }
+                                            FolderCoverCard(
+                                                name = fname,
+                                                count = works.size,
+                                                thumb = works.firstOrNull()?.primary,
+                                                lib = lib,
+                                                muted = isMuted,
+                                                onClick = { onOpenFolder(FolderTarget(fid, nonArt = true)) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
-                                    FolderCoverCard(
-                                        name = fname,
-                                        count = works.size,
-                                        thumb = works.firstOrNull()?.primary,
-                                        lib = lib,
-                                        muted = isMuted,
-                                        onClick = { onOpenFolder(FolderTarget(fid)) },
-                                        modifier = Modifier.weight(1f),
-                                    )
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                        item(key = "folder_nonart_hdr") {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("副库分类（导出二级文件夹）", style = T.micro, color = Muted)
-                                Spacer(Modifier.width(Space.s))
-                                Box(
-                                    Modifier
-                                        .weight(1f)
-                                        .height(1.dp)
-                                        .background(OutlineSoft),
-                                )
-                                if (nonArtFolders.size > 1 && folders.writable) {
-                                    Spacer(Modifier.width(Space.s))
-                                    Text(
-                                        "排序",
-                                        style = T.micro,
-                                        color = OnMid,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(CardBg)
-                                            .border(0.8.dp, Outline, RoundedCornerShape(50))
-                                            .clickable { orderingNonArtFolders = true }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(Space.xs))
-                                Text(
-                                    "＋自定义分类",
-                                    style = T.micro,
-                                    color = Accent,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(AccentC)
-                                        .clickable { addNonArtFolder = true }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        val nonArtRows = nonArtFolders.chunked(2)
-                        items(nonArtRows.size, key = { idx -> "naf_row_${nonArtRows[idx].first().id}" }) { rowIdx ->
-                            val pair = nonArtRows[rowIdx]
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                pair.forEach { f ->
-                                    val works = remember(arts, f.id) {
-                                        arts.filter { it.folderId == f.id }
-                                            .sortedByDescending { Dates.sortKey(it.receivedAt) }
-                                    }
-                                    FolderCoverCard(
-                                        name = f.name,
-                                        count = works.size,
-                                        thumb = works.firstOrNull()?.primary,
-                                        lib = lib,
-                                        onClick = { onOpenFolder(FolderTarget(f.id)) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -874,12 +852,13 @@ fun TaxonomyScreen(
                     )
                 }
                 page == 3 -> {
+                    val activeList = if (folderSegment == 0) userFolders else nonArtFolders
                     ListScrollBar(
                         state = pageListState,
                         unit = "个",
                         fixedThumb = true,
                         bubbleText = { idx ->
-                            folders.all.getOrNull((idx - 1).coerceAtLeast(0))?.name ?: "文件夹"
+                            activeList.getOrNull(((idx - 1) * 2).coerceAtLeast(0))?.name ?: "文件夹"
                         },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -1996,8 +1975,8 @@ private fun CollectionCard(
 /** 世界观二级页的目标；worldId = null 表示「未归入世界观」这个虚拟分组 */
 data class WorldTarget(val worldId: String?)
 
-/** 归档文件夹二级页的目标；folderId = null 表示「未分类」 */
-data class FolderTarget(val folderId: String?)
+/** 归档文件夹二级页的目标；folderId = null 表示「未分类」，nonArt 区分稿库/副库未分类 */
+data class FolderTarget(val folderId: String?, val nonArt: Boolean = false)
 
 @Composable
 fun TextPromptDialog(

@@ -215,17 +215,8 @@ fun ProfileScreen(
         ) {
             Spacer(Modifier.height(14.dp))
 
-            // ── 账本与待整理快捷入口（从底栏与首屏移至此处的显眼位置）──
-            val totalSpend = remember(arts) { arts.countedOnly().sumOf { it.priceTotal ?: 0L } }
             val gapTotal = remember(arts) { arts.countedOnly().gapCount() }
             SubGroupCard {
-                SettingRow(
-                    "账本与回顾",
-                    sub = if (hidePrices) "金额已隐藏 · 共 $count 件稿件" else "累计约稿 ¥$totalSpend · 共 $count 件",
-                    trailing = { ValuePill("查看 ›") },
-                    onClick = onOpenStats,
-                )
-                HairLine(color = OutlineSoft)
                 SettingRow(
                     "待整理稿件",
                     sub = if (gapTotal > 0) "画师 / 角色 / 标签 / 价格等待补齐" else "所有稿件均已整理完整",
@@ -348,7 +339,7 @@ fun ProfileScreen(
                     trailing = { ValuePill("${themePreset.label} ›") },
                     onClick = { subPage = ProfileSub.Theme },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 val displaySummary = buildList {
                     if (!showCardTitle) add("隐藏标题")
                     if (hidePrices) add("隐藏金额")
@@ -361,7 +352,7 @@ fun ProfileScreen(
                     trailing = { ValuePill("$displaySummary ›") },
                     onClick = onOpenCardDisplay,
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "详情页自动播放 GIF",
                     trailing = { CompactSwitch(checked = autoPlayGif) },
@@ -377,14 +368,14 @@ fun ProfileScreen(
                     trailing = { ValuePill(if (senseOn) "已开启 ›" else "未开启 ›") },
                     onClick = { subPage = ProfileSub.ScreenSense },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "附属角色标签",
                     sub = "附属角色在角色页显示的自定义文字",
                     trailing = { ValuePill("$petLabel ›") },
                     onClick = { showPetLabel = true },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "标签分组与选标联动",
                     sub = "选标时按角色分组折叠",
@@ -423,7 +414,7 @@ fun ProfileScreen(
                     enabled = root != null,
                     onClick = if (root != null) onOpenHistory else null,
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "回收站",
                     sub = "主动删除的稿件和版本",
@@ -451,7 +442,7 @@ fun ProfileScreen(
                     enabled = lib != null && arts.isNotEmpty(),
                     onClick = if (lib != null && arts.isNotEmpty()) onOpenVisionIndex else null,
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "相似 / 重复图检测",
                     sub = "纯本地感知哈希，揪出转发压缩或微裁导致的疑似重图",
@@ -459,7 +450,7 @@ fun ProfileScreen(
                     enabled = lib != null && arts.size >= 2,
                     onClick = if (lib != null && arts.size >= 2) onOpenSimilar else null,
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "维护与清理",
                     sub = "一致性体检、无效图片清理与崩溃日志",
@@ -835,7 +826,7 @@ fun ProfileScreen(
                                     shizukuAuto = next
                                     Prefs(ctx).shizukuAutoSense = next
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -935,7 +926,7 @@ fun ProfileScreen(
                             Prefs(ctx).senseDebugDump = next
                         },
                     )
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     SettingRow(
                         "无障碍设置",
                         sub = if (senseOn) "已开启 · 可随时关闭" else "前往系统无障碍中开启「稿仓屏幕取字」",
@@ -963,7 +954,7 @@ fun ProfileScreen(
                     },
                     onClick = { onAutoFoldRoleTagGroups(true) },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "始终同权展开",
                     sub = "选标签与筛选面板始终展开全部标签分组，不按出场角色自动折叠。",
@@ -986,7 +977,7 @@ fun ProfileScreen(
             } else {
                 SubGroupCard {
                     groupList.forEachIndexed { idx, g ->
-                        if (idx > 0) HairLine(color = OutlineSoft)
+                        if (idx > 0) SubGroupDivider()
                         val scopeLabel = if (g.roleIds.isEmpty()) {
                             "全局通用 ›"
                         } else {
@@ -1173,14 +1164,14 @@ fun ProfileScreen(
                         enabled = folders != null,
                         onClick = if (folders != null) onOpenMirrorRules else null,
                     )
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     SettingRow(
                         "同步时自动清理多余文件",
                         sub = "删除「相册/」下不在本次计划内的文件（直接释放空间，不进系统最近删除）",
                         trailing = { CompactSwitch(checked = mirrorAutoCleanExtra) },
                         onClick = { onMirrorAutoCleanExtra(!mirrorAutoCleanExtra) },
                     )
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     SettingRow(
                         "清空临时导出副本",
                         sub = "只清理本机登记在「Pictures/${TempExport.DIR_NAME}」下的置顶发图副本（物理直删，不进最近删除）",
@@ -1215,9 +1206,9 @@ fun ProfileScreen(
                 SectionLabel("镜像清单 · meta/mirror.json")
                 SubGroupCard {
                     ProfileKvRow("记录条数", "$mirrorCount 条（artId:verId → 相对路径）")
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     ProfileKvRow("相册根目录", "相册/")
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     ProfileKvRow("覆盖文件夹", "${folderBreakdown.size} 个")
                 }
                 if (folderBreakdown.isNotEmpty()) {
@@ -1316,7 +1307,7 @@ fun ProfileScreen(
                                 }
                             } else null,
                         )
-                        HairLine(color = OutlineSoft)
+                        SubGroupDivider()
                     }
                     SettingRow(
                         "导出账单 CSV",
@@ -1552,7 +1543,7 @@ fun ProfileScreen(
                         enabled = root != null,
                         onClick = if (root != null) onOpenDoctor else null,
                     )
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     SettingRow(
                         "隔离区",
                         trailing = {
@@ -1564,7 +1555,7 @@ fun ProfileScreen(
                         enabled = root != null && lib != null && !demo,
                         onClick = if (root != null && lib != null && !demo) onOpenQuarantine else null,
                     )
-                    HairLine(color = OutlineSoft)
+                    SubGroupDivider()
                     SettingRow(
                         "崩溃日志",
                         trailing = { ValuePill(if (hasCrash) "查看 ›" else "无记录", warn = hasCrash) },
@@ -1584,9 +1575,9 @@ fun ProfileScreen(
         ) {
             SubGroupCard {
                 SettingRow("应用", value = "稿仓 v$versionName")
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow("开源协议", value = "MIT License")
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "开源仓库",
                     trailing = { ValuePill("复制地址 ›") },
@@ -1596,14 +1587,14 @@ fun ProfileScreen(
                         toast(ctx, "已复制仓库地址")
                     },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "隐私与权限说明",
                     trailing = { ValuePill("查看 ›") },
                     sub = "纯本地离线，无联网权限；数据保存在用户自选目录",
                     onClick = { showPrivacy = true },
                 )
-                HairLine(color = OutlineSoft)
+                SubGroupDivider()
                 SettingRow(
                     "第三方开源许可",
                     trailing = { ValuePill("查看 ›") },
@@ -1984,20 +1975,21 @@ private fun ValuePill(text: String, warn: Boolean = false) {
     )
 }
 
-/** 设置行：左标题右内容，[onClick] 为空时不可点 */
+/** 设置行：左标题右内容，[onClick] 为空时不可点；按压波纹铺满外卡边缘，不留内缩白边 */
 @Composable
 internal fun SettingRow(
     title: String,
     value: String? = null,
     sub: String? = null,
     enabled: Boolean = true,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val base = Modifier.fillMaxWidth()
-    val rowMod = if (onClick != null) base.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick) else base
+    val rowMod = if (onClick != null) base.clickable(onClick = onClick) else base
     Row(
-        rowMod.padding(vertical = 13.dp),
+        rowMod.padding(horizontal = horizontalPadding, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -2127,7 +2119,7 @@ private fun ProfileKvRow(key: String, value: String) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(key, style = T.bodySm, color = Muted)
@@ -2191,14 +2183,18 @@ internal fun CompactSwitch(checked: Boolean) {
 }
 
 @Composable
+private fun SubGroupDivider() {
+    HairLine(Modifier.padding(horizontal = 16.dp), color = OutlineSoft)
+}
+
+@Composable
 private fun SubGroupCard(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(CardBg)
-            .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp)),
     ) {
         content()
     }

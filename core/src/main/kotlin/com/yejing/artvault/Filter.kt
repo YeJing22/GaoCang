@@ -112,11 +112,11 @@ enum class KindFilter(val label: String) {
     }
 }
 
-/** 图库首屏四视角：稿件（默认） · 参考（常用参考 + 关联设定） · 展厅（稿件 + 星标非稿件） · 全部（全库） */
+/** 图库首屏四视角：展厅（默认，稿件 + 星标副库） · 参考（常用参考 + 关联设定） · 副库（全部非稿件） · 全部（全库） */
 enum class GalleryScope(val label: String) {
-    Artworks("稿件"),
-    Reference("参考"),
     Showcase("展厅"),
+    Reference("参考"),
+    SubLibrary("副库"),
     All("全部"),
 }
 
@@ -152,12 +152,12 @@ fun List<Art>.filterByGalleryScope(
     scope: GalleryScope,
     allArts: List<Art> = this,
 ): List<Art> = when (scope) {
-    GalleryScope.Artworks -> filter { it.kind == ArtKind.Artwork }
     GalleryScope.Showcase -> filter { it.kind == ArtKind.Artwork || it.starred }
     GalleryScope.Reference -> {
         val linkedIds = referenceLinkStats(allArts).keys
         filter { it.reference || it.id in linkedIds }
     }
+    GalleryScope.SubLibrary -> filter { it.kind == ArtKind.NonArt }
     GalleryScope.All -> this
 }
 

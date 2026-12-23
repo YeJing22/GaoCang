@@ -123,6 +123,41 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("poster_swap_dual_roles", false)
         set(v) = sp.edit().putBoolean("poster_swap_dual_roles", v).apply()
 
+    /** 保留已有偏好键。自定义文案、选图顺序和版本选择只属于本次海报。 */
+    internal fun loadPosterOptions() = PosterOptions(
+        style = PosterStyle.entries.find { it.name == posterStyle } ?: PosterStyle.Editorial,
+        theme = PosterTheme.entries.find { it.name == posterTheme } ?: PosterTheme.FollowApp,
+        columns = posterColumns,
+        width = sp.getInt("poster_width", POSTER_EXPORT_WIDTH).takeIf { it in listOf(1080, 1440, 2160) } ?: POSTER_EXPORT_WIDTH,
+        fit = PosterFit.entries.find { it.name == sp.getString("poster_fit", null) } ?: PosterFit.Whole,
+        mat = PosterMat.entries.find { it.name == sp.getString("poster_mat", null) } ?: PosterMat.Paper,
+        groupByMonth = posterGroupByMonth, showWatermark = posterShowWatermark,
+        showAvatars = posterShowAvatars, showRoleNames = posterShowRoleNames,
+        includePets = posterIncludePets, swapDualRoles = posterSwapDualRoles,
+        showCount = sp.getBoolean("poster_count", true), showDates = sp.getBoolean("poster_dates", false),
+        showCredits = sp.getBoolean("poster_credits", false),
+    )
+
+    internal fun savePosterOptions(options: PosterOptions) {
+        sp.edit()
+            .putString("poster_style", options.style.name)
+            .putString("poster_theme", options.theme.name)
+            .putInt("poster_columns", options.columns)
+            .putInt("poster_width", options.width)
+            .putString("poster_fit", options.fit.name)
+            .putString("poster_mat", options.mat.name)
+            .putBoolean("poster_group_by_month", options.groupByMonth)
+            .putBoolean("poster_show_watermark", options.showWatermark)
+            .putBoolean("poster_show_avatars", options.showAvatars)
+            .putBoolean("poster_show_role_names", options.showRoleNames)
+            .putBoolean("poster_include_pets", options.includePets)
+            .putBoolean("poster_swap_dual_roles", options.swapDualRoles)
+            .putBoolean("poster_count", options.showCount)
+            .putBoolean("poster_dates", options.showDates)
+            .putBoolean("poster_credits", options.showCredits)
+            .apply()
+    }
+
     /** 屏幕取字未能识别时，是否将当前屏原始节点写入 <库>/.debug/ 供排查适配；公开发布默认关闭以保护隐私 */
     var senseDebugDump: Boolean
         get() = sp.getBoolean("sense_debug_dump", false)

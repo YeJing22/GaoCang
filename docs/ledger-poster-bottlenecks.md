@@ -1,7 +1,7 @@
 # 稿仓 GaoCang · 账本与海报现状瓶颈分析（重构输入稿）
 
 > 生成时间：2026-12-23 ｜ 基线分支：`feat/product-v2`
-> 适用范围：供下一阶段「账本 + 海报」架构规划与 Codex 编码重构使用。
+> 本文保留重构前的分析，行号对应提交 `6e0fcce`。新版手机端入口为「我的 → 回顾」，已实现的功能与待验收场景见 [v2 后续清单](v2-next-todo.md)。
 > 代码依据：[StatsScreen.kt](../app/src/main/java/com/yejing/artvault/StatsScreen.kt)、[DoctorCore.kt](../core/src/main/kotlin/com/yejing/artvault/DoctorCore.kt)、[PosterScreen.kt](../app/src/main/java/com/yejing/artvault/PosterScreen.kt)、[PosterGenerator.kt](../app/src/main/java/com/yejing/artvault/PosterGenerator.kt)。
 
 ---

@@ -56,12 +56,14 @@ import androidx.compose.ui.unit.sp
 import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
 import com.yejing.artvault.AccentC2
+import com.yejing.artvault.Amber
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.FixedMotionScale
 import com.yejing.artvault.GalleryScope
 import com.yejing.artvault.GlideSpring
 import com.yejing.artvault.Ink
+import com.yejing.artvault.Mint
 import com.yejing.artvault.Muted
 import com.yejing.artvault.OnAccent
 import com.yejing.artvault.OnMid
@@ -79,12 +81,12 @@ import kotlin.math.roundToInt
 data class NavDest(val icon: GI, val label: String)
 
 /**
- * 四个目的地：图库（稿件/参考/展厅）、副库（非稿件）、分类（世界观/角色/画师/标签/归档）、我的（账本回顾与管理）。
+ * 四个目的地：主界面（跟随展厅/参考/副库/全部切换图标与文字）、分类（世界观/角色/画师/标签/文件夹含副库）、回顾、我的。
  */
 val NavDests = listOf(
-    NavDest(GI.Grid, "图库"),
-    NavDest(GI.Folder, "副库"),
+    NavDest(GI.Star, "展厅"),
     NavDest(GI.Tag, "分类"),
+    NavDest(GI.Stats, "回顾"),
     NavDest(GI.Person, "我的"),
 )
 
@@ -146,18 +148,18 @@ fun GaoBottomBar(
     onSelect: (Int) -> Unit,
     onCapture: () -> Unit,
     menuOpen: Boolean = false,
-    galleryScope: GalleryScope = GalleryScope.Artworks,
+    galleryScope: GalleryScope = GalleryScope.Showcase,
     modifier: Modifier = Modifier,
 ) {
-    // 5 等分槽位：[图库=0, 副库=1, 录入=2, 分类=3, 我的=4]
+    // 5 等分槽位：[主界面=0, 分类=1, 录入=2, 回顾=3, 我的=4]
     val slot = if (selected < 2) selected else selected + 1
     val animSlot by rememberAppFloatAsState(slot.toFloat(), GlideSpring)
     val density = LocalDensity.current
     val homeDest = remember(galleryScope) {
         when (galleryScope) {
-            GalleryScope.Artworks -> NavDest(GI.Image, "稿件")
-            GalleryScope.Reference -> NavDest(GI.Bookmark, "参考")
             GalleryScope.Showcase -> NavDest(GI.Star, "展厅")
+            GalleryScope.Reference -> NavDest(GI.Bookmark, "参考")
+            GalleryScope.SubLibrary -> NavDest(GI.Folder, "副库")
             GalleryScope.All -> NavDest(GI.Grid, "图库")
         }
     }
@@ -494,6 +496,12 @@ fun GaoActionBar(
     onLink: (() -> Unit)? = null,
     onPoster: (() -> Unit)? = null,
     onConvert: (() -> Unit)? = null,
+    onStar: (() -> Unit)? = null,
+    starLabel: String = "设为星标",
+    starActive: Boolean = false,
+    onReference: (() -> Unit)? = null,
+    referenceLabel: String = "设为常用参考",
+    referenceActive: Boolean = false,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
 
@@ -513,6 +521,23 @@ fun GaoActionBar(
             Box(Modifier.weight(1f)) {
                 BarAction("更多", count > 0, false, Modifier.fillMaxWidth(), { moreOpen = true })
                 DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, containerColor = CardBg) {
+                    if (onStar != null) DropdownMenuItem(
+                        leadingIcon = {
+                            GIcon(GI.Star, if (starActive) Amber else OnMid, size = 18.dp, filled = starActive)
+                        },
+                        text = { Text(starLabel, color = Paper) },
+                        onClick = { moreOpen = false; onStar() },
+                    )
+                    if (onReference != null) DropdownMenuItem(
+                        leadingIcon = {
+                            GIcon(GI.Bookmark, if (referenceActive) Mint else OnMid, size = 18.dp, filled = referenceActive)
+                        },
+                        text = { Text(referenceLabel, color = Paper) },
+                        onClick = { moreOpen = false; onReference() },
+                    )
+                    if (onStar != null || onReference != null) {
+                        androidx.compose.material3.HorizontalDivider(color = Outline)
+                    }
                     if (onLink != null) DropdownMenuItem(
                         enabled = count == 2,
                         text = { Text(if (count == 2) "建立关联" else "建立关联（需选 2 件）", color = if (count == 2) Paper else Muted) },

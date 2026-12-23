@@ -219,20 +219,20 @@ fun CardDisplayScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp)),
             ) {
                 SettingRow(
                     "显示卡片标题",
                     trailing = { CompactSwitch(checked = showCardTitle) },
                     onClick = { onShowCardTitle(!showCardTitle) },
                 )
-                HairLine(color = OutlineSoft)
+                HairLine(Modifier.padding(horizontal = 16.dp), color = OutlineSoft)
                 SettingRow(
                     "隐藏全部金额（晒库防窥）",
                     trailing = { CompactSwitch(checked = hidePrices) },
                     onClick = { onHidePrices(!hidePrices) },
                 )
-                HairLine(color = OutlineSoft)
+                HairLine(Modifier.padding(horizontal = 16.dp), color = OutlineSoft)
                 SettingRow(
                     "多版本底部胶片条",
                     trailing = { CompactSwitch(checked = showFilmstrip) },
@@ -246,7 +246,7 @@ fun CardDisplayScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(CardBg)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp)),
             ) {
                 SettingRow(
                     "稿库摊开多版本",

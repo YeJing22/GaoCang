@@ -570,4 +570,41 @@ class CoreWindowsAtomicTest {
         assertEquals(listOf(aC), afterDel.allArtistIds)
         assertEquals(300L, afterDel.artistShareFor(aC))
     }
+
+    @Test
+    fun `setStarredBatch and setReferenceBatch update flags idempotently without bumping unchanged rev`() = runBlocking {
+        val vault = tmp.newFolder("batch_flag_vault")
+        val artDir = File(vault, "meta/artworks").apply { mkdirs() }
+        fun seed(id: String, starred: Boolean = false) {
+            val extra = if (starred) ""","starred":true""" else ""
+            File(artDir, "$id.json").writeText(
+                """{"id":"$id","title":"$id","rev":1$extra,"versions":[{"id":"v_$id","blob":"b_$id","label":"主图","ext":"png","w":100,"h":100,"has_alpha":false,"is_primary":true}]}"""
+            )
+        }
+        seed("a1", starred = true)
+        seed("a2", starred = false)
+        seed("a3", starred = false)
+
+        // 批量设星标：a1 已是星标不应重写（rev 保持 1），a2/a3 设为 true（rev 递增）
+        assertEquals(3, ArtworkCommands.setStarredBatch(vault, listOf("a1", "a2", "a3", "a2"), true))
+        val a1AfterStar = JSONObject(File(artDir, "a1.json").readText())
+        val a2AfterStar = JSONObject(File(artDir, "a2.json").readText())
+        assertEquals(1, a1AfterStar.getInt("rev"))
+        assertTrue(a1AfterStar.optBoolean("starred", false))
+        assertEquals(2, a2AfterStar.getInt("rev"))
+        assertTrue(a2AfterStar.optBoolean("starred", false))
+
+        // 批量设常用参考与取消星标互不干扰，且 false 会彻底移除键
+        assertEquals(2, ArtworkCommands.setReferenceBatch(vault, listOf("a1", "a3"), true))
+        assertEquals(3, ArtworkCommands.setStarredBatch(vault, listOf("a1", "a2", "a3"), false))
+        val a1Final = JSONObject(File(artDir, "a1.json").readText())
+        val a3Final = JSONObject(File(artDir, "a3.json").readText())
+        assertFalse(a1Final.has("starred"))
+        assertTrue(a1Final.optBoolean("reference", false))
+        assertFalse(a3Final.has("starred"))
+        assertTrue(a3Final.optBoolean("reference", false))
+
+        assertEquals(2, ArtworkCommands.setReferenceBatch(vault, listOf("a1", "a3"), false))
+        assertFalse(JSONObject(File(artDir, "a1.json").readText()).has("reference"))
+    }
 }

@@ -186,7 +186,7 @@ fun BrowseScreen(
     /** 是否全局摊开多版本槽位（由「我的」页面控制） */
     expandVersions: Boolean = false,
     /** 图库首屏三视角：稿件（默认） / 参考 / 展厅 */
-    galleryScope: GalleryScope = GalleryScope.Artworks,
+    galleryScope: GalleryScope = GalleryScope.Showcase,
     onGalleryScope: (GalleryScope) -> Unit = {},
     /** 全库「设定图/公式立绘/服设」关联统计（用于参考视角标注来历） */
     referenceLinkStats: Map<String, ReferenceLinkStat> = emptyMap(),
@@ -237,9 +237,9 @@ fun BrowseScreen(
             }
         } else {
             when (galleryScope) {
-                GalleryScope.Artworks -> arts.filter { it.kind == ArtKind.Artwork }
                 GalleryScope.Showcase -> arts.filter { it.kind == ArtKind.Artwork || it.starred }
                 GalleryScope.Reference -> arts.filter { it.reference || it.id in referenceLinkStats }
+                GalleryScope.SubLibrary -> arts.filter { it.kind == ArtKind.NonArt }
                 GalleryScope.All -> arts
             }
         }
@@ -608,26 +608,28 @@ fun BrowseScreen(
                     finishedQueue -> "本组已完成"
                     filter.gaps.isNotEmpty() -> "当前范围没有待补项"
                     galleryScope == GalleryScope.Reference && filter.isEmpty && color == null && !batchOnly -> "还没有常用参考或设定图"
+                    galleryScope == GalleryScope.SubLibrary && filter.isEmpty && color == null && !batchOnly -> "副库还是空的"
                     filter.isEmpty && color == null && !batchOnly -> "这个库还是空的"
                     else -> "没有符合条件的稿件"
                 },
                 sub = when {
                     finishedQueue -> "所选缺口已全部补齐"
                     galleryScope == GalleryScope.Reference && filter.isEmpty -> "在任意作品详情页点右上角书签即可加入常用参考，关联为设定图/服设的作品也会自动出现在这里"
+                    galleryScope == GalleryScope.SubLibrary && filter.isEmpty -> "可将制品、赠图、捏人、设卡等非稿件收纳到这里"
                     arts.isEmpty() -> "从相册选图建档，或扫描本地文件夹批量建库"
                     else -> "可以放宽条件或返回当前视角全部内容"
                 },
                 action = when {
                     filter.gaps.isNotEmpty() -> "返回原范围"
                     !filter.isEmpty || color != null || batchOnly -> "清空筛选"
-                    galleryScope != GalleryScope.Artworks -> "返回稿件"
+                    galleryScope != GalleryScope.Showcase -> "返回展厅"
                     !demo && onOpenFolderScan != null -> "扫描本地文件夹建库"
                     else -> null
                 },
                 onAction = when {
                     filter.gaps.isNotEmpty() -> ({ onFilter(filter.copy(gaps = emptySet())) })
                     !filter.isEmpty || color != null || batchOnly -> onClearAll
-                    galleryScope != GalleryScope.Artworks -> ({ onGalleryScope(GalleryScope.Artworks) })
+                    galleryScope != GalleryScope.Showcase -> ({ onGalleryScope(GalleryScope.Showcase) })
                     !demo && onOpenFolderScan != null -> onOpenFolderScan
                     else -> null
                 },
@@ -863,6 +865,9 @@ internal fun SelectionActions(
     // 和底部导航共用同一块底板（BottomNav.kt 的 BarShell），所以进出多选时网格不跳。
     // 以前这里自己画渐变 + fixedHeight 补偿，是为了对齐另一条导航条；现在两边同高，补偿可以删了。
     val convert = com.yejing.artvault.LocalConvertSelection.current
+    val batchFlag = com.yejing.artvault.LocalBatchFlag.current
+    val allStarred = targets.isNotEmpty() && targets.all { it.starred }
+    val allReference = targets.isNotEmpty() && targets.all { it.reference }
     GaoActionBar(
         count = targets.size,
         onAssign = onAssign,
@@ -872,6 +877,12 @@ internal fun SelectionActions(
         onDelete = onDelete,
         onLink = onLink,
         onPoster = onPoster,
+        onStar = batchFlag?.let { cb -> { cb(targets, com.yejing.artvault.BatchFlag.Star, !allStarred) } },
+        starLabel = if (allStarred) "取消星标" else "设为星标",
+        starActive = !allStarred,
+        onReference = batchFlag?.let { cb -> { cb(targets, com.yejing.artvault.BatchFlag.Reference, !allReference) } },
+        referenceLabel = if (allReference) "移出常用参考" else "设为常用参考",
+        referenceActive = !allReference,
         modifier = modifier,
     )
 }
