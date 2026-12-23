@@ -251,6 +251,8 @@ data class Filter(
     val roleMode: RoleMode = RoleMode.And,
     /** 严格无附属：排除所有带附属角色的作品（若已明确包含某位附属，则不排除该附属） */
     val excludePets: Boolean = false,
+    /** 包含任意附属角色：作品须至少包含一位带附属标记的角色（与 [excludePets] 互斥） */
+    val requireAnyPet: Boolean = false,
     val tags: Set<String> = emptySet(),
     /** 多标签时：true = 全含（AND），false = 任一（OR） */
     val matchAllTags: Boolean = false,
@@ -281,6 +283,7 @@ data class Filter(
             roleIds.isNotEmpty(),
             excludedRoleIds.isNotEmpty(),
             excludePets,
+            requireAnyPet,
             tags.isNotEmpty(),
             excludedTags.isNotEmpty(),
             gaps.isNotEmpty(),
@@ -327,7 +330,7 @@ data class Filter(
             }
         }
 
-        val petIds = if (roleMode == RoleMode.Only || excludePets) {
+        val petIds = if (roleMode == RoleMode.Only || excludePets || requireAnyPet) {
             tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id }
         } else {
             emptySet()
@@ -359,6 +362,10 @@ data class Filter(
 
         if (excludePets && petIds.isNotEmpty()) {
             out = out.filter { a -> a.roleIds.none { it in petIds && it !in selectedPets } }
+        }
+
+        if (requireAnyPet && petIds.isNotEmpty()) {
+            out = out.filter { a -> a.roleIds.any { it in petIds } }
         }
 
         if (tags.isNotEmpty()) {

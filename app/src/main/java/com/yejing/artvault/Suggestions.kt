@@ -270,7 +270,7 @@ internal fun FullScreenSlideDialog(
 }
 
 @Composable
-private fun FullScreenSearchBar(
+internal fun FullScreenSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
@@ -539,6 +539,7 @@ internal fun ArtistPickerDialog(
     /** 选「自制」（自己画的，没有画师）。不传就不显示这一项 */
     onSelfMade: (() -> Unit)? = null,
     visible: Boolean = true,
+    allowCustom: Boolean = true,
 ) {
     FullScreenSlideDialog(visible = visible, onDismiss = onDismiss) {
         val allSorted = remember(pool, artists.all) {
@@ -598,7 +599,7 @@ internal fun ArtistPickerDialog(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
 
-            if (q.isNotEmpty() && !hasExactInPool) {
+            if (allowCustom && q.isNotEmpty() && !hasExactInPool) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -625,14 +626,14 @@ internal fun ArtistPickerDialog(
             Spacer(Modifier.height(4.dp))
             if (allSorted.isEmpty()) {
                 Text(
-                    "库里还没有画师，在上面输入就是新建",
+                    if (allowCustom) "库里还没有画师，在上面输入就是新建" else "库里还没有画师",
                     style = T.bodySm,
                     color = Muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
                 )
             } else if (filtered.isEmpty()) {
                 Text(
-                    "没有匹配的已有画师，直接点上面那一行就是新建",
+                    if (allowCustom) "没有匹配的已有画师，直接点上面那一行就是新建" else "没有匹配的画师",
                     style = T.bodySm,
                     color = Muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
@@ -1518,7 +1519,11 @@ internal fun TagPicker(
     TagPickerFrame(embedded, visible, onDismiss) {
         var draft by remember(current) { mutableStateOf(current.distinct()) }
         val picked = if (embedded) current else draft
+        // 高级筛选的长名单通过「仅看已选」核对，避免固定的已选区挤掉整个候选列表。
+        val reviewable = !allowCreate && !embedded
+        var onlyPicked by remember { mutableStateOf(false) }
         fun updatePicked(next: List<String>) {
+            if (next.isEmpty()) onlyPicked = false
             if (embedded) onConfirm(next) else draft = next
         }
         var query by remember { mutableStateOf("") }
@@ -1620,9 +1625,14 @@ internal fun TagPicker(
         }
 
         val q = query.trim()
-        val visibleSections = remember(baseSections, q) {
-            if (q.isEmpty()) baseSections
-            else baseSections.mapNotNull { sec ->
+        val pickedSet = remember(picked) { picked.toSet() }
+        val sections = remember(onlyPicked, pickedSet, allSorted, baseSections) {
+            if (onlyPicked) listOf(TagDialogSection("__picked__", "", muted = false, items = allSorted.filter { it.first in pickedSet }))
+            else baseSections
+        }
+        val visibleSections = remember(sections, q) {
+            if (q.isEmpty()) sections
+            else sections.mapNotNull { sec ->
                 if (sec.key == "__fav__") return@mapNotNull null
                 val groupMatched = sec.label.isNotBlank() && sec.label.contains(q, ignoreCase = true)
                 val list = if (groupMatched) sec.items else sec.items.filter { (name, _, aliases) ->
@@ -1640,9 +1650,7 @@ internal fun TagPicker(
         val hasExactInPool = remember(allSorted, q) {
             q.isNotEmpty() && allSorted.any { it.first.equals(q, ignoreCase = true) }
         }
-        val pickedSet = remember(picked) { picked.toSet() }
-
-        LaunchedEffect(q) { listState.scrollToItem(0) }
+        LaunchedEffect(q, onlyPicked) { listState.scrollToItem(0) }
 
         fun handleTagClick(name: String) {
             updatePicked(if (name in pickedSet) picked - name else picked + name)
@@ -1693,7 +1701,7 @@ internal fun TagPicker(
                 .padding(horizontal = if (embedded) 0.dp else 15.dp),
         ) {
             if (!embedded) Spacer(Modifier.height(4.dp))
-            FullScreenSearchBar(query, { query = it }, "搜索标签、别名或分组")
+            FullScreenSearchBar(query, { query = it }, if (onlyPicked) "搜索已选标签" else "搜索标签、别名或分组")
 
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 42.dp),
@@ -1706,7 +1714,14 @@ internal fun TagPicker(
                     modifier = Modifier.clickable { showCounts = !showCounts }.padding(vertical = 9.dp),
                 )
                 Spacer(Modifier.weight(1f))
-                if (collapsibleKeys.isNotEmpty() && q.isEmpty()) {
+                if (reviewable && picked.isNotEmpty()) {
+                    Text(
+                        if (onlyPicked) "查看全部" else "仅看已选",
+                        style = T.label, color = if (onlyPicked) Accent else OnMid,
+                        modifier = Modifier.clickable { onlyPicked = !onlyPicked }.padding(8.dp),
+                    )
+                }
+                if (!onlyPicked && collapsibleKeys.isNotEmpty() && q.isEmpty()) {
                     Text(
                         if (allCollapsed) "全部展开" else "全部折叠",
                         style = T.label,
@@ -1720,7 +1735,7 @@ internal fun TagPicker(
                 }
             }
 
-            if (picked.isNotEmpty()) {
+            if (picked.isNotEmpty() && !reviewable) {
                 FlowRow(
                     Modifier.fillMaxWidth().padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),

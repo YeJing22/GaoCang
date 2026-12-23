@@ -59,6 +59,7 @@ internal fun CriteriaStrip(
             }
         }
         if (f.excludePets) Term("无附属", true) { onChange(f.copy(excludePets = false)) }
+        if (f.requireAnyPet) Term("含附属") { onChange(f.copy(requireAnyPet = false)) }
         if (f.artistId != null) {
             Term(
                 if (f.artistId == SELF_MADE_ARTIST) "自制" else artists.byId(f.artistId)?.name ?: "画师档案缺失"
@@ -98,9 +99,9 @@ internal fun CriteriaStrip(
         if (f.starredOnly) Term("星标") { onChange(f.copy(starredOnly = false)) }
         f.gaps.forEach { gap -> Term(gap.label) { onChange(f.copy(gaps = f.gaps - gap)) } }
         VisionColor.swatchById(colorId)?.let { swatch -> Term(swatch.label, remove = onClearColor) }
-        f.activeRuleGroups.forEachIndexed { index, group ->
-            Term((if (group.exclude) "排除组 " else "高级组 ") + (index + 1), group.exclude) {
-                onChange(f.copy(ruleGroups = f.activeRuleGroups.filterIndexed { i, _ -> index != i }))
+        f.ruleGroups.ruleSections().forEach { section ->
+            Term(section.title, section.group.exclude) {
+                onChange(f.copy(ruleGroups = f.ruleGroups.filterIndexed { i, _ -> section.index != i }))
             }
         }
     }

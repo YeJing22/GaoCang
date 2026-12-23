@@ -100,6 +100,30 @@ class RoleFilterSemanticsTest {
     }
 
     @Test
+    fun `requireAnyPet filters artworks with at least one pet and survives preset round-trip`() {
+        val (tax, names, m) = fixture()
+        val sample = buildSample(m)
+        val a = m.getValue("a")
+        val b = m.getValue("b")
+        fun ids(f: Filter) = f.apply(sample, names, tax).mapTo(linkedSetOf()) { it.id }
+
+        assertEquals(setOf("ab_pet", "pet_only"), ids(Filter(requireAnyPet = true)))
+        assertEquals(
+            setOf("ab_pet"),
+            ids(Filter(roleIds = setOf(a, b), roleMode = RoleMode.Only, requireAnyPet = true)),
+        )
+        assertEquals(
+            setOf("ab_pet"),
+            ids(Filter(roleIds = setOf(a), roleMode = RoleMode.And, requireAnyPet = true)),
+        )
+
+        val encoded = FilterPresets.encode(listOf(FilterPreset("含附属测试", Filter(roleIds = setOf(a), requireAnyPet = true))))
+        val decoded = FilterPresets.decode(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals(true, decoded.single().filter.requireAnyPet)
+    }
+
+    @Test
     fun `showcase scope includes artworks plus starred non-art`() {
         val (tax, names, m) = fixture()
         val sample = buildSample(m)

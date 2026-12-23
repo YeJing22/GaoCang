@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.items
@@ -16,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.yejing.artvault.*
-import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.Label
 
 @Composable
@@ -60,25 +58,51 @@ internal fun InlineRoleEditor(
 ) {
     val allowed = if (mode == FieldMode.Remove) targetRoleIds else null
     var query by rememberSaveable(mode) { mutableStateOf("") }
-    var collapsed by remember(mode) { mutableStateOf(emptySet<String?>()) }
+    var showPets by rememberSaveable(mode) { mutableStateOf(false) }
     val choosing = mode != FieldMode.Skip && mode != FieldMode.Clear
     val groups = remember(tax.roles, tax.worlds, allowed, query, choosing) {
         if (choosing) roleGroups(tax.roles, tax.worlds, allowed, query) else emptyMap()
     }
-    val names = remember(tax.roles) { tax.roles.associate { it.id to it.name } }
     val worlds = remember(tax.worlds) { tax.worlds.map { it.id to it.name } + (null to "未归入世界观") }
+    val mainGroups = remember(groups, worlds) {
+        worlds.mapNotNull { (id, name) ->
+            groups[id]?.filterNot { it.pet }?.takeIf { it.isNotEmpty() }?.let { name to it }
+        }
+    }
+    val pets = remember(groups) { groups.values.flatten().filter { it.pet } }
+    val chosen = remember(picked, mode) {
+        if (mode == FieldMode.Remove) Filter(excludedRoleIds = picked) else Filter(roleIds = picked)
+    }
     val listState = rememberLazyListState()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState) {
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = listState,
+        contentPadding = PaddingValues(bottom = 20.dp),
+    ) {
         item(key = "world-selector") {
             WorldField(tax, worldId, onWorld)
             Spacer(Modifier.height(12.dp))
         }
         stickyHeader(key = "role-mode") {
             Column(Modifier.fillMaxWidth().background(Ink).padding(vertical = 6.dp)) {
-                Text(if (choosing) "角色 · 已选 ${picked.size} 个" else "角色",
-                    style = T.label, color = Muted, modifier = Modifier.padding(bottom = 6.dp))
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (choosing) "角色 · 已选 ${picked.size} 位" else "角色",
+                        style = T.label,
+                        color = Muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (choosing && picked.isNotEmpty()) {
+                        Text(
+                            "清空已选",
+                            style = T.label,
+                            color = Accent,
+                            modifier = Modifier.clickable { onPick(emptySet()) }.padding(vertical = 4.dp),
+                        )
+                    }
+                }
                 ModeSelector(mode) { next ->
                     focus.clearFocus()
                     if (next != mode) {
@@ -101,32 +125,39 @@ internal fun InlineRoleEditor(
                     if (picked.isEmpty()) "选中后将替换原有角色，未选择时不修改" else "将用已选角色替换原有角色",
                     color = Warn, style = T.bodySm)
                 Field(query, { query = it }, "搜索角色或世界观")
-                if (picked.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(picked.toList(), key = { it }) { id ->
-                            ChipPill("${names[id].orEmpty()} ×", selected = true) { onPick(picked - id) }
-                        }
-                    }
-                }
-                if (groups.isEmpty()) Text(
+                if (mainGroups.isEmpty() && pets.isEmpty()) Text(
                     if (allowed?.isEmpty() == true) "所选稿件没有可移除的角色" else "没有匹配的角色",
-                    color = Muted)
+                    color = Muted, style = T.bodySm)
             }
         }
-        worlds.forEach { (id, name) ->
-            val roles = groups[id] ?: return@forEach
-            val folded = id in collapsed && query.isBlank()
-            item(key = "world:$id") {
-                Text((if (folded) "▸ " else "▾ ") + name + " · " + roles.size,
-                    Modifier.fillMaxWidth().clickable(enabled = query.isBlank()) {
-                        collapsed = if (folded) collapsed - id else collapsed + id
-                    }.padding(vertical = 12.dp), color = Muted, style = T.label)
-            }
-            if (!folded) items(roles, key = { it.id }) { role ->
-                RoleChoice(tax, role, role.id in picked) {
-                    onPick(if (it) picked + role.id else picked - role.id)
+        mainGroups.forEach { (name, members) ->
+            item(key = "world:$name") {
+                GroupHint(name)
+                PortraitGrid(members, tax, chosen) { role ->
+                    onPick(if (role.id in picked) picked - role.id else picked + role.id)
                 }
-                HorizontalDivider(color = OutlineSoft)
+            }
+        }
+        if (pets.isNotEmpty()) {
+            item(key = "pets-toggle") {
+                val selectedPets = pets.count { it.id in picked }
+                val expanded = showPets || query.isNotBlank()
+                Text(
+                    buildString {
+                        append(if (expanded) "附属角色" else "展开附属角色")
+                        if (selectedPets > 0) append(" · 已选 $selectedPets")
+                    },
+                    color = Accent,
+                    style = T.bodySm,
+                    modifier = Modifier.fillMaxWidth().clickable { showPets = !showPets }.padding(vertical = 14.dp),
+                )
+            }
+            if (showPets || query.isNotBlank()) {
+                item(key = "pets-grid") {
+                    PortraitGrid(pets, tax, chosen) { role ->
+                        onPick(if (role.id in picked) picked - role.id else picked + role.id)
+                    }
+                }
             }
         }
     }

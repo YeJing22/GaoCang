@@ -222,6 +222,7 @@ internal fun ChoiceTrack(
     height: Dp = 42.dp,
     marked: List<Boolean> = emptyList(),
     selectedColor: Color = Accent,
+    trackColor: Color = CardBg,
     onSelect: (Int) -> Unit,
 ) {
     if (labels.isEmpty()) return
@@ -229,7 +230,7 @@ internal fun ChoiceTrack(
     val rim = RoundedCornerShape(11.dp)
     val shape = RoundedCornerShape(8.dp)
     val face = if (ThemeState.palette.isDark) CHigh else Color.White
-    BoxWithConstraints(modifier.heightIn(min = height).clip(rim).background(CardBg).padding(3.dp)) {
+    BoxWithConstraints(modifier.heightIn(min = height).clip(rim).background(trackColor).padding(3.dp)) {
         val tab = maxWidth / labels.size
         val density = LocalDensity.current
         if (index in labels.indices) Box(Modifier.matchParentSize()) {

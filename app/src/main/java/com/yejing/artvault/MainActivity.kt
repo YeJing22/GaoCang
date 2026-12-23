@@ -78,6 +78,7 @@ import com.yejing.artvault.browse.SearchScreen
 import com.yejing.artvault.browse.SubLibView
 import com.yejing.artvault.browse.SubLibraryScreen
 import com.yejing.artvault.browse.FilterSheet
+import com.yejing.artvault.browse.hasIncompleteRule
 import com.yejing.artvault.browse.MergeSheet
 import com.yejing.artvault.ui.component.DeleteConfirmCard
 import com.yejing.artvault.ui.component.ExportChoiceCard
@@ -974,8 +975,10 @@ private fun Root(
     }
     val presets = remember(s0, showFilter) {
         if (s0 == null || showFilter) emptyList() else
-            FilterPresetBook.load(s0.root, legacyPresets = FilterPresets.load(prefs), readOnly = true).all.map {
-                it.copy(filter = FilterPresets.sanitize(it.filter, s0.tax, s0.tags, s0.folders, s0.artists))
+            FilterPresetBook.load(s0.root, legacyPresets = FilterPresets.load(prefs), readOnly = true).all.mapNotNull {
+                // 需补全的高级组合仍保留在筛选页「常用组合」，不在搜索快捷入口静默放宽条件。
+                if (it.filter.ruleGroups.hasIncompleteRule(s0.tax, s0.tags)) null
+                else it.copy(filter = FilterPresets.sanitize(it.filter, s0.tax, s0.tags, s0.folders, s0.artists))
             }.filterNot { it.filter.isEmpty }
     }
 

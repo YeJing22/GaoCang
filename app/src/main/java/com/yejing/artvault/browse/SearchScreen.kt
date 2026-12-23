@@ -304,10 +304,12 @@ fun SearchScreen(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
+                                val nextExclude = !filter.excludePets
                                 onFilter(
                                     filter.copy(
-                                        excludePets = !filter.excludePets,
-                                        roleIds = if (!filter.excludePets) filter.roleIds - petIds else filter.roleIds,
+                                        excludePets = nextExclude,
+                                        requireAnyPet = if (nextExclude) false else filter.requireAnyPet,
+                                        roleIds = if (nextExclude) filter.roleIds - petIds else filter.roleIds,
                                     )
                                 )
                             }

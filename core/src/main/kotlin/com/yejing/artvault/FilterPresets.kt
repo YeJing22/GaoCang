@@ -149,6 +149,7 @@ object FilterPresets {
             o.put("excludedRoleIds", JSONArray().apply { f.excludedRoleIds.forEach { put(it) } })
             o.put("roleMode", f.roleMode.name)
             if (f.excludePets) o.put("excludePets", true)
+            if (f.requireAnyPet) o.put("requireAnyPet", true)
             o.put("tags", JSONArray().apply { f.tags.forEach { put(it) } })
             if (f.matchAllTags) o.put("matchAllTags", true)
             o.put("excludedTags", JSONArray().apply { f.excludedTags.forEach { put(it) } })
@@ -194,6 +195,7 @@ object FilterPresets {
             excludedRoleIds = o.optJSONArray("excludedRoleIds").toStringList().toSet(),
             roleMode = roleMode,
             excludePets = o.optBoolean("excludePets"),
+            requireAnyPet = o.optBoolean("requireAnyPet"),
             tags = o.optJSONArray("tags").toStringList().toSet(),
             matchAllTags = o.optBoolean("matchAllTags"),
             excludedTags = o.optJSONArray("excludedTags").toStringList().toSet(),
@@ -264,6 +266,8 @@ object FilterPresets {
             val firstRule = f.activeRuleGroups.first().rules.firstOrNull()
             if (firstRule != null) parts += FilterRuleEngine.summarizeRule(firstRule, tax, tags)
         }
+        if (parts.isEmpty() && f.requireAnyPet) parts += "含附属"
+        if (parts.isEmpty() && f.excludePets) parts += "无附属"
         if (parts.isEmpty() && f.starredOnly) parts += "星标"
         if (parts.isEmpty() && f.gaps.size == 1) parts += f.gaps.first().label
         if (parts.isEmpty() && f.kind != KindFilter.Artwork) parts += f.kind.label

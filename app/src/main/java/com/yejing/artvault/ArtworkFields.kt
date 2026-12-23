@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -14,10 +15,14 @@ import androidx.compose.ui.semantics.Role as SemanticRole
 import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
+import com.yejing.artvault.browse.PortraitGrid
 import com.yejing.artvault.ui.component.Label
+import com.yejing.artvault.ui.component.PageHeading
+import com.yejing.artvault.ui.component.PrimaryButton
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,6 +69,120 @@ internal fun RoleChoice(tax: Taxonomy, role: Role, checked: Boolean, toggle: (Bo
     }
 }
 
+/**
+ * 全屏自底向上滑入的角色选择器（统一复用 4 列头像网格 [PortraitGrid]）：
+ * - 主角色按世界观分区平铺，附属角色默认折叠（已有选中附属或搜索时自动展开）；
+ * - 供编辑页、收图页与高级筛选规则编辑器共同复用。
+ */
+@Composable
+internal fun RolePickerDialog(
+    visible: Boolean,
+    tax: Taxonomy,
+    initial: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+    title: String = "选择角色",
+    excludeTone: Boolean = false,
+    allowEmpty: Boolean = true,
+) {
+    FullScreenSlideDialog(visible = visible, onDismiss = onDismiss) {
+        var picked by remember(initial) {
+            mutableStateOf(initial.filter { tax.roleName(it) != null }.distinct())
+        }
+        var query by remember { mutableStateOf("") }
+        var onlyPicked by remember { mutableStateOf(false) }
+        var showPets by remember(initial) {
+            mutableStateOf(initial.any { id -> tax.roles.any { it.id == id && it.pet } })
+        }
+        val state = rememberLazyListState()
+        val visibleIds = if (onlyPicked) picked.toSet() else null
+        val grouped = remember(tax.roles, tax.worlds, visibleIds, query) {
+            roleGroups(tax.roles, tax.worlds, visibleIds, query)
+        }
+        val worlds = remember(tax.worlds) { tax.worlds.map { it.id to it.name } + (null to "未归入世界观") }
+        val mainGroups = remember(grouped, worlds) {
+            worlds.mapNotNull { (id, label) ->
+                grouped[id]?.filterNot { it.pet }?.takeIf { it.isNotEmpty() }?.let { label to it }
+            }
+        }
+        val pets = remember(grouped) { grouped.values.flatten().filter { it.pet } }
+        val chosen = remember(picked, excludeTone) {
+            if (excludeTone) Filter(excludedRoleIds = picked.toSet()) else Filter(roleIds = picked.toSet())
+        }
+        LaunchedEffect(query, onlyPicked) { state.scrollToItem(0) }
+
+        fun toggleRole(id: String) {
+            picked = if (id in picked) picked - id else picked + id
+            if (picked.isEmpty()) onlyPicked = false
+        }
+
+        Column(Modifier.fillMaxSize()) {
+            PageHeading(title, onDismiss) {
+                if (picked.isNotEmpty()) {
+                    TextButton(onClick = { onlyPicked = !onlyPicked }) {
+                        Text(if (onlyPicked) "查看全部" else "仅看已选", style = T.bodySm, color = if (onlyPicked) Accent else OnMid)
+                    }
+                    TextButton(onClick = { picked = emptyList(); onlyPicked = false }) {
+                        Text("清空", style = T.bodySm, color = OnMid)
+                    }
+                }
+            }
+            FullScreenSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = if (onlyPicked) "搜索已选角色" else "搜索角色或世界观",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 15.dp),
+                state = state,
+                contentPadding = PaddingValues(bottom = 14.dp),
+            ) {
+                if (mainGroups.isEmpty() && pets.isEmpty()) {
+                    item(key = "empty") {
+                        GroupHint(if (tax.roles.isEmpty()) "库里还没有角色" else "没有匹配的角色")
+                    }
+                }
+                mainGroups.forEach { (label, members) ->
+                    item(key = "world:$label") {
+                        GroupHint(label)
+                        PortraitGrid(members, tax, chosen) { role -> toggleRole(role.id) }
+                    }
+                }
+                if (pets.isNotEmpty()) {
+                    item(key = "pets-toggle") {
+                        val selectedPets = pets.count { it.id in picked }
+                        val expanded = showPets || query.isNotBlank() || onlyPicked
+                        Text(
+                            buildString {
+                                append(if (expanded) "附属角色" else "展开附属角色")
+                                if (selectedPets > 0) append(" · 已选 $selectedPets")
+                            },
+                            color = Accent,
+                            style = T.bodySm,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showPets = !showPets }
+                                .padding(vertical = 14.dp),
+                        )
+                    }
+                    if (showPets || query.isNotBlank() || onlyPicked) {
+                        item(key = "pets-grid") {
+                            PortraitGrid(pets, tax, chosen) { role -> toggleRole(role.id) }
+                        }
+                    }
+                }
+            }
+            PrimaryButton(
+                text = if (picked.isEmpty()) "确定" else "确定（${picked.size} 位）",
+                onClick = { onConfirm(picked) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                enabled = allowEmpty || picked.isNotEmpty(),
+            )
+        }
+    }
+}
+
 @Composable
 internal fun FormRolesAndTags(
     tax: Taxonomy, picked: List<String>, onRoles: (List<String>) -> Unit,
@@ -80,42 +199,16 @@ internal fun FormRolesAndTags(
             TagField(selectedTags, "选择或新建", onTags)
         }
     }
-    if (!open) return
-
-    var draft by remember(picked) { mutableStateOf(picked) }
-    var query by remember { mutableStateOf("") }
-    val groups = remember(tax.roles, tax.worlds, query) { roleGroups(tax.roles, tax.worlds, null, query) }
-    val worlds = remember(tax.worlds) { tax.worlds.map { it.id to it.name } + (null to "未归入世界观") }
-    AlertDialog(
-        onDismissRequest = { open = false }, containerColor = CardBg,
-        title = { Text("选择角色 · 已选 ${draft.size}", color = Paper, style = T.titleSm) },
-        text = {
-            Column {
-                Field(query, { query = it }, "搜索角色或世界观")
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    if (groups.isEmpty()) item { GroupHint("没有匹配的角色") }
-                    worlds.forEach { (id, name) ->
-                        val roles = groups[id] ?: return@forEach
-                        item(key = "world:$id") { GroupHint(name) }
-                        items(roles, key = { it.id }) { role ->
-                            RoleChoice(tax, role, role.id in draft) { checked ->
-                                draft = if (checked) draft + role.id else draft - role.id
-                            }
-                            HorizontalDivider(color = OutlineSoft)
-                        }
-                    }
-                }
-            }
+    RolePickerDialog(
+        visible = open,
+        tax = tax,
+        initial = picked,
+        onDismiss = { open = false },
+        onConfirm = {
+            onRoles(it)
+            open = false
         },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { draft = emptyList() }, enabled = draft.isNotEmpty()) { Text("清空", color = Muted) }
-                TextButton(onClick = { open = false }) { Text("取消", color = Muted) }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onRoles(draft); open = false }) { Text("确定", color = Accent) }
-        },
+        allowEmpty = true,
     )
 }
 

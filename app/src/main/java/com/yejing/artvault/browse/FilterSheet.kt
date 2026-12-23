@@ -72,6 +72,7 @@ import coil.compose.AsyncImage
 import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
 import com.yejing.artvault.AccentC2
+import com.yejing.artvault.AppModalSheetHost
 import com.yejing.artvault.AppSpringSegmentBar
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
@@ -152,11 +153,11 @@ internal fun toggleFolderIncludeExclude(
 }
 
 /**
- * 全屏四页筛选界面（顶部采用分类页同款 42dp 撑满宽度的圆角弹性分段控件）：
+ * 全屏四页筛选共用草稿和底部件数。
  * - 基础：预设、类型、星标开关、待整理、归档弹窗、画师弹窗、价格、日期、关键词
  * - 角色：世界观下拉、包含/排除模式、同框/任一、全宽白底分组卡片（内嵌互斥徽标、零跳动）
  * - 标签：包含/排除模式、宣纸底分组眉题 + 纯白圆角卡片标签列表（支持整组含/排、零跳动）
- * - 高级：直接内嵌 [AdvancedFilterScreen]，免跳转次级页
+ * - 高级：内嵌规则总览，单条编辑完成后才写入草稿
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -190,12 +191,13 @@ fun FilterSheet(
     var showPresetsDialog by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
+    var repairing by remember { mutableStateOf<String?>(null) }
     var presetMenuTarget by remember { mutableStateOf<FilterPreset?>(null) }
     var renamingPreset by remember { mutableStateOf<FilterPreset?>(null) }
     var renamePresetInput by remember { mutableStateOf("") }
     var editorGeneration by remember { mutableIntStateOf(0) }
     var matchAllTags by remember { mutableStateOf(init.matchAllTags) }
-    var ruleGroups by remember { mutableStateOf(init.ruleGroups) }
+    var ruleGroups by remember { mutableStateOf(init.activeRuleGroups) }
 
     var worldId by remember { mutableStateOf(init.worldId) }
     var artistId by remember { mutableStateOf(init.artistId) }
@@ -209,6 +211,7 @@ fun FilterSheet(
     var roleIncludeMode by remember { mutableStateOf(true) }
     var roleMode by remember { mutableStateOf(init.roleMode) }
     var excludePets by remember { mutableStateOf(init.excludePets) }
+    var requireAnyPet by remember { mutableStateOf(init.requireAnyPet) }
     // 叫 selTags：tags 是 TagBook 参数名，别遮住它
     var selTags by remember { mutableStateOf(init.tags) }
     var excludedTags by remember { mutableStateOf(init.excludedTags) }
@@ -272,6 +275,7 @@ fun FilterSheet(
         excludedRoleIds = excludedRoleIds,
         roleMode = roleMode,
         excludePets = excludePets,
+        requireAnyPet = requireAnyPet,
         matchAllTags = matchAllTags,
         tags = selTags,
         excludedTags = excludedTags,
@@ -287,13 +291,52 @@ fun FilterSheet(
         sort = init.sort,
     )
 
+    // 重置与补全旧组合沿用同样的入口限制。这里仅更新界面，不写回原组合。
+    fun loadDraft(next: Filter, repairName: String? = null) {
+        repairing = repairName
+        kind = lockedKind ?: next.kind
+        worldId = next.worldId
+        artistId = next.artistId
+        folderId = if (lockFolder) init.folderId else next.folderId
+        excludedFolderIds = if (lockFolder) emptySet() else next.excludedFolderIds
+        roleIds = next.roleIds
+        excludedRoleIds = next.excludedRoleIds
+        roleMode = next.roleMode
+        excludePets = next.excludePets
+        requireAnyPet = next.requireAnyPet
+        selTags = next.tags
+        excludedTags = next.excludedTags
+        matchAllTags = next.matchAllTags
+        gaps = next.gaps
+        query = next.query
+        priceMin = next.priceMin?.toString().orEmpty()
+        priceMax = next.priceMax?.toString().orEmpty()
+        dateFrom = next.dateFrom.orEmpty()
+        dateTo = next.dateTo.orEmpty()
+        starredOnly = next.starredOnly
+        roleIncludeMode = true
+        folderIncludeMode = true
+        tagIncludeMode = true
+        ruleGroups = next.activeRuleGroups
+        editorGeneration++
+    }
+
     val currentDraft = draft()
-    val count = remember(
-        countMatches, arts, worldId, artistId, folderId, excludedFolderIds,
-        roleIds, excludedRoleIds, roleMode, excludePets, matchAllTags, selTags, excludedTags, gaps, query,
-        priceMin, priceMax, dateFrom, dateTo, starredOnly, effectiveKind, ruleGroups,
-    ) {
-        countMatches?.invoke(currentDraft) ?: currentDraft.apply(arts, names, tax, tagBook = tags).size
+    val incomplete = remember(ruleGroups, tax.roles, tags.all, tags.groups) {
+        ruleGroups.hasIncompleteRule(tax, tags)
+    }
+    val basicWarning = when {
+        priceMin.isNotBlank() && priceMin.toLongOrNull() == null ||
+            priceMax.isNotBlank() && priceMax.toLongOrNull() == null -> "金额超出可查范围"
+        (currentDraft.priceMin ?: 0) > (currentDraft.priceMax ?: Long.MAX_VALUE) -> "最低价不能高于最高价"
+        dateFrom.isNotBlank() && dateTo.isNotBlank() && dateFrom > dateTo -> "起始日期不能晚于结束日期"
+        else -> null
+    }
+    val warning = basicWarning ?: if (incomplete) "请先补全「高级」页的条件" else null
+    val canSave = !transientScope && warning == null && !currentDraft.isEmpty
+    fun countFor(filter: Filter) = countMatches?.invoke(filter) ?: filter.apply(arts, names, tax, tagBook = tags).size
+    val count = remember(countMatches, arts, names, tax, tags, currentDraft, incomplete) {
+        if (incomplete) null else countFor(currentDraft)
     }
 
     val tabs = listOf("条件", "角色", "标签", "高级")
@@ -309,7 +352,7 @@ fun FilterSheet(
             dateFrom.isNotBlank() ||
             dateTo.isNotBlank() ||
             query.isNotBlank(),
-        (worldId != null || roleIds.isNotEmpty() || excludedRoleIds.isNotEmpty() || excludePets),
+        (worldId != null || roleIds.isNotEmpty() || excludedRoleIds.isNotEmpty() || excludePets || requireAnyPet),
         selTags.isNotEmpty() || excludedTags.isNotEmpty(),
         ruleGroups.any { it.rules.isNotEmpty() },
     )
@@ -318,19 +361,12 @@ fun FilterSheet(
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            val warning = when {
-                priceMin.isNotBlank() && priceMin.toLongOrNull() == null ||
-                    priceMax.isNotBlank() && priceMax.toLongOrNull() == null -> "金额超出可查范围"
-                (currentDraft.priceMin ?: 0) > (currentDraft.priceMax ?: Long.MAX_VALUE) -> "最低价不能高于最高价"
-                dateFrom.isNotBlank() && dateTo.isNotBlank() && dateFrom > dateTo -> "起始日期不能晚于结束日期"
-                else -> null
-            }
             PageHeading("筛选", onDismiss) {
                 Text("常用组合", style = T.bodySm, color = OnMid,
                     modifier = Modifier.clickable { showPresetsDialog = true }.padding(10.dp))
-                if (!transientScope && warning == null && !currentDraft.isEmpty) {
+                if (canSave) {
                     StudioChoice("保存", false) {
-                        presetName = FilterPresets.autoName(currentDraft, tax, tags, folders)
+                        presetName = repairing ?: FilterPresets.autoName(currentDraft, tax, tags, folders)
                         showSaveDialog = true
                     }
                 }
@@ -355,14 +391,6 @@ fun FilterSheet(
                         onKind = { kind = it },
                         starredOnly = starredOnly,
                         onToggleStarred = { starredOnly = !starredOnly },
-                        showExcludePets = tax.roles.any { it.pet },
-                        excludePets = excludePets,
-                        onToggleExcludePets = {
-                            excludePets = !excludePets
-                            if (excludePets) roleIds = roleIds.filterNotTo(linkedSetOf()) { id ->
-                                tax.roles.any { it.id == id && it.pet }
-                            }
-                        },
                         gaps = gaps,
                         onOpenGaps = { showGapPicker = true },
                         lockFolder = lockFolder,
@@ -408,11 +436,20 @@ fun FilterSheet(
                             excludedRoleIds = excludedRoleIds,
                             roleMode = roleMode,
                             onRoleMode = { roleMode = it },
+                            hasPets = tax.roles.any { it.pet },
                             excludePets = excludePets,
+                            requireAnyPet = requireAnyPet,
+                            onRequireAnyPet = {
+                                requireAnyPet = !requireAnyPet
+                                if (requireAnyPet) excludePets = false
+                            },
                             onWithoutPets = {
                                 excludePets = !excludePets
-                                if (excludePets) roleIds = roleIds.filterNotTo(linkedSetOf()) { id ->
-                                    tax.roles.any { it.id == id && it.pet }
+                                if (excludePets) {
+                                    requireAnyPet = false
+                                    roleIds = roleIds.filterNotTo(linkedSetOf()) { id ->
+                                        tax.roles.any { it.id == id && it.pet }
+                                    }
                                 }
                             },
                             onToggleRole = { rid ->
@@ -460,9 +497,11 @@ fun FilterSheet(
 
                     else -> androidx.compose.runtime.key(editorGeneration) {
                         AdvancedFilterScreen(
-                            arts = arts, baseFilter = currentDraft, tax = tax, names = names, tags = tags,
-                            onApply = { ruleGroups = it }, onClose = onDismiss, embedded = true,
-                            onGroupsChange = { ruleGroups = it },
+                            groups = ruleGroups, tax = tax, tags = tags, tagPool = tags0,
+                            artists = artists, artistPool = artistPool0,
+                            resultCount = count.takeIf { warning == null },
+                            countFor = { groups -> if (basicWarning == null) countFor(currentDraft.copy(ruleGroups = groups)) else null },
+                            onChange = { ruleGroups = it },
                         )
                     }
                 }
@@ -472,32 +511,8 @@ fun FilterSheet(
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 9.dp)) {
                 if (warning != null) Text(warning, color = Warn, style = T.label, modifier = Modifier.padding(bottom = 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    StudioChoice("重置", false) {
-                        worldId = null
-                        artistId = null
-                        folderId = if (lockFolder) init.folderId else null
-                        excludedFolderIds = emptySet()
-                        roleIds = emptySet()
-                        excludedRoleIds = emptySet()
-                        roleMode = RoleMode.And
-                        excludePets = false
-                        selTags = emptySet()
-                        excludedTags = emptySet()
-                        matchAllTags = false
-                        gaps = emptySet()
-                        query = ""
-                        priceMin = ""
-                        priceMax = ""
-                        dateFrom = ""
-                        dateTo = ""
-                        starredOnly = false
-                        roleIncludeMode = true
-                        folderIncludeMode = true
-                        tagIncludeMode = true
-                        ruleGroups = emptyList()
-                        editorGeneration++
-                    }
-                    PrimaryButton("查看 $count 件", onClick = { onApply(draft()) },
+                    StudioChoice("重置", false) { loadDraft(Filter(kind = kind)) }
+                    PrimaryButton(if (count == null) "待补全" else "查看 $count 件", onClick = { onApply(draft()) },
                         modifier = Modifier.weight(1f), enabled = warning == null)
                 }
             }
@@ -545,13 +560,16 @@ fun FilterSheet(
             onDismissRequest = { showPresetsDialog = false },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("已存预设", style = T.titleSm, color = Paper) },
+            title = { Text("常用组合", style = T.titleSm, color = Paper) },
             text = {
                 if (presets.isEmpty()) {
-                    Text("暂无已存预设。勾选筛选条件后，点右上角「存为预设」即可保存。", style = T.bodySm, color = Muted)
+                    Text("选好筛选条件后，点右上角「保存」即可添加常用组合。", style = T.bodySm, color = Muted)
                 } else {
                     LazyColumn(Modifier.heightIn(max = 360.dp)) {
                         items(presets, key = { it.name }) { p ->
+                            val repair = remember(p, tax.roles, tags.all, tags.groups) {
+                                p.filter.ruleGroups.hasIncompleteRule(tax, tags)
+                            }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -559,7 +577,12 @@ fun FilterSheet(
                                     .clickable {
                                         showPresetsDialog = false
                                         val clean = FilterPresets.sanitize(p.filter, tax, tags, folders, artists)
-                                        if (clean.condCount == 0) {
+                                        if (repair) {
+                                            // 直接套用清理后的组可能把「插图且低价」放宽为所有低价稿。
+                                            loadDraft(clean.copy(ruleGroups = p.filter.activeRuleGroups), p.name)
+                                            focus.clearFocus()
+                                            scope.launch { pager.scrollToPage(3) }
+                                        } else if (clean.condCount == 0) {
                                             toast(ctx, "「${p.name}」的条件已经全部失效")
                                         } else {
                                             onApply(clean.copy(sort = init.sort))
@@ -568,14 +591,10 @@ fun FilterSheet(
                                     .padding(horizontal = 6.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    p.name,
-                                    style = T.bodySm,
-                                    color = Paper,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, style = T.bodySm, color = Paper)
+                                    if (repair) Text("补全高级条件", style = T.label, color = Warn)
+                                }
                                 Spacer(Modifier.width(Space.s))
                                 Text(
                                     "管理",
@@ -682,6 +701,7 @@ fun FilterSheet(
             artists = artists,
             current = currentArtistName,
             clearLabel = "不限",
+            allowCustom = false,
             onDismiss = { showArtistPicker = false },
             onPick = { pickedName ->
                 showArtistPicker = false
@@ -695,63 +715,36 @@ fun FilterSheet(
         )
     }
 
-    if (showSaveDialog) {
-        AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
-            containerColor = CardBg,
-            title = { Text("存为筛选预设", style = T.title, color = Paper) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "随库同步存于 meta/filter_presets.json；可在基础页「已存预设」里一键应用或管理",
-                        style = T.micro,
-                        color = Muted,
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 13.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (presetName.isEmpty()) Text("输入预设名称", style = T.bodySm, color = Muted)
-                        BasicTextField(
-                            value = presetName,
-                            onValueChange = { presetName = it },
-                            singleLine = true,
-                            textStyle = T.bodySm.copy(color = Paper),
-                            cursorBrush = SolidColor(Accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+    AppModalSheetHost(visible = showSaveDialog, onDismiss = { showSaveDialog = false }) {
+        val finalName = presetName.trim().ifBlank { FilterPresets.autoName(currentDraft, tax, tags, folders) }
+        val existed = presets.any { it.name == finalName }
+        RuleSheet(
+            title = "保存为常用组合",
+            close = { showSaveDialog = false },
+            footer = {
+                PrimaryButton(
+                    text = if (existed) "更新同名组合" else "保存",
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    enabled = canSave,
+                    onClick = {
+                        if (presetBook.upsert(finalName, currentDraft)) {
+                            presets.clear()
+                            presets.addAll(presetBook.all)
+                            FilterPresets.save(prefs, presets)
+                            toast(ctx, if (existed) "已更新「$finalName」" else "已保存「$finalName」")
+                            repairing = null
+                            showSaveDialog = false
+                        } else {
+                            toast(ctx, "保存失败，检查库目录是否可写")
+                        }
+                    },
+                )
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    val cur = draft()
-                    val finalName = presetName.trim().ifBlank {
-                        FilterPresets.autoName(cur, tax, tags, folders)
-                    }
-                    val existed = presets.any { it.name == finalName }
-                    val ok = presetBook.upsert(finalName, cur)
-                    if (ok) {
-                        presets.clear()
-                        presets.addAll(presetBook.all)
-                        FilterPresets.save(prefs, presets)
-                        toast(ctx, if (existed) "已更新预设「$finalName」" else "已保存预设「$finalName」")
-                        showSaveDialog = false
-                    } else {
-                        toast(ctx, "保存失败，检查库目录是否可写")
-                    }
-                }) { Text("保存", color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) { Text("取消", color = Muted) }
-            },
-        )
+        ) {
+            Field(presetName, { presetName = it }, "组合名称")
+            if (existed) Text("将替换「$finalName」中的筛选条件", color = OnMid, style = T.bodySm,
+                modifier = Modifier.padding(top = 8.dp))
+        }
     }
 
     if (pickingRangeDate != 0) {
@@ -769,7 +762,7 @@ fun FilterSheet(
     }
 
     presetMenuTarget?.let { target ->
-        val canOverwrite = draft().condCount > 0 && !transientScope
+        val canOverwrite = canSave
         AlertDialog(
             onDismissRequest = { presetMenuTarget = null },
             containerColor = CardBg,
@@ -908,9 +901,6 @@ private fun BasicFilterPage(
     onKind: (KindFilter) -> Unit,
     starredOnly: Boolean,
     onToggleStarred: () -> Unit,
-    showExcludePets: Boolean,
-    excludePets: Boolean,
-    onToggleExcludePets: () -> Unit,
     gaps: Set<com.yejing.artvault.Gap>,
     onOpenGaps: () -> Unit,
     lockFolder: Boolean,
@@ -973,14 +963,6 @@ private fun BasicFilterPage(
             verticalAlignment = Alignment.CenterVertically) {
             Text("只看星标", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
             CompactSwitch(starredOnly)
-        }
-        if (showExcludePets) {
-            HairLine(color = OutlineSoft)
-            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(onClick = onToggleExcludePets),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("不含任何附属角色", style = T.bodySm, color = if (excludePets) Warn else Paper, modifier = Modifier.weight(1f))
-                CompactSwitch(excludePets)
-            }
         }
         HairLine(color = OutlineSoft)
         Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1168,7 +1150,10 @@ private fun RoleFilterPage(
     excludedRoleIds: Set<String>,
     roleMode: RoleMode,
     onRoleMode: (RoleMode) -> Unit,
+    hasPets: Boolean,
     excludePets: Boolean,
+    requireAnyPet: Boolean,
+    onRequireAnyPet: () -> Unit,
     onWithoutPets: () -> Unit,
     onToggleRole: (String) -> Unit,
     onClearCurrentMode: () -> Unit,
@@ -1195,12 +1180,44 @@ private fun RoleFilterPage(
         }
         Spacer(Modifier.height(9.dp))
         Field(query, { query = it }, "搜索角色或世界观")
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.clickable(onClick = onWithoutPets).padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("不含附属", color = if (excludePets) Warn else OnMid, style = T.label)
-                Spacer(Modifier.width(8.dp))
-                CompactSwitch(checked = excludePets)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (hasPets) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRequireAnyPet)
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterCheckBox(checked = requireAnyPet, danger = false)
+                    Text(
+                        "包含任意附属",
+                        color = if (requireAnyPet) Accent else OnMid,
+                        style = T.label,
+                        fontWeight = if (requireAnyPet) FontWeight.Medium else FontWeight.Normal,
+                    )
+                }
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onWithoutPets)
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterCheckBox(checked = excludePets, danger = true)
+                    Text(
+                        "不含附属",
+                        color = if (excludePets) Warn else OnMid,
+                        style = T.label,
+                        fontWeight = if (excludePets) FontWeight.Medium else FontWeight.Normal,
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
             if ((if (includeMode) roleIds else excludedRoleIds).isNotEmpty()) {
