@@ -174,6 +174,7 @@ fun FilterSheet(
     lockFolder: Boolean = false,
     lockedKind: KindFilter? = null,
     defaultKind: KindFilter? = null,
+    referenceIds: Set<String>? = null,
     hideKind: Boolean = false,
     countMatches: ((Filter) -> Int)? = null,
     transientScope: Boolean = false,
@@ -235,8 +236,9 @@ fun FilterSheet(
     var kindTouched by remember { mutableStateOf(init.hasExplicitKind) }
 
     val effectiveKind = lockedKind ?: kind
-    val kindScoped = remember(arts, effectiveKind) {
-        when (effectiveKind) {
+    val kindScoped = remember(arts, effectiveKind, referenceIds, kindTouched) {
+        if (referenceIds != null && !kindTouched) arts.filter { it.reference || it.id in referenceIds }
+        else when (effectiveKind) {
             KindFilter.Artwork -> arts.filter { it.kind == ArtKind.Artwork }
             KindFilter.NonArt -> arts.filter { it.kind == ArtKind.NonArt }
             KindFilter.All -> arts
@@ -302,8 +304,8 @@ fun FilterSheet(
     // 重置与补全旧组合沿用同样的入口限制。这里仅更新界面，不写回原组合。
     fun loadDraft(next: Filter, repairName: String? = null, resetKind: Boolean = false) {
         repairing = repairName
-        kind = lockedKind ?: if (resetKind && defaultKind != null) defaultKind else next.kind
-        kindTouched = if (resetKind) false else (defaultKind != null && lockedKind == null && (next.hasExplicitKind || next.kind != defaultKind))
+        kindTouched = !resetKind && lockedKind == null && next.hasExplicitKind
+        kind = lockedKind ?: if (kindTouched) next.kind else defaultKind ?: next.kind
         worldId = next.worldId
         artistId = next.artistId
         folderId = if (lockFolder) init.folderId else next.folderId
@@ -397,9 +399,11 @@ fun FilterSheet(
                     0 -> BasicFilterPage(
                         showKind = lockedKind == null && !hideKind,
                         kind = kind,
+                        referenceScope = referenceIds != null,
+                        followReference = referenceIds != null && !kindTouched,
                         onKind = { next ->
-                            kind = next
-                            kindTouched = defaultKind == null || next != defaultKind
+                            kind = next ?: defaultKind ?: KindFilter.Artwork
+                            kindTouched = next != null
                         },
                         starredOnly = starredOnly,
                         onToggleStarred = { starredOnly = !starredOnly },
@@ -910,7 +914,9 @@ private fun buildFolderSummary(
 private fun BasicFilterPage(
     showKind: Boolean,
     kind: KindFilter,
-    onKind: (KindFilter) -> Unit,
+    referenceScope: Boolean,
+    followReference: Boolean,
+    onKind: (KindFilter?) -> Unit,
     starredOnly: Boolean,
     onToggleStarred: () -> Unit,
     gaps: Set<com.yejing.artvault.Gap>,
@@ -953,8 +959,11 @@ private fun BasicFilterPage(
     ) {
         Spacer(Modifier.height(12.dp))
         if (showKind) {
-            val options = listOf(KindFilter.Showcase, KindFilter.Artwork, KindFilter.NonArt, KindFilter.All)
-            ChoiceTrack(options.map { it.label }, options.indexOf(kind), Modifier.fillMaxWidth()) {
+            val options = buildList<KindFilter?> {
+                if (referenceScope) add(null)
+                addAll(listOf(KindFilter.Showcase, KindFilter.Artwork, KindFilter.NonArt, KindFilter.All))
+            }
+            ChoiceTrack(options.map { it?.label ?: "参考" }, options.indexOf(if (followReference) null else kind), Modifier.fillMaxWidth()) {
                 onKind(options[it])
             }
             Spacer(Modifier.height(10.dp))
@@ -1430,7 +1439,7 @@ private fun CompactSwitch(checked: Boolean) {
     ) {
         Box(
             Modifier
-                .offset(x = thumbOffset)
+                .offset { androidx.compose.ui.unit.IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(20.dp)
                 .clip(CircleShape)
                 .background(OnAccent),

@@ -14,7 +14,7 @@ import com.drew.metadata.exif.ExifIFD0Directory
 import com.yejing.artvault.SimilarCore
 import com.yejing.artvault.StoredBlob
 import com.yejing.artvault.extOfMimeOrName
-import com.yejing.artvault.replaceFileAtomic
+import com.yejing.artvault.writeBinaryAtomic
 import com.yejing.artvault.storeStreamToBlob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -231,14 +231,11 @@ object DesktopImages {
             surface.makeImageSnapshot()
         } else src
         val encoded = outImg.encodeToData(EncodedImageFormat.WEBP, 82) ?: return@runCatching false
-        dst.parentFile?.mkdirs()
-        val tmp = File(dst.parentFile, "${dst.name}.${System.nanoTime()}.tmp")
-        tmp.writeBytes(encoded.bytes)
-        replaceFileAtomic(tmp, dst)
+        writeBinaryAtomic(dst) { it.write(encoded.bytes); true }
     }.getOrDefault(false)
 
     /** 居中方形裁剪生成 512×512 角色头像 `.webp`（支持自定义偏移与缩放） */
-    fun writeAvatarWebp(srcFile: File, dst: File, cropX: Float = 0f, cropY: Float = 0f, zoom: Float = 1f): Boolean =
+    fun encodeAvatarWebp(srcFile: File, cropX: Float = 0f, cropY: Float = 0f, zoom: Float = 1f): ByteArray? =
         runCatching {
             val raw = Image.makeFromEncoded(srcFile.readBytes())
             val ori = readExifOrientation(srcFile)
@@ -264,13 +261,8 @@ object DesktopImages {
                 Paint(),
                 true,
             )
-            val encoded = surface.makeImageSnapshot().encodeToData(EncodedImageFormat.WEBP, 88)
-                ?: return@runCatching false
-            dst.parentFile?.mkdirs()
-            val tmp = File(dst.parentFile, "${dst.name}.${System.nanoTime()}.tmp")
-            tmp.writeBytes(encoded.bytes)
-            replaceFileAtomic(tmp, dst)
-        }.getOrDefault(false)
+            surface.makeImageSnapshot().encodeToData(EncodedImageFormat.WEBP, 88)?.bytes
+        }.getOrNull()
 
     /**
      * 将本地图片文件流式入仓到 `blobs/` 并生成 `thumbs/<sha>.w640.webp`，返回 [StoredBlob]。

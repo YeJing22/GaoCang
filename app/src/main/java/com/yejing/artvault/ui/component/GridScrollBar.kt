@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -170,9 +171,12 @@ fun GridScrollBar(
     /** 默认使用固定长度抓手，彻底消除短列表滚动时因可见项数跳变导致的忽长忽短 */
     fixedThumb: Boolean = true,
 ) {
+    val counts by remember(state) {
+        derivedStateOf { state.layoutInfo.let { it.totalItemsCount to it.visibleItemsInfo.size } }
+    }
     ScrollBarCore(
-        total = state.layoutInfo.totalItemsCount,
-        visible = state.layoutInfo.visibleItemsInfo.size,
+        total = counts.first,
+        visible = counts.second,
         scrolling = state.isScrollInProgress,
         progress = { state.progressNow() },
         maxFirst = { state.maxFirstNow() },
@@ -210,9 +214,12 @@ fun ListScrollBar(
     fixedThumb: Boolean = true,
 ) {
     val knownSizes = remember(state) { HashMap<Int, Int>() }
+    val counts by remember(state) {
+        derivedStateOf { state.layoutInfo.let { it.totalItemsCount to it.visibleItemsInfo.size } }
+    }
     ScrollBarCore(
-        total = state.layoutInfo.totalItemsCount,
-        visible = state.layoutInfo.visibleItemsInfo.size,
+        total = counts.first,
+        visible = counts.second,
         canScroll = state.canScrollForward || state.canScrollBackward,
         scrolling = state.isScrollInProgress,
         progress = { state.progressNow(knownSizes) },

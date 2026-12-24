@@ -205,33 +205,36 @@ fun VisionIndexScreen(
                             ocrDone = 0
                             ocrTotal = (totalCount - ocrIndexed).coerceAtLeast(0)
                             scope.launch {
-                                val added = VisionOcr.buildIndex(
-                                    ctx = ctx,
-                                    arts = arts,
-                                    lib = lib,
-                                    shouldStop = { ocrStop.get() },
-                                    onProgress = { d, t ->
+                                try {
+                                    val result = VisionOcr.buildIndex(ctx, arts, lib, shouldStop = { ocrStop.get() }) { d, t ->
                                         ocrDone = d
                                         ocrTotal = t
-                                    },
-                                )
-                                ocrRunning = false
-                                refreshTick++
-                                onIndexChanged()
-                                toast(
-                                    ctx,
-                                    when {
-                                        ocrStop.get() -> "已暂停 OCR 扫描（本次处理 $added 件，进度已保存）"
-                                        added > 0 -> "OCR 扫描完成，新增 $added 件"
+                                    }
+                                    toast(ctx, when {
+                                        !result.persisted -> "文字已识别，但索引未能保存，请检查可用空间"
+                                        ocrStop.get() -> "已暂停扫描，本次更新 ${result.updated} 件"
+                                        result.failed != 0 -> "已更新 ${result.updated} 件，${result.failed} 件可在下次扫描时重试"
+                                        result.updated != 0 -> "已更新 ${result.updated} 件文字索引"
                                         else -> "OCR 索引已是最新"
-                                    },
-                                )
+                                    })
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    toast(ctx, "文字识别暂时无法完成，已有结果保留")
+                                } finally {
+                                    ocrRunning = false
+                                    refreshTick++
+                                    onIndexChanged()
+                                }
                             }
                         }
                         if (ocrIndexed > 0) {
                             ChipPill("清空索引") {
                                 if (anyRunning) return@ChipPill
-                                VisionOcr.clear(ctx)
+                                if (!VisionOcr.clear(ctx)) {
+                                    toast(ctx, "清空失败，已保留索引")
+                                    return@ChipPill
+                                }
                                 refreshTick++
                                 onIndexChanged()
                                 toast(ctx, "已清空 OCR 索引")

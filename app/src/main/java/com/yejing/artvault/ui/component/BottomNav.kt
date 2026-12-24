@@ -95,6 +95,9 @@ private val BarTop = 22.dp
 private val BarHeight = 64.dp
 private val BarBottom = 10.dp
 
+/** 自动滚到设置行时不能把点击位置放进浮动底栏，顶部渐变仍沿用原来的绘制区域。 */
+internal val BottomBarControlsHeight = BarHeight + BarBottom
+
 /**
  * 底栏底板。**导航态和动作态共用这一块**（同位置、同高、同圆角、同渐变），
  * 切换时只是里面的内容换掉——所以进出多选时网格一像素不动。

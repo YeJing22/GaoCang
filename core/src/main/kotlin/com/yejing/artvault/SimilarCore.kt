@@ -1,5 +1,8 @@
 package com.yejing.artvault
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -103,73 +106,81 @@ object SimilarCore {
         return ratio <= 1.20f
     }
 
+    /** 后台计算完整分组。忽略项过滤之后再决定界面显示上限。 */
+    suspend fun groupInBackground(items: List<Entry>, maxDistance: Int): List<SimilarGroup> =
+        withContext(Dispatchers.Default) {
+            groupByHash(items, maxDistance, Int.MAX_VALUE) { ensureActive() }
+        }
+
     fun groupByHash(
         rawItems: List<Entry>,
         maxDistance: Int,
         cap: Int = 80,
+        checkActive: () -> Unit = {},
     ): List<SimilarGroup> {
         val items = rawItems.filterNot { isDegenerate(it.hash) }
         val n = items.size
         if (n < 2) return emptyList()
-
-        val adj = Array(n) { ArrayList<Pair<Int, Int>>() }
-        for (i in 0 until n) {
-            val ei = items[i]
+        // 第一遍仅保存每个锚点的最近距离和候选数，避免密集组分配 O(n²) 个 Pair。
+        val counts = IntArray(n)
+        val nearest = IntArray(n) { Int.MAX_VALUE }
+        fun distance(i: Int, j: Int): Int {
+            val a = items[i]
+            val b = items[j]
+            return if (aspectCompatible(a.aspect, b.aspect)) hamming(a.hash, b.hash) else Int.MAX_VALUE
+        }
+        for (i in items.indices) {
+            checkActive()
             for (j in i + 1 until n) {
-                val ej = items[j]
-                if (!aspectCompatible(ei.aspect, ej.aspect)) continue
-                val d = hamming(ei.hash, ej.hash)
+                val d = distance(i, j)
                 if (d <= maxDistance) {
-                    adj[i].add(j to d)
-                    adj[j].add(i to d)
+                    counts[i]++
+                    counts[j]++
+                    nearest[i] = minOf(d, nearest[i])
+                    nearest[j] = minOf(d, nearest[j])
                 }
             }
         }
-
-        val order = (0 until n)
-            .filter { adj[it].isNotEmpty() }
-            .sortedWith(
-                compareBy<Int> { adj[it].minOf { p -> p.second } }
-                    .thenByDescending { adj[it].size }
-            )
+        val order = items.indices.filter { counts[it] != 0 }
+            .sortedWith(compareBy<Int> { nearest[it] }.thenByDescending { counts[it] })
         val assigned = BooleanArray(n)
-        val out = ArrayList<SimilarGroup>()
+        val out = arrayListOf<SimilarGroup>()
         val pairTolerance = maxDistance + 4
-
         for (seed in order) {
+            checkActive()
             if (assigned[seed]) continue
-            val members = ArrayList<Int>()
-            members.add(seed)
-            val candidates = adj[seed].sortedBy { it.second }
-            for ((cand, _) in candidates) {
-                if (assigned[cand]) continue
-                val fitsAll = members.all { m ->
-                    aspectCompatible(items[m].aspect, items[cand].aspect) &&
-                        hamming(items[m].hash, items[cand].hash) <= pairTolerance
-                }
-                if (fitsAll) members.add(cand)
+            val members = arrayListOf(seed)
+            val candidates = arrayListOf<Pair<Int, Int>>()
+            for (other in items.indices) {
+                if (assigned[other] || seed == other) continue
+                val d = distance(seed, other)
+                if (d <= maxDistance) candidates += other to d
             }
-            if (members.size >= 2) {
-                members.forEach { assigned[it] = true }
-                var sumDist = 0
-                var pairs = 0
-                for (a in 0 until members.size) {
-                    for (b in a + 1 until members.size) {
-                        sumDist += hamming(items[members[a]].hash, items[members[b]].hash)
-                        pairs++
-                    }
+            var sum = 0L
+            var pairs = 0L
+            for ((candidate, _) in candidates.sortedBy { it.second }) {
+                checkActive()
+                var added = 0L
+                val compatible = members.all { member ->
+                    val d = distance(member, candidate)
+                    added += d
+                    d <= pairTolerance
                 }
-                val avgDist = if (pairs > 0) (sumDist.toDouble() / pairs).roundToInt() else maxDistance
+                if (compatible) {
+                    sum += added
+                    pairs += members.size
+                    members.add(candidate)
+                }
+            }
+            if (pairs != 0L) {
+                members.forEach { assigned[it] = true }
                 out += SimilarGroup(
                     arts = members.map { items[it].art }.sortedByDescending { Dates.sortKey(it.receivedAt) },
-                    avgDistance = avgDist,
+                    avgDistance = (sum.toDouble() / pairs).roundToInt(),
                 )
             }
         }
-
-        return out
-            .sortedWith(compareBy<SimilarGroup> { it.avgDistance }.thenByDescending { it.arts.size })
-            .take(cap)
+        return out.sortedWith(compareBy<SimilarGroup> { it.avgDistance }.thenByDescending { it.arts.size }).take(cap)
     }
 
     fun loadCache(file: File): MutableMap<String, DualHash> {

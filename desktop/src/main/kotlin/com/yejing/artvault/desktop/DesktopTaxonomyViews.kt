@@ -73,6 +73,8 @@ import com.yejing.artvault.countedOnly
 import com.yejing.artvault.groupByInitialJvm
 import com.yejing.artvault.pairKey
 import com.yejing.artvault.shareFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
@@ -435,14 +437,19 @@ fun DesktopRoleDetailDialog(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 DButton("保存头像", primary = true, onClick = {
-                                    val dst = state.tax.avatarTarget(role.id)
-                                    if (dst != null && DesktopImages.writeAvatarWebp(srcF, dst, cropX, cropY, cropZoom)) {
-                                        state.runEntityAction("更换角色头像") {
-                                            state.tax.setAvatar(role.id, "avatars/${role.id}.webp")
-                                        }
+                                    val x = cropX
+                                    val y = cropY
+                                    val zoom = cropZoom
+                                    state.runEntityAction("更换角色头像", onSuccess = {
                                         DesktopImages.clearMemoryCache()
                                         avatarSrcFile = null
                                         state.showToast("已保存头像")
+                                    }) {
+                                        val bytes = withContext(Dispatchers.IO) {
+                                            DesktopImages.encodeAvatarWebp(srcF, x, y, zoom)
+                                        }
+                                        checkNotNull(bytes) { "未能生成头像，请检查源图片" }
+                                        state.tax.replaceAvatar(role.id, bytes)
                                     }
                                 })
                                 DButton("取消", onClick = { avatarSrcFile = null })
@@ -835,15 +842,9 @@ fun DesktopArtistsView(state: DesktopVaultState) {
             entity = a,
             onDismiss = { renaming = null },
             onSave = { newPrimary, newAliases ->
-                var err: String? = null
-                state.runEntityAction("更新画师名称与别名") {
-                    err = state.artists.updateNames(a.id, newPrimary, newAliases)
-                    err == null
-                }
-                if (err == null) {
-                    renaming = null
-                } else {
-                    state.showToast(err!!)
+                state.runEntityAction("更新画师名称与别名", onSuccess = { renaming = null }) {
+                    val problem = state.artists.updateNames(a.id, newPrimary, newAliases)
+                    check(problem == null) { problem.orEmpty() }
                 }
             },
         )
@@ -1104,10 +1105,9 @@ fun DesktopTagsView(state: DesktopVaultState) {
                     DButton("取消", onClick = { managingGroup = null })
                     Spacer(Modifier.width(8.dp))
                     DButton("保存分组", primary = true, onClick = {
-                        state.runEntityAction("更新「${grp.name}」成员") {
+                        state.runEntityAction("更新「${grp.name}」成员", onSuccess = { managingGroup = null }) {
                             state.tags.setGroupMembers(grp.id, pickedIds)
                         }
-                        managingGroup = null
                     })
                 }
             }
@@ -1132,10 +1132,9 @@ fun DesktopTagsView(state: DesktopVaultState) {
             initial = t.name,
             onDismiss = { renamingTag = null },
             onConfirm = { next ->
-                state.runEntityAction("重命名标签") {
-                    if (!state.tags.rename(t.id, next)) state.showToast("改名失败：新名字已存在")
+                state.runEntityAction("重命名标签", onSuccess = { renamingTag = null }) {
+                    state.tags.rename(t.id, next)
                 }
-                renamingTag = null
             },
         )
     }

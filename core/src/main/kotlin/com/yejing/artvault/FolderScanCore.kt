@@ -1,5 +1,7 @@
 package com.yejing.artvault
 
+import org.json.JSONArray
+import java.time.Instant
 import java.io.File
 
 data class ScannedImageFile(
@@ -156,15 +158,61 @@ fun resolveSubfolderMapping(
     folders: FolderBook,
 ): Pair<ArtKind, String?> {
     if (!mapSubfolder || firstSubdir.isNullOrBlank()) {
+        if (fallbackFolderId != null) {
+            check(folders.byId(fallbackFolderId)?.isNonArt == false && folders.document?.current() == true) {
+                "默认归档已变化，请重新选择"
+            }
+        }
         return ArtKind.Artwork to fallbackFolderId
     }
     val trimmed = firstSubdir.trim()
     if (trimmed.isEmpty() || trimmed == "未分类") {
         return ArtKind.Artwork to null
     }
+    val document = folders.document
+    check(document?.current() == true && document.file.canUpdateMetadata()) { "归档记录已变化，请刷新稿库" }
     val existing = folders.byName(trimmed)
     if (existing != null && existing.isNonArt) {
         return ArtKind.NonArt to existing.id
     }
-    return ArtKind.Artwork to folders.ensure(trimmed)
+    return ArtKind.Artwork to checkNotNull(folders.ensure(trimmed)) { "无法保存归档「$trimmed」" }
+}
+
+/** 两端的文件夹导入共用归档、画师和标签解析。按文件报告失败，不能把建档失败当作没填。 */
+class FolderArtworkImporter(
+    root: File,
+    private val opts: FolderImportOptions,
+    private val artists: ArtistBook,
+    private val tags: TagBook,
+    private val folders: FolderBook,
+    private val tax: Taxonomy,
+) {
+    private val importer = ArtworkImporter(root, tax)
+    private val now = Instant.now().toString()
+
+    fun create(item: ScannedImageFile, blob: StoredBlob, receivedAt: String): String {
+        val (kind, folderId) = resolveSubfolderMapping(
+            item.firstSubdir, opts.includeSubdirs && opts.mapSubfolderToArchive, opts.fallbackFolderId, folders,
+        )
+        if (opts.worldId != null) {
+            check(tax.document?.current() == true && tax.worlds.any { it.id == opts.worldId }) { "世界观已变化，请重新选择" }
+        }
+        val form = ImportForm(
+            worldId = opts.worldId,
+            folderId = folderId,
+            title = if (opts.useFileNameAsTitle) item.file.nameWithoutExtension.trim() else "",
+            artist = if (kind == ArtKind.Artwork) opts.artist else "",
+            selfMade = kind == ArtKind.Artwork && opts.selfMade,
+            tags = opts.tags,
+            receivedAt = receivedAt,
+            dateGuessed = true,
+            kind = kind,
+        )
+        val (ids, shares, tagIds) = resolveFormEntities(form, artists, tags)
+        return importer.create(newArtJson(
+            id = newId(), form = form, artistId = ids.firstOrNull(), tagIds = tagIds,
+            now = now, price = null, versions = JSONArray().put(blob.toVersionJson(primary = true)),
+            artistIds = ids, artistPrices = shares,
+        ))
+    }
 }

@@ -237,7 +237,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
 
     fun flushTextDraftsIfDirty(label: String = "编辑稿件文本") {
         if (isDirty) {
-            state.editArtAutoSave(art.id, buildBaseForm(), label)
+            state.editArtAutoSave(art, buildBaseForm(), label)
         }
     }
 
@@ -510,7 +510,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                             val even = com.yejing.artvault.splitMoneyEvenly(total, origArtists)
                             sharesDraft = even.mapValues { it.value.toString() }
                             state.editArtAutoSave(
-                                art.id,
+                                art,
                                 buildBaseForm(nextArtistPrices = even),
                                 "均摊合作画师金额",
                             )
@@ -518,7 +518,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                         onSyncTotalFromSum = { sum ->
                             priceDraft = sum.toString()
                             state.editArtAutoSave(
-                                art.id,
+                                art,
                                 buildBaseForm(nextPrice = sum),
                                 "同步分账合计到总价",
                             )
@@ -536,7 +536,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                         dateDraft = confirmed
                         dateGuessedDraft = false
                         state.editArtAutoSave(
-                            art.id,
+                            art,
                             buildBaseForm(nextReceivedAt = confirmed, nextDateGuessed = false),
                             "确认收稿时间",
                         )
@@ -577,9 +577,9 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     state.requestConfirm(
                         title = if (toNonArt) "转为非稿件" else "转回普通稿件",
                         message = if (toNonArt) {
-                            "将「${art.title.ifBlank { "未命名" }}」转为非稿件（不再计入约稿件数与账本花费）。$priceNote"
+                            "将「${art.title.ifBlank { "未命名" }}」转为非稿件（不再计入约稿件数与回顾花费）。$priceNote"
                         } else {
-                            "将「${art.title.ifBlank { "未命名" }}」转回普通稿件并计入账本统计。$priceNote"
+                            "将「${art.title.ifBlank { "未命名" }}」转回普通稿件并计入回顾统计。$priceNote"
                         },
                         confirmLabel = if (toNonArt) "确认转换" else "确认转回",
                         danger = toNonArt && art.priceTotal != null,
@@ -596,14 +596,14 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 DChip("未分", art.worldId == null) {
                     if (art.worldId != null) {
-                        state.editArtAutoSave(art.id, buildBaseForm(nextWorldId = null), "清空世界观")
+                        state.editArtAutoSave(art, buildBaseForm(nextWorldId = null), "清空世界观")
                     }
                 }
                 state.tax.worlds.forEach { w ->
                     val on = art.worldId == w.id
                     DChip(w.name, on) {
                         val nextW = if (on) null else w.id
-                        state.editArtAutoSave(art.id, buildBaseForm(nextWorldId = nextW), "修改世界观")
+                        state.editArtAutoSave(art, buildBaseForm(nextWorldId = nextW), "修改世界观")
                     }
                 }
             }
@@ -615,7 +615,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 if (art.kind == ArtKind.Artwork) {
                     DChip("未分类", art.folderId == null) {
                         if (art.folderId != null) {
-                            state.editArtAutoSave(art.id, buildBaseForm(nextFolderId = null), "设为未分类")
+                            state.editArtAutoSave(art, buildBaseForm(nextFolderId = null), "设为未分类")
                         }
                     }
                 }
@@ -624,7 +624,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     DChip(f.name, on) {
                         val nextF = if (on && art.kind == ArtKind.Artwork) null else f.id
                         if (nextF != art.folderId) {
-                            state.editArtAutoSave(art.id, buildBaseForm(nextFolderId = nextF), "修改归档文件夹")
+                            state.editArtAutoSave(art, buildBaseForm(nextFolderId = nextF), "修改归档文件夹")
                         }
                     }
                 }
@@ -643,7 +643,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     onToggleRole = { r ->
                         val on = r.id in art.roleIds
                         val nextR = if (on) art.roleIds - r.id else art.roleIds + r.id
-                        state.editArtAutoSave(art.id, buildBaseForm(nextRoleIds = nextR), "修改角色")
+                        state.editArtAutoSave(art, buildBaseForm(nextRoleIds = nextR), "修改角色")
                     },
                 )
             }
@@ -686,7 +686,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                                     .clip(RoundedCornerShape(4.dp))
                                     .clickable {
                                         val nextT = currentTags - tName
-                                        state.editArtAutoSave(art.id, buildBaseForm(nextTags = nextT), "移除标签「$tName」")
+                                        state.editArtAutoSave(art, buildBaseForm(nextTags = nextT), "移除标签「$tName」")
                                     }
                                     .padding(horizontal = 3.dp),
                             )
@@ -795,7 +795,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
             primary = isDirty,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                state.editArt(art.id, buildBaseForm(), "保存稿件信息")
+                state.editArt(art, buildBaseForm(), "保存稿件信息")
             },
         )
     }
@@ -809,7 +809,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 dateDraft = picked
                 dateGuessedDraft = false
                 state.editArt(
-                    art.id,
+                    art,
                     buildBaseForm(nextReceivedAt = picked, nextDateGuessed = false),
                     "修改收稿时间",
                 )
@@ -829,7 +829,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
             onConfirm = { picked ->
                 showTagPicker = false
                 if (picked != currentTags) {
-                    state.editArtAutoSave(art.id, buildBaseForm(nextTags = picked), "修改标签")
+                    state.editArtAutoSave(art, buildBaseForm(nextTags = picked), "修改标签")
                 }
             },
         )
@@ -846,7 +846,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 showArtistPicker = false
                 sharesDraft = sharesDraft.filterKeys { it in picked }
                 state.editArtAutoSave(
-                    art.id,
+                    art,
                     buildBaseForm(
                         nextArtists = picked,
                         nextArtistPrices = curSharesParsed.filterKeys { it in picked },
@@ -859,7 +859,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 showArtistPicker = false
                 sharesDraft = emptyMap()
                 state.editArtAutoSave(
-                    art.id,
+                    art,
                     buildBaseForm(nextArtists = emptyList(), nextArtistPrices = emptyMap(), nextSelfMade = true),
                     "设为自制",
                 )

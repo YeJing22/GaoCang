@@ -31,6 +31,16 @@ class ReviewTest {
         assertTrue(ReviewIndex(emptyList()).years.isEmpty())
     }
 
+    @Test fun monthlyCountsAreIndependentOfPaidAndFreePrices() {
+        val data = ReviewIndex(listOf(art("a", 0, "2025-12-30"), art("b", null, "2026-02-02"),
+            art("c", 15, "2026-02-06"), art("d", 35, "2026-02-08").copy(kind = ArtKind.NonArt)))
+        val rows = data.recentMonths(3)
+        assertEquals(listOf(12, 1, 2), rows.map { it.period.month })
+        assertEquals(listOf(1, 0, 2), rows.map { it.slice.count })
+        assertEquals(listOf(0L, null, 15L), rows.map { it.slice.spend })
+        assertTrue(ReviewIndex(emptyList()).recentMonths(12).isEmpty())
+    }
+
     @Test fun totalsAndPaidMeanCountSlotsAndRetainTies() {
         val same = art("a", 150)
         val book = ReviewBook(listOf(same, same, art("b", 150), art("c", 0),

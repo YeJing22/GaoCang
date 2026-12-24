@@ -118,24 +118,31 @@ fun TrashScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(tab) { listState.scrollToItem(0) }
 
-    fun restoreSlot(t: TrashedArt) {
+    var pendingRestore by remember(root) { mutableStateOf<RestorePlan?>(null) }
+
+    fun finishRestore(result: RestoreResult) {
+        busy = false
+        toast(ctx, result.message)
+        refresh++
+        if (result != RestoreResult.Changed) onChanged()
+    }
+
+    fun restoreSlot(t: TrashedArt, approved: RestorePlan? = null) {
         if (busy) return
         busy = true
         scope.launch {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val ok = withContext(Dispatchers.IO) { Trash(root).restore(t) }
-                withContext(Dispatchers.Main.immediate) {
-                    busy = false
-                    toast(
-                        ctx,
-                        if (ok) "已恢复" else "恢复失败，原 ID 已占用或记录已变化，请刷新后核对",
-                    )
-                    if (ok) {
-                        refresh++
-                        onChanged()
-                    }
+            val trash = Trash(root)
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val plan = approved ?: trash.previewRestore(t)
+                    if (approved == null && plan.missing.isNotEmpty()) plan to null
+                    else plan to trash.restore(plan)
                 }
             }
+            busy = false
+            outcome.onSuccess { (plan, result) ->
+                if (result == null) pendingRestore = plan else finishRestore(result)
+            }.onFailure { toast(ctx, it.message ?: "暂时无法核验回收记录") }
         }
     }
 
@@ -143,21 +150,23 @@ fun TrashScreen(
         if (busy) return
         busy = true
         scope.launch {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val ok = withContext(Dispatchers.IO) { Trash(root).restore(v) }
-                withContext(Dispatchers.Main.immediate) {
-                    busy = false
-                    toast(
-                        ctx,
-                        if (ok) "已加回「${v.artTitleNow ?: v.artTitle}」" else "恢复失败：所属槽已不在库里",
-                    )
-                    if (ok) {
-                        refresh++
-                        onChanged()
-                    }
-                }
-            }
+            finishRestore(withContext(Dispatchers.IO) { Trash(root).restoreVersion(v) })
         }
+    }
+
+    pendingRestore?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            containerColor = CardBg,
+            title = { Text("部分资料已不存在", style = T.titleSm, color = Paper) },
+            text = { Text("缺少${plan.missing.joinToString("、")}。继续恢复会移除这些引用，保留其他资料。也可以取消，等同步完成再试。",
+                style = T.bodySm, color = OnMid) },
+            confirmButton = { TextButton(onClick = {
+                pendingRestore = null
+                restoreSlot(plan.entry, plan)
+            }) { Text("移除失效引用并恢复", style = T.bodySm, color = Accent) } },
+            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("取消", color = OnMid) } },
+        )
     }
 
     Column(Modifier.fillMaxSize().background(Ink)) {

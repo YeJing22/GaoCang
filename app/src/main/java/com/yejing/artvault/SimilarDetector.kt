@@ -64,13 +64,12 @@ import com.yejing.artvault.ui.component.GIcon
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import com.yejing.artvault.SimilarCore.DualHash
+import com.yejing.artvault.SimilarCore.Entry
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * 纯本地 128-bit 双向感知哈希（横向 9×8 + 纵向 8×9 dHash）相似图 / 压缩重复图检测。
@@ -95,166 +94,6 @@ object SimilarDetector {
     var hasScanned: Boolean = false
         private set
 
-    data class DualHash(val h: Long, val v: Long) {
-        val totalBitsSet: Int get() = java.lang.Long.bitCount(h) + java.lang.Long.bitCount(v)
-        fun encode(): String = "${java.lang.Long.toHexString(h)}:${java.lang.Long.toHexString(v)}"
-        companion object {
-            fun decode(s: String): DualHash? {
-                val p = s.indexOf(':')
-                if (p <= 0 || p >= s.lastIndex) return null
-                return runCatching {
-                    DualHash(
-                        java.lang.Long.parseUnsignedLong(s.substring(0, p), 16),
-                        java.lang.Long.parseUnsignedLong(s.substring(p + 1), 16),
-                    )
-                }.getOrNull()
-            }
-        }
-    }
-
-    data class Entry(
-        val art: Art,
-        val hash: DualHash,
-        /** 主图宽高比（未知则为 0f） */
-        val aspect: Float,
-    )
-
-    data class SimilarGroup(
-        val arts: List<Art>,
-        /** 组内平均两两汉明距离（0..128） */
-        val avgDistance: Int,
-    ) {
-        /** 组唯一键（用于持久化「忽略此组」与保持组内选中态） */
-        val key: String = arts.map { it.id }.sorted().joinToString("|")
-        val similarityPct: Int get() = (((128 - avgDistance).coerceIn(0, 128) / 128.0) * 100.0).roundToInt()
-    }
-
-    /** 横向 64-bit dHash：输入 9×8 灰度数组（长度 72） */
-    internal fun dHashHorizontal(luma9x8: IntArray): Long {
-        require(luma9x8.size >= 72)
-        var hash = 0L
-        var bit = 0
-        for (y in 0 until 8) {
-            val row = y * 9
-            for (x in 0 until 8) {
-                if (luma9x8[row + x] > luma9x8[row + x + 1]) {
-                    hash = hash or (1L shl bit)
-                }
-                bit++
-            }
-        }
-        return hash
-    }
-
-    /** 纵向 64-bit dHash：输入 8×9 灰度数组（长度 72） */
-    internal fun dHashVertical(luma8x9: IntArray): Long {
-        require(luma8x9.size >= 72)
-        var hash = 0L
-        var bit = 0
-        for (y in 0 until 8) {
-            val row = y * 8
-            val nextRow = (y + 1) * 8
-            for (x in 0 until 8) {
-                if (luma8x9[row + x] > luma8x9[nextRow + x]) {
-                    hash = hash or (1L shl bit)
-                }
-                bit++
-            }
-        }
-        return hash
-    }
-
-    /** 128-bit 汉明距离（0..128） */
-    fun hamming(a: DualHash, b: DualHash): Int =
-        java.lang.Long.bitCount(a.h xor b.h) + java.lang.Long.bitCount(a.v xor b.v)
-
-    /** 退化指纹判定：极少或极多置位通常对应纯色/近空白图，不参与模糊聚类 */
-    internal fun isDegenerate(dh: DualHash): Boolean {
-        val bits = dh.totalBitsSet
-        return bits < 6 || bits > 122
-    }
-
-    private fun aspectCompatible(a: Float, b: Float): Boolean {
-        if (a <= 0f || b <= 0f) return true
-        val ratio = max(a / b, b / a)
-        return ratio <= 1.20f
-    }
-
-    /**
-     * 紧致锚点聚类（非传递链）：
-     * - 组内每个成员必须与种子距离 ≤ [maxDistance]；
-     * - 且与组内已有每个成员距离 ≤ [maxDistance] + 4 且宽高比兼容。
-     * 彻底杜绝单链传递滚雪球出几十件无关稿件。
-     */
-    internal fun groupByHash(
-        rawItems: List<Entry>,
-        maxDistance: Int,
-        cap: Int = 80,
-    ): List<SimilarGroup> {
-        val items = rawItems.filterNot { isDegenerate(it.hash) }
-        val n = items.size
-        if (n < 2) return emptyList()
-
-        val adj = Array(n) { ArrayList<Pair<Int, Int>>() }
-        for (i in 0 until n) {
-            val ei = items[i]
-            for (j in i + 1 until n) {
-                val ej = items[j]
-                if (!aspectCompatible(ei.aspect, ej.aspect)) continue
-                val d = hamming(ei.hash, ej.hash)
-                if (d <= maxDistance) {
-                    adj[i].add(j to d)
-                    adj[j].add(i to d)
-                }
-            }
-        }
-
-        val order = (0 until n)
-            .filter { adj[it].isNotEmpty() }
-            .sortedWith(
-                compareBy<Int> { adj[it].minOf { p -> p.second } }
-                    .thenByDescending { adj[it].size }
-            )
-        val assigned = BooleanArray(n)
-        val out = ArrayList<SimilarGroup>()
-        val pairTolerance = maxDistance + 4
-
-        for (seed in order) {
-            if (assigned[seed]) continue
-            val members = ArrayList<Int>()
-            members.add(seed)
-            val candidates = adj[seed].sortedBy { it.second }
-            for ((cand, _) in candidates) {
-                if (assigned[cand]) continue
-                val fitsAll = members.all { m ->
-                    aspectCompatible(items[m].aspect, items[cand].aspect) &&
-                        hamming(items[m].hash, items[cand].hash) <= pairTolerance
-                }
-                if (fitsAll) members.add(cand)
-            }
-            if (members.size >= 2) {
-                members.forEach { assigned[it] = true }
-                var sumDist = 0
-                var pairs = 0
-                for (a in 0 until members.size) {
-                    for (b in a + 1 until members.size) {
-                        sumDist += hamming(items[members[a]].hash, items[members[b]].hash)
-                        pairs++
-                    }
-                }
-                val avgDist = if (pairs > 0) (sumDist.toDouble() / pairs).roundToInt() else maxDistance
-                out += SimilarGroup(
-                    arts = members.map { items[it].art }.sortedByDescending { Dates.sortKey(it.receivedAt) },
-                    avgDistance = avgDist,
-                )
-            }
-        }
-
-        return out
-            .sortedWith(compareBy<SimilarGroup> { it.avgDistance }.thenByDescending { it.arts.size })
-            .take(cap)
-    }
-
     /** 已有内存缓存时，立即同步映射出当前 `arts` 的指纹列表（返回 null 表示尚未做过扫描） */
     fun snapshotEntries(arts: List<Art>): List<Entry>? {
         if (!hasScanned) return null
@@ -277,23 +116,11 @@ object SimilarDetector {
     }
 
     /** 读取本地忽略组列表 */
-    fun loadIgnored(ctx: Context): Set<String> {
-        val f = File(ctx.cacheDir, IGNORED_FILE)
-        if (!f.isFile) return emptySet()
-        return runCatching {
-            val arr = JSONArray(f.readText())
-            buildSet {
-                for (i in 0 until arr.length()) {
-                    arr.optString(i, "").takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }.getOrDefault(emptySet())
-    }
+    fun loadIgnored(ctx: Context): Set<String> = SimilarCore.loadIgnored(File(ctx.cacheDir, IGNORED_FILE))
 
-    /** 新增一个忽略组并写盘 */
     fun addIgnored(ctx: Context, groupKey: String): Set<String> {
         val next = loadIgnored(ctx) + groupKey
-        saveIgnored(ctx, next)
+        SimilarCore.saveIgnored(File(ctx.cacheDir, IGNORED_FILE), next)
         return next
     }
 
@@ -301,20 +128,6 @@ object SimilarDetector {
     fun clearIgnored(ctx: Context): Set<String> {
         runCatching { File(ctx.cacheDir, IGNORED_FILE).delete() }
         return emptySet()
-    }
-
-    private fun saveIgnored(ctx: Context, keys: Set<String>) {
-        runCatching {
-            val f = File(ctx.cacheDir, IGNORED_FILE)
-            val arr = JSONArray()
-            keys.forEach { arr.put(it) }
-            val tmp = File(f.parentFile, "${f.name}.tmp")
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(f)) {
-                tmp.copyTo(f, overwrite = true)
-                tmp.delete()
-            }
-        }
     }
 
     /** 为全库稿件主图计算（或从本地/内存缓存秒读）128-bit 双向 dHash */
@@ -326,12 +139,13 @@ object SimilarDetector {
     ): List<Entry> = withContext(Dispatchers.IO) {
         val cacheFile = File(ctx.cacheDir, CACHE_FILE)
         if (memCache.isEmpty()) {
-            memCache.putAll(loadCache(cacheFile))
+            memCache.putAll(SimilarCore.loadCache(cacheFile))
         }
         var dirty = false
         val total = arts.size
         val out = ArrayList<Entry>(total)
         for ((i, art) in arts.withIndex()) {
+            ensureActive()
             val v = art.primary
             if (v != null && v.blob.isNotBlank()) {
                 val cached = memCache[v.blob]
@@ -355,7 +169,7 @@ object SimilarDetector {
                 withContext(Dispatchers.Main) { onProgress(i + 1, total) }
             }
         }
-        if (dirty) saveCache(cacheFile, memCache)
+        if (dirty) SimilarCore.saveCache(cacheFile, memCache)
         hasScanned = true
         out
     }
@@ -373,8 +187,8 @@ object SimilarDetector {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
-        val hHash = scaledLuma(decoded, 9, 8).let(::dHashHorizontal)
-        val vHash = scaledLuma(decoded, 8, 9).let(::dHashVertical)
+        val hHash = scaledLuma(decoded, 9, 8).let(SimilarCore::dHashHorizontal)
+        val vHash = scaledLuma(decoded, 8, 9).let(SimilarCore::dHashVertical)
         decoded.recycle()
         DualHash(hHash, vHash)
     }.getOrNull()
@@ -384,45 +198,7 @@ object SimilarDetector {
         val pixels = IntArray(tw * th)
         small.getPixels(pixels, 0, tw, 0, 0, tw, th)
         if (small !== src) small.recycle()
-        return IntArray(pixels.size) { idx ->
-            val p = pixels[idx]
-            val a = (p ushr 24) and 0xFF
-            val r0 = (p ushr 16) and 0xFF
-            val g0 = (p ushr 8) and 0xFF
-            val b0 = p and 0xFF
-            // 透明像素混入中性灰 128，避免透明底与实色底产生无意义噪声
-            val r = (r0 * a + 128 * (255 - a)) / 255
-            val g = (g0 * a + 128 * (255 - a)) / 255
-            val b = (b0 * a + 128 * (255 - a)) / 255
-            (77 * r + 150 * g + 29 * b) shr 8
-        }
-    }
-
-    private fun loadCache(file: File): MutableMap<String, DualHash> {
-        val out = HashMap<String, DualHash>(2048)
-        if (!file.isFile) return out
-        runCatching {
-            val o = JSONObject(file.readText())
-            val it = o.keys()
-            while (it.hasNext()) {
-                val k = it.next()
-                DualHash.decode(o.optString(k))?.let { dh -> out[k] = dh }
-            }
-        }
-        return out
-    }
-
-    private fun saveCache(file: File, cache: Map<String, DualHash>) {
-        runCatching {
-            val o = JSONObject()
-            cache.forEach { (k, v) -> o.put(k, v.encode()) }
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(o.toString())
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
-            }
-        }
+        return SimilarCore.argbToLuma(pixels)
     }
 }
 
@@ -490,15 +266,16 @@ fun SimilarScreen(
         }
     }
 
-    val allGroups = remember(entries, threshold) {
-        entries?.let { SimilarDetector.groupByHash(it, maxDistance = threshold) }
+    var grouped by remember(entries, threshold) { mutableStateOf<List<SimilarCore.SimilarGroup>?>(null) }
+    LaunchedEffect(entries, threshold) {
+        val current = entries ?: return@LaunchedEffect
+        grouped = SimilarCore.groupInBackground(current, threshold)
     }
+    val allGroups = grouped
     val groups = remember(allGroups, ignored) {
-        allGroups?.filterNot { it.key in ignored }
+        allGroups?.asSequence()?.filterNot { it.key in ignored }?.take(80)?.toList()
     }
-    val ignoredCount = remember(allGroups, groups) {
-        if (allGroups == null || groups == null) 0 else (allGroups.size - groups.size).coerceAtLeast(0)
-    }
+    val ignoredCount = remember(allGroups, ignored) { allGroups?.count { it.key in ignored } ?: 0 }
     val totalDupArts = remember(groups) { groups?.sumOf { it.arts.size } ?: 0 }
 
     Column(

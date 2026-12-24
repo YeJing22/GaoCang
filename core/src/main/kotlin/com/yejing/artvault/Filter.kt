@@ -159,10 +159,11 @@ fun referenceLinkStats(allArts: List<Art>): Map<String, ReferenceLinkStat> {
 fun List<Art>.filterByGalleryScope(
     scope: GalleryScope,
     allArts: List<Art> = this,
+    referenceIds: Set<String>? = null,
 ): List<Art> = when (scope) {
     GalleryScope.Showcase -> filter { it.kind == ArtKind.Artwork || it.starred }
     GalleryScope.Reference -> {
-        val linkedIds = referenceLinkStats(allArts).keys
+        val linkedIds = referenceIds ?: referenceLinkStats(allArts).keys
         filter { it.reference || it.id in linkedIds }
     }
     GalleryScope.SubLibrary -> filter { it.kind == ArtKind.NonArt }
@@ -311,6 +312,9 @@ data class Filter(
 
     fun withSort(s: Sort): Filter = copy(sort = s)
 
+    /** null 跟随图库，明确选「稿件」时仍保留用户意图。 */
+    fun chooseKind(value: KindFilter?): Filter = copy(kind = value ?: KindFilter.Artwork, explicitKind = value != null)
+
     fun apply(
         arts: List<Art>,
         names: VaultNames,
@@ -377,7 +381,7 @@ data class Filter(
             out = out.filter { a -> a.roleIds.none { it in petIds && it !in selectedPets } }
         }
 
-        if (requireAnyPet && petIds.isNotEmpty()) {
+        if (requireAnyPet) {
             out = out.filter { a -> a.roleIds.any { it in petIds } }
         }
 

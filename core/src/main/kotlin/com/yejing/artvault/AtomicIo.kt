@@ -116,29 +116,52 @@ private fun writeTemporary(tmp: File, text: String, durable: Boolean) {
 
 /**
  * 先写 .tmp 再原子替换，避免 Syncthing 读到半截 JSON。
- * 失败时绝不先删原文件；成功时同步通知 [OperationJournal] 记录变更。
+ * 失败时绝不先删原文件；提交前由 [OperationJournal] 保存保护记录。
  */
 fun writeJsonAtomic(f: File, o: JSONObject, durable: Boolean = false): Boolean {
     val parent = f.parentFile ?: return false
     parent.mkdirs()
     val text = o.toString(2)
-    val before = if (OperationJournal.isRecording()) {
-        // 已存在但读失败的文件不能记为「原来不存在」，否则撤销会误删。
-        runCatching { if (Files.notExists(f.toPath())) null else f.readText(Charsets.UTF_8) }
-            .getOrElse { return false }
-    } else {
-        null
+    return OperationJournal.guardedWrite(f, text) { writeRawAtomic(f, text, durable) }
+}
+
+/** 在替换前核对来源。expected 为 null 代表新建，已有的文件绝不被新建覆盖。 */
+internal fun writeJsonChecked(f: File, o: JSONObject, expected: String?, durable: Boolean = false): Boolean =
+    synchronized(ArtworkCommands.mutationLock) {
+        val text = o.toString(2)
+        fun matches() = runCatching {
+            !Files.isSymbolicLink(f.toPath()) && if (expected == null) Files.notExists(f.toPath())
+            else f.isFile && f.readText() == expected
+        }.getOrDefault(false)
+        if (!matches()) return@synchronized false
+        if (text == expected) return@synchronized true
+        OperationJournal.guardedWrite(f, text) {
+            val parent = f.parentFile ?: return@guardedWrite false
+            val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
+            runCatching {
+                parent.mkdirs()
+                writeTemporary(tmp, text, durable)
+                if (!matches()) false else replaceFileAtomic(tmp, f)
+            }.onFailure {
+                VaultLog.e("GaoCangIO", "无法写入 ${f.name}", it)
+            }.getOrDefault(false).also { if (!it) runCatching { tmp.delete() } }
+        }
     }
-    val tmp = File(parent, "${f.name}.${System.nanoTime()}.tmp")
-    val ok = runCatching {
-        writeTemporary(tmp, text, durable)
-        replaceFileAtomic(tmp, f)
-    }.onFailure {
-        VaultLog.e("GaoCangIO", "writeJsonAtomic failed: ${f.absolutePath}", it)
+
+/** 头像等二进制文件也必须完整写入临时文件后才替换。 */
+fun writeBinaryAtomic(file: File, write: (java.io.OutputStream) -> Boolean): Boolean {
+    val parent = file.parentFile ?: return false
+    val tmp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
+    return try {
+        parent.mkdirs()
+        val ok = tmp.outputStream().use { out -> write(out) }
+        ok && tmp.length() != 0L && replaceFileAtomic(tmp, file)
+    } catch (e: Exception) {
+        VaultLog.e("GaoCangIO", "无法更新 ${file.name}", e)
+        false
+    } finally {
         runCatching { tmp.delete() }
-    }.getOrDefault(false)
-    if (ok) OperationJournal.record(f, before, text)
-    return ok
+    }
 }
 
 /**

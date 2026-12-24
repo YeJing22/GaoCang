@@ -1,7 +1,6 @@
 package com.yejing.artvault
 
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,7 +50,6 @@ import com.yejing.artvault.ui.component.ExportChoiceDialog
 import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
-import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -837,49 +834,24 @@ fun VersionEditor(
         )
     }
 
-    val r = renameId?.let { id -> items.indexOfFirst { it.id.ifBlank { it.uid } == id } }
-    if (r != null && r in items.indices) {
-        AlertDialog(
-            onDismissRequest = { renameId = null },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("版本名称", style = T.titleSm, color = Paper) },
-            text = {
-                Column {
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        textStyle = T.bodySm.copy(color = Paper),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardBg)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 13.dp, vertical = 12.dp),
-                    )
-                    Spacer(Modifier.height(Space.s))
-                    Text("例：带背景 / 透明底 / 线稿", style = T.micro, color = Muted)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val name = renameText.trim()
-                    if (name.isNotEmpty() && name != items[r].label) {
-                        val oldName = items[r].label
-                        val next = items.toMutableList()
-                        next[r] = next[r].copy(label = name)
-                        items = next
-                        commit(next, "改名「$oldName」→「$name」")
-                    }
-                    renameId = null
-                }) { Text("保存", style = T.body, color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameId = null }) { Text("取消", style = T.body, color = Muted) }
-            },
-        )
+    AppModalSheetHost(target = renameId, onDismiss = { renameId = null }) { id ->
+        NamePromptContent(
+            title = "版本名称", hint = "如 带背景、透明底、线稿", text = renameText,
+            update = { renameText = it }, confirmLabel = "保存", close = { renameId = null },
+        ) { name ->
+            if (renameId != id) return@NamePromptContent
+            val r = items.indexOfFirst { it.id.ifBlank { it.uid } == id }
+            if (r !in items.indices) {
+                toast(ctx, "这个版本已变化，请重新选择")
+            } else if (name.isNotEmpty() && name != items[r].label) {
+                val oldName = items[r].label
+                val next = items.toMutableList()
+                next[r] = next[r].copy(label = name)
+                items = next
+                commit(next, "改名「$oldName」→「$name」")
+            }
+            renameId = null
+        }
     }
 
     val d = deleting?.let { uid -> items.indexOfFirst { it.uid == uid } }
@@ -949,62 +921,6 @@ fun VersionEditor(
             dismissButton = {
                 TextButton(onClick = { askBatchDelete = null }) { Text("取消", style = T.body, color = Muted) }
             },
-        )
-    }
-}
-
-/**
- * 独立页形态的版本管理。
- *
- * 详情页已经不用它了：那边走的是「页内版本模式」（把 InfoTab 换成 [VersionEditor]，见卡 13）。
- * 这层外壳 + Root 的 `versionOf` 分支暂时留着当回退，清理时整条链路一起删。
- */
-@Composable
-fun VersionScreen(
-    art: Art,
-    lib: Library,
-    root: File?,
-    tax: Taxonomy,
-    folders: FolderBook,
-    onClose: () -> Unit,
-    onChanged: () -> Unit,
-    /** 加版本：走和详情页同一个入口（选图 → 追加到这个槽） */
-    onAddVersion: (String) -> Unit,
-) {
-    Column(Modifier.fillMaxSize().background(Ink)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RoundIconButton(GI.Close, onClick = onClose, background = Color.Transparent)
-            Spacer(Modifier.width(Space.xxs))
-            Text("版本管理", style = T.title, color = Paper)
-            Spacer(Modifier.weight(1f))
-            // 在这里也能加：整理版本时想补一个是最自然的时机，不该让人退出去再加
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(AccentC)
-                    .clickable { onAddVersion(art.id) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text("＋", style = T.micro, color = Accent)
-                Text("加版本", style = T.micro, color = Accent)
-            }
-        }
-        VersionEditor(
-            art = art,
-            lib = lib,
-            root = root,
-            tax = tax,
-            folders = folders,
-            onChanged = onChanged,
-            modifier = Modifier.weight(1f),
         )
     }
 }

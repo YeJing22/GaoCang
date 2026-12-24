@@ -28,5 +28,8 @@ jobs:
           SDKM="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --install "platforms;android-37.2"
 
-      - name: Run unit tests and assemble Debug APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Run core, Android and desktop unit tests
+        run: ./gradlew :core:test :app:testDebugUnitTest :desktop:test
+
+      - name: Check Android and assemble Debug APK
+        run: ./gradlew :app:lintDebug :app:assembleDebug

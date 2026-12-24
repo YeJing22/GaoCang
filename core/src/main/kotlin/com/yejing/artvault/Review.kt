@@ -87,6 +87,17 @@ class ReviewIndex(arts: List<Art>) {
         else -> byMonth[period.year * 100 + period.month].orEmpty()
     }
 
+    /** 最近有收稿的月份为右端，空月也占一格。金额缺失和已记录 0 元保持区分。 */
+    fun recentMonths(count: Int): List<ReviewTimeRow> {
+        val end = byMonth.keys.filterNotNull().maxOrNull() ?: return emptyList()
+        val last = java.time.YearMonth.of(end / 100, end % 100)
+        return (count - 1 downTo 0).map { offset ->
+            val time = last.minusMonths(offset.toLong())
+            val p = ReviewPeriod(time.year, time.monthValue)
+            ReviewTimeRow(p, slice(ReviewMetric.All, works(p)))
+        }
+    }
+
     fun breakdown(period: ReviewPeriod): List<ReviewTimeRow> {
         val periods = when {
             period.undated || period.month != null -> emptyList()

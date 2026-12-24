@@ -161,7 +161,7 @@ fun DesktopTableView(
             kind = art.kind,
             links = art.links,
         )
-        state.editArtAutoSave(art.id, form, label)
+        state.editArtAutoSave(art, form, label)
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp)) {

@@ -10,12 +10,6 @@ import java.io.File
  * Android 端对 `:core` 对象的薄扩展层，保证现有 Android 页面无需改动任何调用签名。
  */
 
-fun LibraryCache.tryLoad(ctx: Context, root: File, artworksDir: File): List<Art>? =
-    tryLoad(ctx.cacheDir, root, artworksDir)
-
-fun LibraryCache.save(ctx: Context, root: File, artworksDir: File, arts: List<Art>) =
-    save(ctx.cacheDir, root, artworksDir, arts)
-
 fun ArtistLink.open(ctx: Context, url: String): Boolean = runCatching {
     ctx.startActivity(
         Intent(Intent.ACTION_VIEW, Uri.parse(url))

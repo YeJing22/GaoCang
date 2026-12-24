@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,7 +93,7 @@ fun MirrorRulesScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var diskTick by remember { mutableIntStateOf(0) }
-    var clearingFolder by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var clearingFolder by remember(root) { mutableStateOf<Pair<String, Mirror.RemovalPlan>?>(null) }
     var busyClear by remember { mutableStateOf(false) }
 
     val artRows = remember(arts, folders.all) {
@@ -131,14 +134,21 @@ fun MirrorRulesScreen(
         list
     }
 
-    val diskCounts by produceState<Map<String, Int>>(emptyMap(), root, artRows, nonArtRows, diskTick) {
+    val diskCounts by produceState<Map<String, Int>>(emptyMap(), root, arts, folders, diskTick) {
         value = if (root == null) emptyMap() else withContext(Dispatchers.IO) {
-            Mirror.reconcileManifest(root)
-            val m = HashMap<String, Int>()
-            (artRows + nonArtRows).forEach { row ->
-                m[row.name] = Mirror.diskCountInDir(root, row.name)
-            }
-            m
+            Mirror.folderDiskCounts(root, arts, folders)
+        }
+    }
+
+    fun reviewRemoval(row: FolderRuleRow) {
+        val r = root ?: return
+        if (busyClear) return
+        busyClear = true
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { Mirror.previewFolderRemoval(r, row.key, row.name) } }
+                .onSuccess { if (it.isEmpty()) toast(ctx, "没有已核验的导出文件") else clearingFolder = row.name to it }
+                .onFailure { toast(ctx, it.message ?: "无法核对这个目录") }
+            busyClear = false
         }
     }
 
@@ -209,14 +219,14 @@ fun MirrorRulesScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 artRows.forEach { row ->
                     val pol = Mirror.effectivePolicy(row.key, false, policies)
-                    val diskN = diskCounts[row.name] ?: 0
+                    val diskN = diskCounts[row.key] ?: 0
                     FolderPolicyCard(
                         row = row,
                         policy = pol,
                         diskCount = diskN,
                         onSelect = { setPolicy(row.key, it) },
                         onClearDisk = if (root != null && pol == MirrorFolderPolicy.EXCLUDE && diskN > 0) {
-                            { clearingFolder = row.name to diskN }
+                            { reviewRemoval(row) }
                         } else null,
                     )
                 }
@@ -227,14 +237,14 @@ fun MirrorRulesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     nonArtRows.forEach { row ->
                         val pol = Mirror.effectivePolicy(row.key, true, policies)
-                        val diskN = diskCounts[row.name] ?: 0
+                        val diskN = diskCounts[row.key] ?: 0
                         FolderPolicyCard(
                             row = row,
                             policy = pol,
                             diskCount = diskN,
                             onSelect = { setPolicy(row.key, it) },
                             onClearDisk = if (root != null && pol == MirrorFolderPolicy.EXCLUDE && diskN > 0) {
-                                { clearingFolder = row.name to diskN }
+                                { reviewRemoval(row) }
                             } else null,
                         )
                     }
@@ -251,18 +261,14 @@ fun MirrorRulesScreen(
         }
     }
 
-    clearingFolder?.let { (dirName, count) ->
+    clearingFolder?.let { (dirName, plan) ->
         AlertDialog(
             onDismissRequest = { if (!busyClear) clearingFolder = null },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
             title = { Text("将「$dirName」移出相册？", style = T.titleSm, color = Paper) },
             text = {
-                Text(
-                    "会直接删除「相册/$dirName/」内的 $count 个已导出文件（彻底删除，不进入系统「最近删除」，也不动库内原图 blobs/）。",
-                    style = T.bodySm,
-                    color = OnMid,
-                )
+                AlbumRemovalDetails(plan)
             },
             confirmButton = {
                 TextButton(
@@ -271,12 +277,13 @@ fun MirrorRulesScreen(
                         val r = root ?: return@TextButton
                         busyClear = true
                         scope.launch {
-                            val n = Mirror.clearFolderDir(ctx, r, dirName)
+                            val result = runCatching { Mirror.deleteExtraFiles(ctx, r, plan) }
                             busyClear = false
                             clearingFolder = null
                             diskTick++
                             onDiskChanged()
-                            toast(ctx, "已清理「$dirName」的 $n 个相册文件")
+                            result.onSuccess { toast(ctx, "已清理「$dirName」的 $it 个相册文件") }
+                                .onFailure { toast(ctx, it.message ?: "请重新核对文件") }
                         }
                     },
                 ) {
@@ -397,7 +404,7 @@ fun MirrorPreviewScreen(
     autoCleanExtra: Boolean,
     onAutoCleanExtraChange: (Boolean) -> Unit,
     onOpenRules: () -> Unit,
-    onConfirmSync: (autoCleanExtra: Boolean, forceOverwriteRels: Set<String>) -> Unit,
+    onConfirmSync: (Mirror.DryRunReport) -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler { onClose() }
@@ -414,6 +421,7 @@ fun MirrorPreviewScreen(
     LaunchedEffect(root, fields, policies, autoCleanExtra, deepHash) {
         stopFlag.set(false)
         running = true
+        report = null
         errorText = null
         hashDone = 0
         hashTotal = 0
@@ -521,7 +529,7 @@ fun MirrorPreviewScreen(
                         Column(Modifier.weight(1f)) {
                             Text("同步时自动清理多余文件", style = T.bodySm, color = Paper, fontWeight = FontWeight.Medium)
                             Text(
-                                "直接 File.delete 释放空间，不进系统「最近删除」",
+                                mirrorCleanupHint(autoCleanExtra),
                                 style = T.micro,
                                 color = Muted,
                             )
@@ -537,7 +545,7 @@ fun MirrorPreviewScreen(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("调整文件夹导出规则（全版 / 仅主图 / 不导）", style = T.micro, color = Accent, modifier = Modifier.weight(1f))
+                        Text("调整文件夹导出规则", style = T.micro, color = Accent, modifier = Modifier.weight(1f))
                         Text("前往 ›", style = T.micro, color = Accent, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -584,7 +592,10 @@ fun MirrorPreviewScreen(
                                 .background(WarnC)
                                 .padding(14.dp),
                         ) {
-                            Text("预演失败：${errorText ?: "未知错误"}", style = T.bodySm, color = Warn)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("同步已暂停", style = T.body, color = Warn, fontWeight = FontWeight.SemiBold)
+                                Text(errorText ?: "无法核验当前稿库，请重新体检", style = T.bodySm, color = OnMid)
+                            }
                         }
                     }
 
@@ -721,14 +732,14 @@ fun MirrorPreviewScreen(
                     .padding(top = 10.dp, bottom = 20.dp + navBottom),
             ) {
                 val btnText = when {
-                    !r.hasChanges -> "已是最新（仍可重新校验并扫描图库）"
+                    !r.hasChanges -> "已是最新，重新校验"
                     r.totalRemove > 0 -> "确认同步（+${r.toAdd.size + r.toOverwrite.size} / 清理 ${r.totalRemove}）"
                     else -> "确认开始同步（写入 ${r.toAdd.size + r.toOverwrite.size} 个）"
                 }
                 PrimaryButton(
                     text = btnText,
-                    container = if (r.toRemoveDisabled.isNotEmpty()) Warn else Accent,
-                    onClick = { onConfirmSync(autoCleanExtra, r.toOverwrite.toSet()) },
+                    container = if (r.totalRemove > 0) Warn else Accent,
+                    onClick = { onConfirmSync(r) },
                 )
             }
         }
@@ -750,6 +761,50 @@ private fun PreviewStatCard(label: String, value: String, valueColor: Color, mod
     }
 }
 
+internal fun mirrorCleanupHint(enabled: Boolean): String = if (enabled) {
+    "也会清理相册内的清单外文件和停用归档的导出副本。删除不进「最近删除」。"
+} else {
+    "只清理预览列出的旧导出，保留清单外文件。删除不进「最近删除」。"
+}
+
+@Composable
+private fun AlbumFileList(paths: List<String>) {
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        itemsIndexed(paths) { index, path ->
+            Text("${index + 1}. $path", style = T.micro, color = OnMid)
+        }
+    }
+}
+
+@Composable
+internal fun AlbumRemovalDetails(plan: Mirror.RemovalPlan) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("以下 ${plan.size} 个相册文件将永久删除，不进入系统「最近删除」。稿库原图保留。", style = T.bodySm, color = OnMid)
+        Box(Modifier.weight(1f, fill = false)) {
+            AlbumFileList(remember(plan.files) { plan.files.keys.toList() })
+        }
+    }
+}
+
+@Composable
+internal fun AlbumPathsButton(title: String, paths: List<String>) {
+    var open by remember(title, paths) { mutableStateOf(false) }
+    Text("查看全部 ${paths.size} 个文件", color = Accent, style = T.label,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 10.dp))
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text(title, style = T.titleSm, color = Paper) },
+            text = { AlbumFileList(paths) },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("关闭", color = Accent, style = T.label) }
+            },
+        )
+    }
+}
+
 @Composable
 private fun PreviewCollapsibleGroup(
     title: String,
@@ -759,7 +814,7 @@ private fun PreviewCollapsibleGroup(
     defaultExpanded: Boolean,
 ) {
     var expanded by remember(title, paths.size) { mutableStateOf(defaultExpanded) }
-    val showLimit = 100
+    val showLimit = 10
     Column(
         Modifier
             .fillMaxWidth()
@@ -792,22 +847,13 @@ private fun PreviewCollapsibleGroup(
             Spacer(Modifier.height(8.dp))
             HairLine(color = OutlineSoft)
             Spacer(Modifier.height(6.dp))
+            if (paths.size > showLimit) AlbumPathsButton(title, paths)
             paths.take(showLimit).forEach { rel ->
                 Text(
                     "· $rel",
                     style = T.micro,
                     color = OnMid,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(vertical = 2.dp),
-                )
-            }
-            if (paths.size > showLimit) {
-                Text(
-                    "… 还有 ${paths.size - showLimit} 个文件未展开",
-                    style = T.micro,
-                    color = Muted,
-                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }

@@ -837,7 +837,7 @@ fun BrowseScreen(
                     enabledState = scrollBarEnabled,
                 )
                 ScrollToTopButton(
-                    visible = listState.firstVisibleItemIndex > 3,
+                    visible = remember(listState) { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 3 } }.value,
                     // 直接跳，不是模拟滑回去：两千件 animate 会滚好几秒、一路丢帧。
                     // 原生相册也是瞬时归位，不做缓动。
                     onClick = { scope.launch { listState.scrollToItem(0) } },

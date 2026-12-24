@@ -42,12 +42,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-enum class PosterStyle(val label: String) {
-    Editorial("独立杂志"),
-    Polaroid("拍立得"),
-    Museum("美术馆"),
-}
-
 enum class PosterTheme(val label: String) {
     FollowApp("当前主题"),
     WarmPaper("宣纸暖砂"),
@@ -613,6 +607,7 @@ internal fun posterHeightLimit(width: Int, heap: Long = Runtime.getRuntime().max
 internal suspend fun preparePoster(
     selected: List<PosterPick>, lib: Library, names: VaultNames,
     options: PosterOptions, colors: PosterColors, header: PosterHeaderDefaults,
+    manualOrder: Boolean = false,
 ): PosterPlan = withContext(Dispatchers.Default) {
     require(selected.isNotEmpty()) { "请先选择要收录的稿件" }
     // 正常版本自带宽高。调列数或换模板时，不为全年的每件稿反复访问原图目录。
@@ -624,7 +619,7 @@ internal suspend fun preparePoster(
     val pad = if (options.style == PosterStyle.Museum) 66f else 54f
     val heading = PosterHeading(options, colors, header, pad)
     val layout = PosterLayout(options.columns, options.style, options.fit, options.groupByMonth,
-        options.width, heading.height, posterHeightLimit(options.width))
+        options.width, heading.height, posterHeightLimit(options.width), manualOrder)
     val details = posterDetails(selected, options)
     val footers = mutableMapOf<List<String>, PosterFooter>()
     fun footer(start: Int, end: Int): PosterFooter {

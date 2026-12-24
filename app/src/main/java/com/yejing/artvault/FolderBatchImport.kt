@@ -182,9 +182,7 @@ internal suspend fun runFolderBatchImport(
     val knownBlobs = arts.flatMapTo(HashSet(arts.size * 2)) { a -> a.versions.map { it.blob } }
     val seenShas = HashSet<String>(images.size)
 
-    val artistId = opts.artist.trim().takeIf { it.isNotEmpty() && !opts.selfMade }?.let { artists.ensure(it) }
-    val tagIds = opts.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
-    val now = Instant.now().toString()
+    val importer = FolderArtworkImporter(root, opts, artists, tags, folders, tax)
 
     var done = 0
     var skipped = 0
@@ -203,36 +201,7 @@ internal suspend fun runFolderBatchImport(
             when (val step = storeLocalImageSinglePass(root, item.file, knownBlobs, seenShas)) {
                 FileStoreStep.Skipped -> skipped++
                 is FileStoreStep.Stored -> {
-                    val (kind, targetFolderId) = resolveSubfolderMapping(
-                        firstSubdir = item.firstSubdir,
-                        mapSubfolder = opts.includeSubdirs && opts.mapSubfolderToArchive,
-                        fallbackFolderId = opts.fallbackFolderId,
-                        folders = folders,
-                    )
-                    val isArt = kind == ArtKind.Artwork
-                    val title = if (opts.useFileNameAsTitle) item.file.nameWithoutExtension.trim() else ""
-                    val form = ImportForm(
-                        worldId = opts.worldId,
-                        folderId = targetFolderId,
-                        title = title,
-                        artist = if (isArt) opts.artist else "",
-                        selfMade = if (isArt) opts.selfMade else false,
-                        receivedAt = inferFileReceivedAt(item.file),
-                        dateGuessed = true,
-                        kind = kind,
-                    )
-                    val id = newId()
-                    val o = newArtJson(
-                        id = id,
-                        form = form,
-                        artistId = if (isArt) artistId else null,
-                        tagIds = tagIds,
-                        now = now,
-                        price = null,
-                        versions = org.json.JSONArray().put(step.blob.toVersionJson(primary = true)),
-                    )
-                    if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
-                    createdIds += id
+                    createdIds += importer.create(item, step.blob, inferFileReceivedAt(item.file))
                     done++
                 }
             }

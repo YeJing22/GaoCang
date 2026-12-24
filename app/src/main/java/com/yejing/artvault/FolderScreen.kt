@@ -99,7 +99,6 @@ internal fun FolderScreen(
     onDelete: (List<Art>) -> Unit,
     onExport: (List<Art>) -> Unit,
     onAddVersion: (String) -> Unit,
-    onManageVersions: (String) -> Unit,
     onEdit: (Art) -> Unit,
     onOpenArt: (String) -> Unit = {},
     onAddDerived: (String) -> Unit = {},
@@ -379,7 +378,7 @@ internal fun FolderScreen(
                         .padding(bottom = navBottom + 8.dp),
                 )
                 ScrollToTopButton(
-                    visible = gridState.firstVisibleItemIndex > columns * 4,
+                    visible = remember(gridState, columns) { androidx.compose.runtime.derivedStateOf { gridState.firstVisibleItemIndex > columns * 4 } }.value,
                     onClick = { scope.launch { gridState.animateScrollToItem(0) } },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -427,7 +426,6 @@ internal fun FolderScreen(
                 onEdit = onEdit,
                 onDelete = { a -> onDelete(listOf(a)) },
                 onChanged = onChanged,
-                onManageVersions = onManageVersions,
                 onPageChanged = { if (openId != null) onOpenId(it) },
                 onClose = { onOpenId(null) },
                 allArts = arts,
@@ -485,9 +483,12 @@ internal fun FolderScreen(
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                             // 实体 + 稿件引用一次做完（见 EntityCommands）
                             val n = if (root != null) {
-                                OperationJournal.run(root, "entity", "删除文件夹「${folder.name}」") {
-                                    EntityCommands.deleteFolder(root, folders, folder.id)
-                                }
+                                runCatching { EntityCommands.deleteFolder(root, folders, folder.id) }
+                                    .getOrElse {
+                                        toast(ctx, it.message ?: "未能删除文件夹")
+                                        onChanged()
+                                        return@withContext
+                                    }
                             } else {
                                 folders.delete(folder.id)
                                 0

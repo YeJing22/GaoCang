@@ -18,7 +18,17 @@ internal object JournalTransaction {
         return f
     }
 
-    private fun read(f: File): String? = if (Files.notExists(f.toPath())) null else f.readText()
+    private fun avatar(f: File) = f.parentFile?.name == "avatars" && f.extension == "webp"
+
+    internal fun read(f: File): String? = when {
+        Files.notExists(f.toPath()) -> null
+        avatar(f) -> java.util.Base64.getEncoder().encodeToString(f.readBytes())
+        else -> f.readText()
+    }
+
+    private fun restore(f: File, data: String): Boolean =
+        if (avatar(f)) writeBinaryAtomic(f) { it.write(java.util.Base64.getDecoder().decode(data)); true }
+        else writeRawAtomic(f, data, durable = true)
 
     private fun artId(path: String): String? {
         if (!path.startsWith(ART_DIR) || !path.endsWith(".json")) return null
@@ -69,23 +79,25 @@ internal object JournalTransaction {
     }
 
     fun apply(root: File, tx: List<FileChange>, merge: Boolean, progress: (Int, Int) -> Unit) {
-        tx.forEachIndexed { i, change ->
-            val f = file(root, change.path)
-            check(read(f) == change.before) { "${f.name} 已变化" }
-            val id = artId(change.path)
-            val next = change.after
-            val ok = when {
-                next == null -> f.delete()
-                id != null -> ArtworkCommands.commit(
-                    root, id, JSONObject(next), bumpRev = false, origText = change.before, durable = merge,
-                )
-                else -> writeRawAtomic(f, next)
+        OperationJournal.applyPrepared(root) {
+            tx.forEachIndexed { i, change ->
+                val f = file(root, change.path)
+                check(read(f) == change.before) { "${f.name} 已变化" }
+                val id = artId(change.path)
+                val next = change.after
+                val ok = when {
+                    next == null -> f.delete()
+                    id != null -> ArtworkCommands.commit(
+                        root, id, JSONObject(next), bumpRev = false, origText = change.before, durable = merge, createOnly = change.before == null,
+                    )
+                    else -> restore(f, next)
+                }
+                check(ok && read(f) == next) { "${f.name} 未能完整写入" }
+                if (id != null) VaultChanges.mark(root, id)
+                progress(i + 1, tx.size)
             }
-            check(ok && read(f) == next) { "${f.name} 未能完整写入" }
-            if (id != null) VaultChanges.mark(id)
-            progress(i + 1, tx.size)
+            check(tx.all { read(file(root, it.path)) == it.after }) { "资料在提交前发生变化" }
         }
-        check(tx.all { read(file(root, it.path)) == it.after }) { "资料在提交前发生变化" }
     }
 
     /** 只回滚确属本次操作的状态。遇到外部修改，保留日志等待处理。重复执行是安全的。 */
@@ -98,9 +110,9 @@ internal object JournalTransaction {
         for (change in pending.sortedBy { it.before == null }) {
             val f = file(root, change.path)
             check(read(f) == change.after) { "还原期间资料发生变化" }
-            val ok = change.before?.let { writeRawAtomic(f, it, durable = true) } ?: f.delete()
+            val ok = change.before?.let { restore(f, it) } ?: f.delete()
             check(ok && read(f) == change.before) { "无法还原 ${f.name}" }
-            artId(change.path)?.let { VaultChanges.mark(it) }
+            artId(change.path)?.let { VaultChanges.mark(root, it) }
         }
     }
 }

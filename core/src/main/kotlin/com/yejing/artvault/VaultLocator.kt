@@ -20,7 +20,8 @@ object VaultLocator {
         }
         val tax = File(dir, "meta/taxonomy.json")
         if (!tax.isFile) {
-            tax.writeText("{\n  \"version\": 1,\n  \"worlds\": [],\n  \"characters\": []\n}\n", Charsets.UTF_8)
+            check(writeJsonChecked(tax, org.json.JSONObject().put("version", 1)
+                .put("worlds", org.json.JSONArray()).put("characters", org.json.JSONArray()), null))
         }
         File(blobs, ".nomedia").apply { if (!exists()) createNewFile() }
         File(thumbs, ".nomedia").apply { if (!exists()) createNewFile() }

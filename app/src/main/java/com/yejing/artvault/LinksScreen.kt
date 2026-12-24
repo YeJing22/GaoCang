@@ -719,7 +719,8 @@ fun LinksScreen(
     BackHandler { onClose() }
     val ctx = LocalContext.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val allById = remember(allArts) { allArts.associateBy { it.id } }
+    val index = rememberArtworkIndex(allArts)
+    val allById = index.byId
     var editingLabelTarget by remember(anchorArt.id) { mutableStateOf<ResolvedLink?>(null) }
     var pendingUnlink by remember(anchorArt.id) { mutableStateOf<ResolvedLink?>(null) }
 
@@ -728,12 +729,7 @@ fun LinksScreen(
             allById[l.targetId]?.let { ResolvedLink(it, l.label, outgoing = true) }
         }
     }
-    val backlinks = remember(anchorArt.id, allArts) {
-        allArts.mapNotNull { a ->
-            val hit = a.links.firstOrNull { it.targetId == anchorArt.id }
-            if (hit != null) ResolvedLink(a, hit.label, outgoing = false) else null
-        }
-    }
+    val backlinks = index.backlinks[anchorArt.id].orEmpty()
     val mergedLinks = remember(outgoing, backlinks, folders) {
         mergeResolvedLinks(outgoing, backlinks, folders)
     }

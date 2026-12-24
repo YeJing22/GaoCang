@@ -242,7 +242,10 @@ fun WorldScreen(
             hint = "角色名",
             onDismiss = { adding = false },
             onConfirm = { name ->
-                tax.addRole(name, worldId)
+                if (runCatching { tax.addRole(name, worldId) }.isFailure) {
+                    toast(ctx, "角色未保存，请先刷新稿库并核对分类")
+                    return@TextPromptDialog
+                }
                 adding = false
                 onChanged()
             },
@@ -257,7 +260,10 @@ fun WorldScreen(
             onDismiss = { renaming = false },
             onConfirm = { name ->
                 if (name.isNotBlank() && worldId != null) {
-                    tax.renameWorld(worldId, name)
+                    if (!tax.renameWorld(worldId, name)) {
+                        toast(ctx, "未能改名，请刷新后重试")
+                        return@TextPromptDialog
+                    }
                     onChanged()
                 }
                 renaming = false

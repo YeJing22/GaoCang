@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * - 监听 `meta/`、`meta/artworks/`、`meta/artists/`；
  * - 自动忽略 `.tmp` 与 `.syncthing.*` 临时文件；
- * - 本机自身写盘通过 [markLocalWrite] 抑制 800ms，避免与局部增量刷新重复；
+ * - 本机自身写盘通过 [markLocalWrite] 延后核对，避免与局部增量刷新重复；
  * - 外部批量同步合并到 400ms 防抖窗口后触发一次无感刷新。
  */
 object VaultWatcher {
@@ -76,10 +76,9 @@ object VaultWatcher {
                     key.reset()
                     if (relevant) {
                         val now = System.currentTimeMillis()
-                        if (now - lastLocalWriteMs.get() > 800L) {
-                            pending = true
-                            lastEventMs = now
-                        }
+                        // 同步软件也可能恰好在本机保存时更新另一个文件。延迟合并事件，不能直接丢弃。
+                        pending = true
+                        lastEventMs = maxOf(now, lastLocalWriteMs.get() + 400L)
                     }
                 }
                 if (pending && System.currentTimeMillis() - lastEventMs >= 400L) {

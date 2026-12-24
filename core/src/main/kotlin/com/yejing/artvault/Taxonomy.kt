@@ -1,9 +1,11 @@
 package com.yejing.artvault
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import kotlin.random.Random
+import java.security.SecureRandom
 
 data class World(val id: String, val name: String)
 data class Role(
@@ -59,8 +61,20 @@ data class RoleRelation(
 /** 角色关系内置快捷标签 */
 val DEFAULT_ROLE_RELATION_LABELS = listOf("CP", "亲友", "搭档", "亲属", "师徒", "主仆", "敌对")
 
-fun newId(): String =
-    System.currentTimeMillis().toString(36) + Random.nextInt(46656).toString(36).padStart(3, '0')
+private const val ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+private val idRandom = SecureRandom()
+
+/** 新记录使用 ULID，旧短 ID 继续作为不透明标识读取，无需改名。 */
+fun newId(): String {
+    var time = System.currentTimeMillis()
+    val chars = CharArray(26)
+    for (i in 9 downTo 0) {
+        chars[i] = ULID_ALPHABET[(time and 31).toInt()]
+        time = time ushr 5
+    }
+    for (i in 10..25) chars[i] = ULID_ALPHABET[idRandom.nextInt(32)]
+    return chars.concatToString()
+}
 
 /**
  * 世界观 / 角色。落在 <root>/meta/taxonomy.json 一个文件里。
@@ -72,15 +86,18 @@ class Taxonomy(private val file: File?) {
         private set
     var relations: List<RoleRelation> = emptyList()
         private set
-    private var loadedText: String? = null
+    internal var document = file?.let(MetaDocument::missing)
+        private set
+    private val loadedText get() = document?.text
     private var missingRelationIds = emptyMap<Int, String>()
 
     fun load(): Taxonomy {
         val f = file ?: return this
-        if (!f.isFile) return this
+        val doc = MetaDocument.open(f)
+        document = doc
+        if (doc.text == null) return this
         runCatching {
-            val text = f.readText()
-            val o = JSONObject(text)
+            val o = doc.json()
             worlds = o.optJSONArray("worlds").objects().mapNotNull {
                 World(it.optString("id"), it.optString("name"))
                     .takeIf { w -> w.id.isNotBlank() && w.name.isNotBlank() }
@@ -117,59 +134,83 @@ class Taxonomy(private val file: File?) {
                     kind = RelationKind.entries.find { it.key == kind && (directed || it != RelationKind.Thought) },
                 )
             }
-            loadedText = text
             missingRelationIds = missing
+            rememberContent()
         }
         return this
     }
 
-    /**
-     * 写盘。**返回值必须被看见**：以前这里丢掉 `writeJsonAtomic` 的结果，
-     * 写失败（权限、空间、rename 失败）时内存已经改了、文件没改，表现就是
-     * 「界面上删掉了，重进又回来」——而且一声不响。
-     */
-    private fun persist(): Boolean {
-        val f = file ?: run {
-            VaultLog.w("GaoCangTax", "persist skipped: file == null")
-            return false
-        }
-        val o = JSONObject()
-        o.put("version", 1)
-        o.put("worlds", JSONArray().also { a -> worlds.forEach { w -> a.put(JSONObject().put("id", w.id).put("name", w.name)) } })
-        o.put("characters", JSONArray().also { a ->
-            roles.forEach { r ->
-                val o = JSONObject().put("id", r.id).put("name", r.name).put("world_id", r.worldId ?: "")
-                if (!r.avatar.isNullOrBlank()) o.put("avatar", r.avatar)
-                if (r.pet) o.put("pet", true)
-                a.put(o)
-            }
-        })
-        if (relations.isNotEmpty()) {
-            o.put("relations", JSONArray().also { a ->
-                relations.forEach { a.put(it.json()) }
-            })
-        }
-        f.parentFile?.mkdirs()
-        val ok = writeDocument(f, o)
-        VaultLog.d(
-            "GaoCangTax",
-            "persist ${if (ok) "ok" else "FAILED"} ${f.absolutePath} worlds=${worlds.size} roles=${roles.size}",
-        )
-        return ok
+    private var savedWorlds = worlds
+    private var savedRoles = roles
+    private var savedRelations = relations
+    private fun rememberContent() {
+        savedWorlds = worlds
+        savedRoles = roles
+        savedRelations = relations
     }
 
-    private fun writeDocument(f: File, document: JSONObject): Boolean {
-        if (!writeJsonAtomic(f, document)) return false
-        loadedText = document.toString(2)
-        missingRelationIds = emptyMap()
-        return true
+    private fun refreshOnRollback() {
+        OperationJournal.onRollback(this) {
+            val fresh = Taxonomy(file).load()
+            worlds = fresh.worlds
+            roles = fresh.roles
+            relations = fresh.relations
+            document = fresh.document
+            missingRelationIds = fresh.missingRelationIds
+            rememberContent()
+        }
+    }
+
+    /** 原表仅修改已知字段；旧版或未来版本添加的字段和无法识别的关系原样保留。 */
+    private fun persist(): Boolean {
+        val doc = document
+        val ok = doc != null && doc.valid && runCatching {
+            val body = doc.json().put("version", 1)
+            val worldRows = body.rowsById("worlds")
+            val roleRows = body.rowsById("characters")
+            body.put("worlds", JSONArray().also { a ->
+                worlds.forEach { w ->
+                    a.put((worldRows[w.id] ?: JSONObject()).put("id", w.id).put("name", w.name))
+                }
+            })
+            body.put("characters", JSONArray().also { a ->
+                roles.forEach { r ->
+                    val row = (roleRows[r.id] ?: JSONObject()).put("id", r.id).put("name", r.name)
+                        .put("world_id", r.worldId ?: "")
+                    if (!r.avatar.isNullOrBlank()) row.put("avatar", r.avatar) else row.remove("avatar")
+                    if (r.pet) row.put("pet", true) else row.remove("pet")
+                    a.put(row)
+                }
+            })
+            val rows = body.optJSONArray("relations")
+            if (rows != null) {
+                missingRelationIds.forEach { (i, id) -> rows.getJSONObject(i).put("id", id) }
+                val removed = savedRelations.map { it.id }.toSet() - relations.map { it.id }.toSet()
+                for (i in rows.length() - 1 downTo 0) {
+                    if (rows.optJSONObject(i)?.strOrNull("id") in removed) rows.remove(i)
+                }
+                if (rows.length() == 0) body.remove("relations")
+            }
+            doc.write(body)
+        }.getOrDefault(false)
+        if (ok) {
+            refreshOnRollback()
+            missingRelationIds = emptyMap()
+            rememberContent()
+        } else {
+            worlds = savedWorlds
+            roles = savedRoles
+            relations = savedRelations
+            VaultLog.w("GaoCangTax", "未能写入分类表，已保留原文件")
+        }
+        return ok
     }
 
     fun addWorld(name: String): World {
         val w = World(newId(), name.trim())
         if (w.name.isEmpty()) return w
         worlds = worlds + w
-        persist()
+        check(persist()) { "世界观未能保存，请刷新稿库后重试" }
         return w
     }
 
@@ -177,18 +218,20 @@ class Taxonomy(private val file: File?) {
         val r = Role(newId(), name.trim(), worldId)
         if (r.name.isEmpty()) return r
         roles = roles + r
-        persist()
+        check(persist()) { "角色未能保存，请刷新稿库后重试" }
         return r
     }
 
-    fun renameWorld(id: String, name: String) {
+    fun renameWorld(id: String, name: String): Boolean {
+        if (name.isBlank() || worlds.none { it.id == id }) return false
         worlds = worlds.map { if (it.id == id) it.copy(name = name.trim()) else it }
-        persist()
+        return persist()
     }
 
-    fun renameRole(id: String, name: String) {
+    fun renameRole(id: String, name: String): Boolean {
+        if (name.isBlank() || roles.none { it.id == id }) return false
         roles = roles.map { if (it.id == id) it.copy(name = name.trim()) else it }
-        persist()
+        return persist()
     }
 
     fun setPet(id: String, pet: Boolean): Boolean {
@@ -203,9 +246,10 @@ class Taxonomy(private val file: File?) {
     }
 
     /** 把角色移到另一个世界观；worldId 为 null 表示移出世界观 */
-    fun moveRole(id: String, worldId: String?) {
+    fun moveRole(id: String, worldId: String?): Boolean {
+        if (roles.none { it.id == id } || (worldId != null && worlds.none { it.id == worldId })) return false
         roles = roles.map { if (it.id == id) it.copy(worldId = worldId) else it }
-        persist()
+        return persist()
     }
 
     /** 批量移动：一次写盘（逐个调 [moveRole] 会写 N 次文件） */
@@ -224,27 +268,29 @@ class Taxonomy(private val file: File?) {
      * 名单里没出现过的角色（拖动途中别处新建的）按原相对顺序补在末尾——
      * 宁可排到后面，也不能因为名单不全就把角色弄丢。
      */
-    fun reorderRoles(orderedIds: List<String>) {
-        if (orderedIds.isEmpty()) return
+    fun reorderRoles(orderedIds: List<String>): Boolean {
+        if (orderedIds.isEmpty()) return true
+        if (orderedIds.distinct().size != orderedIds.size) return false
         val byId = roles.associateBy { it.id }
         val head = orderedIds.mapNotNull { byId[it] }
         val taken = head.mapTo(HashSet()) { it.id }
         val next = head + roles.filter { it.id !in taken }
-        if (next.map { it.id } == roles.map { it.id }) return
+        if (next.map { it.id } == roles.map { it.id }) return true
         roles = next
-        persist()
+        return persist()
     }
 
     /** 按给定 id 顺序重排世界观（拖动排序落盘用）；未出现在名单里的按原顺序补在末尾 */
-    fun reorderWorlds(orderedIds: List<String>) {
-        if (orderedIds.isEmpty()) return
+    fun reorderWorlds(orderedIds: List<String>): Boolean {
+        if (orderedIds.isEmpty()) return true
+        if (orderedIds.distinct().size != orderedIds.size) return false
         val byId = worlds.associateBy { it.id }
         val head = orderedIds.mapNotNull { byId[it] }
         val taken = head.mapTo(HashSet()) { it.id }
         val next = head + worlds.filter { it.id !in taken }
-        if (next.map { it.id } == worlds.map { it.id }) return
+        if (next.map { it.id } == worlds.map { it.id }) return true
         worlds = next
-        persist()
+        return persist()
     }
 
     /**
@@ -258,12 +304,12 @@ class Taxonomy(private val file: File?) {
      * 做法：在全局列表里，凡属于该组的槽位按新顺序依次填回去（占位替换）。
      * 传进来的名单必须正好是这一组角色的全集，否则整个忽略——宁可不动，也不做半个重排。
      */
-    fun reorderRolesWithin(worldId: String?, orderedIds: List<String>) {
+    fun reorderRolesWithin(worldId: String?, orderedIds: List<String>): Boolean {
         val local = rolesOf(worldId).mapTo(LinkedHashSet()) { it.id }
-        if (orderedIds.size != local.size || !orderedIds.all { it in local }) return
+        if (orderedIds.size != local.size || orderedIds.toSet() != local) return false
         var i = 0
         val next = roles.map { r -> if (r.id in local) orderedIds[i++] else r.id }
-        reorderRoles(next)
+        return reorderRoles(next)
     }
 
     /**
@@ -312,7 +358,8 @@ class Taxonomy(private val file: File?) {
         it.worlds = worlds
         it.roles = roles
         it.relations = relations
-        it.loadedText = loadedText
+        it.document = document?.copy()
+        it.rememberContent()
         it.missingRelationIds = missingRelationIds
     }
 
@@ -347,8 +394,11 @@ class Taxonomy(private val file: File?) {
         }
         if (rows.length() == 0) document.remove("relations") else document.put("relations", rows)
         if (runCatching { f.readText() }.getOrNull() != text) return false
-        if (!writeDocument(f, document)) return false
+        if (this.document?.write(document) != true) return false
+        missingRelationIds = emptyMap()
         relations = updated
+        refreshOnRollback()
+        rememberContent()
         return true
     }
 
@@ -397,16 +447,40 @@ class Taxonomy(private val file: File?) {
     fun relationsOf(roleId: String): List<RoleRelation> =
         relations.filter { it.fromId == roleId || it.toId == roleId }
 
+    /** 头像字节和路径共用一步撤销。先核对分类表，禁止旧表单覆盖已被移除或同步冲突的头像。 */
+    suspend fun replaceAvatar(id: String, bytes: ByteArray): Boolean {
+        val root = rootOf() ?: return false
+        if (bytes.isEmpty()) return false
+        return OperationJournal.run(root, "entity", "更换角色头像") {
+            withContext(Dispatchers.IO) {
+                synchronized(ArtworkCommands.mutationLock) {
+                    if (document?.current() != true || file?.canUpdateMetadata() != true ||
+                        roles.none { it.id == id }) return@synchronized false
+                    val dst = avatarTarget(id) ?: return@synchronized false
+                    if (!dst.canUpdateMetadata()) return@synchronized false
+                    val after = java.util.Base64.getEncoder().encodeToString(bytes)
+                    val saved = OperationJournal.guardedWrite(dst, after) {
+                        writeBinaryAtomic(dst) { it.write(bytes); true }
+                    }
+                    saved && setAvatar(id, "avatars/$id.webp")
+                }
+            }
+        }
+    }
+
     /** 设置/清除头像。relPath 为 null 表示移除 */
-    fun setAvatar(id: String, relPath: String?) {
+    fun setAvatar(id: String, relPath: String?): Boolean {
+        if (roles.none { it.id == id } || (relPath != null && relPath != "avatars/$id.webp")) return false
         roles = roles.map { if (it.id == id) it.copy(avatar = relPath) else it }
-        persist()
+        return persist()
     }
 
     /** 移除头像：删文件 + 清字段，不能只清字段（那会留下孤儿文件） */
-    fun clearAvatar(id: String) {
-        roles.firstOrNull { it.id == id }?.let { deleteAvatarFile(it) }
-        setAvatar(id, null)
+    fun clearAvatar(id: String): Boolean {
+        val role = roles.firstOrNull { it.id == id } ?: return false
+        if (!setAvatar(id, null)) return false
+        deleteAvatarFile(role)
+        return true
     }
 
     /** 从 meta/taxonomy.json 反推库根，媒体选择器要拿它排除自己产出的目录 */
@@ -416,19 +490,24 @@ class Taxonomy(private val file: File?) {
     fun avatarFile(r: Role): File? {
         val rel = r.avatar?.takeIf { it.isNotBlank() } ?: return null
         val dir = file?.parentFile ?: return null // file 是 meta/taxonomy.json
-        return File(dir, rel).takeIf { it.isFile }
+        if (!r.id.validRecordId || rel.replace('\\', '/') != "avatars/${r.id}.webp") return null
+        return File(dir, rel).takeIf { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
     }
 
     /** 固定的头像目标路径；目录在这里建好 */
     fun avatarTarget(id: String): File? {
         val dir = file?.parentFile ?: return null
+        if (!id.validRecordId) return null
         val avatars = File(dir, "avatars").apply { mkdirs() }
         return File(avatars, "$id.webp")
     }
 
     private fun deleteAvatarFile(r: Role) {
         val f = avatarFile(r) ?: return
-        runCatching { if (!f.delete()) f.deleteOnExit() }
+        if (!f.canUpdateMetadata() || !OperationJournal.guardedWrite(f, null) { f.delete() }) {
+            if (OperationJournal.isRecording()) error("头像未能移除，已停止删除角色")
+            VaultLog.w("GaoCangTax", "保留了未能移除的头像")
+        }
     }
 
     fun rolesOf(worldId: String?): List<Role> =

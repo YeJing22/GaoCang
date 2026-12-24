@@ -231,7 +231,7 @@ object Purge {
             put("updated_at", now)
             put("versions", JSONArray().put(ver))
         }
-        if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) return@withContext null
+        if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false, createOnly = true)) return@withContext null
         val map = readLedger(root)
         if (map.remove(item.sha) != null) writeLedger(root, map)
         pruneEmptySubdirs(File(root, "blobs/$TRASH_DIR"))

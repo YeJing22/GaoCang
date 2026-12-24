@@ -7,12 +7,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +29,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -46,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role as SemanticsRole
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -56,6 +62,11 @@ import com.yejing.artvault.FolderBook
 import com.yejing.artvault.FolderImportOptions
 import com.yejing.artvault.FolderScanSummary
 import com.yejing.artvault.ImportForm
+import com.yejing.artvault.MergeChoices
+import com.yejing.artvault.MergeEdge
+import com.yejing.artvault.MergePreview
+import com.yejing.artvault.MergePrice
+import com.yejing.artvault.previewMerge
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.SYS_NON_ART_DERIVED
 import com.yejing.artvault.SYS_NON_ART_PICREW
@@ -81,7 +92,7 @@ private fun DModalCard(
     subtitle: String? = null,
     onDismiss: () -> Unit,
     widthDp: Int = 620,
-    content: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -970,63 +981,158 @@ private fun DesktopMoveVersionsTargetModal(
 
 @Composable
 fun DesktopMergeDialog(state: DesktopVaultState, onDismiss: () -> Unit) {
-    val targets = remember(state.selectedIds, state.arts) {
-        val set = state.selectedIds
-        state.arts.filter { it.id in set }
+    val root = state.root ?: return
+    val request = state.mergeRequest ?: return
+    var primaryId by remember(request) { mutableStateOf(request.primary) }
+    var preview by remember(root, request, primaryId, state.dataRevision) { mutableStateOf<MergePreview?>(null) }
+    var error by remember(root, request, primaryId, state.dataRevision) { mutableStateOf<String?>(null) }
+    LaunchedEffect(root, request, primaryId, state.dataRevision) {
+        try {
+            preview = previewMerge(root, request.ids, primaryId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "稿件已变动，请重新选择"
+        }
     }
-    if (targets.size < 2) return
-    var primaryId by remember { mutableStateOf(targets.first().id) }
-    val totalVersions = targets.sumOf { it.versions.size }
-    val totalPrice = targets.mapNotNull { it.priceTotal }.sum()
-
+    val plan = preview
+    val targets = remember(request, plan) {
+        val byId = (plan?.arts ?: state.arts).associateBy { it.id }
+        request.ids.mapNotNull { byId[it] }
+    }
+    var price by remember(plan) { mutableStateOf<MergePrice?>(null) }
+    var manual by remember(plan) { mutableStateOf("") }
+    var labels by remember(plan) { mutableStateOf<Map<MergeEdge, String>>(emptyMap()) }
     val hide = state.hidePrices
+    fun money(value: Long?) = if (hide) "金额已隐藏" else value?.let { "¥$it" } ?: "未记价"
+    val missingLabels = plan?.conflicts?.keys?.count { it !in labels } ?: 0
+    val instruction = when {
+        plan == null -> null
+        plan.needsPriceChoice && price == null -> "请选择实付金额"
+        missingLabels > 0 -> "还有 $missingLabels 处关联称谓待选"
+        else -> null
+    }
+    val ready = plan != null && instruction == null
+    val listState = rememberLazyListState()
     DModalCard(
-        title = "合并 ${targets.size} 件稿件为多版本",
-        subtitle = "合并后共 $totalVersions 个版本，金额合计 ${if (hide) "¥****" else "¥$totalPrice"}，自动并集所有标签与关联；其余原槽移入回收站",
+        title = "合并 ${request.ids.size} 件稿件为多版本",
+        subtitle = if (plan == null) "核对稿件与关联" else
+            buildString {
+                append("共 ${plan.versionCount} 个版本")
+                if (plan.externalCount > 0) append("，另有 ${plan.externalCount} 件关联将更新")
+                append("。合并可整组撤销。")
+            },
         onDismiss = onDismiss,
-        widthDp = 540,
+        widthDp = 560,
     ) {
-        Text("选择保留哪一件作为主槽（保留其标题、画师与角色）：", color = OnMid, fontSize = 12.5.sp)
+        Text("选择主稿，保留其标题和角色，合并标签、画师与关联", color = OnMid, fontSize = 12.5.sp)
         Spacer(Modifier.height(8.dp))
-        LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(targets, key = { it.id }) { a ->
-                val sel = a.id == primaryId
-                val thumb = a.primary?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
-                val bmp = rememberThumbBitmap(thumb)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (sel) AccentC else CHigh)
-                        .border(1.dp, if (sel) Accent else OutlineSoft, RoundedCornerShape(8.dp))
-                        .clickable { primaryId = a.id }
-                        .padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Ink)) {
-                        if (bmp != null) Image(bmp, a.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 410.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(targets, key = { it.id }) { a ->
+                    val sel = a.id == primaryId
+                    val thumb = a.primary?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
+                    val bmp = rememberThumbBitmap(thumb)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) AccentC else CHigh)
+                            .border(1.dp, if (sel) Accent else OutlineSoft, RoundedCornerShape(8.dp))
+                            .clickable { primaryId = a.id }
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Ink)) {
+                            if (bmp != null) Image(bmp, a.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                        Text(
+                            a.title.ifBlank { "未命名" },
+                            color = if (sel) Accent else Paper,
+                            fontSize = 13.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("${a.versions.size} 版 · ${money(a.priceTotal)}", color = Muted, fontSize = 11.5.sp)
                     }
-                    Text(
-                        a.title.ifBlank { "未命名" },
-                        color = if (sel) Accent else Paper,
-                        fontSize = 13.sp,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${a.versions.size}版 · ${a.priceTotal?.let { if (hide) "¥****" else "¥$it" } ?: "无价"}", color = Muted, fontSize = 11.5.sp)
                 }
+                if (plan == null) {
+                    item { Text(error ?: "正在核对稿件…", color = if (error == null) OnMid else Warn, fontSize = 13.sp) }
+                } else {
+                    if (plan.needsPriceChoice) {
+                        item {
+                            Text("核对实付金额", color = Paper, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 10.dp))
+                            MergeChoiceRow("合计各笔 · ${money(plan.sum)}", price == MergePrice.Sum) {
+                                manual = ""
+                                price = MergePrice.Sum
+                            }
+                        }
+                        items(plan.priced) { item ->
+                            val option = MergePrice.From(item.id)
+                            MergeChoiceRow("只记「${item.title.ifBlank { item.id.takeLast(6) }}」 · ${money(item.priceTotal)}", price == option) {
+                                manual = ""
+                                price = option
+                            }
+                        }
+                        if (plan.artistIds.size <= 1 && !hide) item {
+                            DTextField(manual, { next ->
+                                if (next.all { it in '0'..'9' }) {
+                                    manual = next
+                                    price = next.toLongOrNull()?.let { MergePrice.Manual(it) }
+                                }
+                            }, "也可以手填实付金额（整数元）", modifier = Modifier.fillMaxWidth())
+                        }
+                    } else item {
+                        Text("合并金额 · ${money(plan.sum)}", color = OnMid, fontSize = 12.sp)
+                    }
+                    for ((edge, options) in plan.conflicts) {
+                        item {
+                            Text("${plan.names[edge.fromId]} → ${plan.names[edge.toId]} · 选择保留称谓",
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Paper,
+                                modifier = Modifier.padding(top = 10.dp))
+                            options.forEach { label ->
+                                MergeChoiceRow(label, labels[edge] == label) { labels = labels + (edge to label) }
+                            }
+                        }
+                    }
+                }
+            }
+            Box(Modifier.matchParentSize()) {
+                DVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
         }
         Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(instruction.orEmpty(), color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
             DButton("取消", onClick = onDismiss)
             Spacer(Modifier.width(8.dp))
-            DButton("确认合并", primary = true, onClick = {
-                state.mergeSelectedArts(targets.map { it.id }, primaryId)
-                onDismiss()
+            DButton("确认合并", primary = true, enabled = ready, onClick = {
+                if (plan != null && ready) {
+                    state.mergeSelectedArts(plan, MergeChoices(price, labels))
+                    onDismiss()
+                }
             })
         }
+    }
+}
+
+@Composable
+private fun MergeChoiceRow(label: String, selected: Boolean, select: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected, role = SemanticsRole.RadioButton, onClick = select).padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.size(16.dp).border(1.5.dp, if (selected) Accent else Muted, CircleShape), contentAlignment = Alignment.Center) {
+            if (selected) Box(Modifier.size(8.dp).background(Accent, CircleShape))
+        }
+        Text(label, color = if (selected) Accent else OnMid, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
     }
 }
 

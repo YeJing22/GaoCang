@@ -66,6 +66,8 @@ import com.yejing.artvault.queryMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
 import java.io.File
 
 /** 头像只导入一张。与建档选图共用按字母排序的相册选择器与原生图库时间序。 */
@@ -239,8 +241,8 @@ private const val AVATAR_SIZE = 256
 fun AvatarCropScreen(
     uri: Uri,
     onCancel: () -> Unit,
-    onSaved: (File) -> Unit,
-    target: File,
+    save: suspend (ByteArray) -> Boolean,
+    onSaved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var cropView by remember(uri) { mutableStateOf<CropImageView?>(null) }
@@ -362,7 +364,7 @@ fun AvatarCropScreen(
                     val view = cropView ?: return@PrimaryButton
                     busy = true
                     scope.launch {
-                        val saved = withContext(Dispatchers.IO) {
+                        val bytes = withContext(Dispatchers.IO) {
                             runCatching {
                                 // 先取原尺寸裁剪结果，最后再缩：取景大小由原图决定，不被 256 限制
                                 val cropped = view.getCroppedImage()
@@ -373,29 +375,25 @@ fun AvatarCropScreen(
                                     Bitmap.createScaledBitmap(cropped, AVATAR_SIZE, AVATAR_SIZE, true)
                                         .also { if (it !== cropped) cropped.recycle() }
                                 }
-                                target.parentFile?.mkdirs()
-                                // 先写临时文件，成功后覆盖固定文件名；不会积累历史头像。
-                                val temp = File(target.parentFile, "${target.name}.tmp")
-                                temp.outputStream().use {
-                                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, it)
+                                try {
+                                    ByteArrayOutputStream().use { out ->
+                                        check(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, out))
+                                        out.toByteArray()
+                                    }
+                                } finally {
+                                    bitmap.recycle()
                                 }
-                                if (bitmap !== cropped) bitmap.recycle()
-                                if (target.exists() && !target.delete()) error("旧头像无法覆盖")
-                                if (!temp.renameTo(target)) {
-                                    temp.copyTo(target, overwrite = true)
-                                    temp.delete()
-                                }
-                                true
-                            }.getOrElse {
-                                it.printStackTrace()
-                                false
-                            }
+                            }.getOrNull()
                         }
-                        busy = false
-                        if (saved) {
-                            onSaved(target)
-                        } else {
-                            error = "保存失败，检查库目录是否可写"
+                        try {
+                            if (bytes != null && save(bytes)) onSaved()
+                            else error = "头像未能保存，请检查目录权限或重新载入稿库"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "头像未能保存"
+                        } finally {
+                            busy = false
                         }
                     }
                 },

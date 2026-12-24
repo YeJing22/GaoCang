@@ -359,35 +359,25 @@ internal fun ExportChoiceDialog(
 
 @Composable
 fun MirrorCancelCard(
-    count: Int,
+    paths: List<String>,
     onKeep: () -> Unit,
     onDelete: () -> Unit,
 ) {
     AppDialogCard(
         title = "同步已取消",
-        confirmText = "删除这些文件",
+        confirmText = "撤回新文件",
         onConfirm = onDelete,
         confirmColor = Warn,
         dismissText = "保留",
         onDismiss = onKeep,
     ) {
         Column {
-            Text("已经导出 $count 个文件。", style = T.micro, color = OnMid)
+            Text("本次新建了 ${paths.size} 个相册文件，已覆盖的文件不会撤回。", style = T.micro, color = OnMid)
+            com.yejing.artvault.AlbumPathsButton("本次新建的相册文件", paths)
             Spacer(Modifier.height(10.dp))
             Text("保留：下次同步会跳过它们（内容没变的不会重导）。", style = T.micro, color = Muted)
             Spacer(Modifier.height(Space.xxs))
-            Text("删除：把它们从「相册」里删掉，下次重新导出。", style = T.micro, color = Muted)
+            Text("撤回只移除本次新建的文件，稿库原图保留。", style = T.micro, color = Muted)
         }
-    }
-}
-
-@Composable
-fun MirrorCancelDialog(
-    count: Int,
-    onKeep: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    SpringModalDialog(onDismiss = onKeep) {
-        MirrorCancelCard(count = count, onKeep = onKeep, onDelete = onDelete)
     }
 }

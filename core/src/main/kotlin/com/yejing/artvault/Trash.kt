@@ -55,6 +55,19 @@ sealed interface TrashEntry {
     }
 }
 
+@ConsistentCopyVisibility
+data class RestorePlan internal constructor(
+    val entry: TrashedArt,
+    val missing: List<String>,
+    internal val cleaned: String,
+)
+
+enum class RestoreResult(val message: String) {
+    Restored("已恢复"),
+    Retained("已恢复，回收记录未能移除，请重新核对"),
+    Changed("记录已变化或无法核验，请刷新后重试"),
+}
+
 /** 回收站永久删除并释放无引用原图的结果 */
 data class TrashPurgeResult(
     val removedRecords: Int,
@@ -96,7 +109,7 @@ class Trash(private val root: File) {
     /** 完整读取供桌面兼容。手机回收站用 [deleted]，历史页用 [mergeSources]。 */
     fun list(): List<TrashEntry> {
         ArtworkCommands.recoverVersionTrash(root)
-        val slots = (trashDir.listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray())
+        val slots = (trashDir.listFiles { f -> f.isFile && f.extension == "json" && !f.isSyncConflict } ?: emptyArray())
             .map { f ->
                 val text = runCatching { f.readText() }.getOrNull()
                 val art = text?.let { runCatching { parseArt(it) }.getOrNull() }
@@ -122,7 +135,7 @@ class Trash(private val root: File) {
             }
             .map { TrashEntry.Slot(it) }
 
-        val versions = (versionsDir.listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray())
+        val versions = (versionsDir.listFiles { f -> f.isFile && f.extension == "json" && !f.isSyncConflict } ?: emptyArray())
             .mapNotNull { f ->
                 runCatching {
                     val text = f.readText()
@@ -179,7 +192,7 @@ class Trash(private val root: File) {
 
     private fun unchanged(e: TrashEntry): Boolean = runCatching {
         val dir = if (e is TrashEntry.Version) versionsDir else trashDir
-        if (!e.file.isFile || e.file.canonicalFile.parentFile != dir.canonicalFile ||
+        if (!e.file.isFile || e.file.isSyncConflict || java.nio.file.Files.isSymbolicLink(e.file.toPath()) || e.file.canonicalFile.parentFile != dir.canonicalFile ||
             e.file.extension != "json" || e.file.lastModified() != e.deletedAt) return false
         val snapshot = when (e) {
             is TrashEntry.Slot -> e.t.snapshot
@@ -199,57 +212,58 @@ class Trash(private val root: File) {
         return slots to vers
     }
 
-    /**
-     * 恢复整槽：把 JSON 搬回 `meta/artworks/<id>.json`。
-     * 如果那个 id 已经在库里（删了之后又从别处同步回来），不覆盖，返回 false 让界面说话。
-     */
-    fun restore(t: TrashedArt): Boolean = synchronized(ArtworkCommands.mutationLock) {
-        if (OperationJournal.recoveryPending(root) || !unchanged(TrashEntry.Slot(t))) return false
-        val target = File(liveDir, "${t.id}.json")
-        if (target.exists()) return false
-        // 恢复不进操作历史：它和删除是一对，都归回收站管（想反悔就再删一次）
-        // 读原文清掉合并/删除标记再走 commit（bumpRev = false，不把恢复算成编辑）
-        return runCatching {
-            val o = JSONObject(t.file.readText())
-            o.remove("deleted_via")
-            o.remove("merged_into")
-            o.remove("deleted_at")
-            if (!ArtworkCommands.commit(root, t.id, o, bumpRev = false)) return@runCatching false
-            t.file.delete()
-            true
-        }.getOrDefault(false)
+    /** 仅在用户明确核对缺失项后，才可从恢复的副本中移除失效引用。 */
+    fun previewRestore(t: TrashedArt): RestorePlan {
+        check(!OperationJournal.recoveryPending(root) && unchanged(TrashEntry.Slot(t)) &&
+            checkedArt(checkNotNull(t.snapshot), t.id) == t.art) { "记录已变化，请刷新后核对" }
+        check(t.id == t.file.nameWithoutExtension.substringBefore('.') &&
+            java.nio.file.Files.notExists(artworkFile(root, t.id).toPath())) { "原稿件 ID 已被占用或与文件名不符" }
+        val copy = JSONObject(checkNotNull(t.snapshot))
+        val missing = ReferenceSources(root).clean(copy)
+        copy.remove("deleted_via")
+        copy.remove("merged_into")
+        copy.remove("deleted_at")
+        return RestorePlan(t, missing, copy.toString())
     }
 
-    /**
-     * 恢复单个版本：塞回所属槽的版本数组末尾。
-     * 槽里已经有同 id 的版本（比如恢复过一次）就不再加，直接把这条记录清掉——内容已经在了。
-     */
-    fun restore(v: TrashedVersion): Boolean = synchronized(ArtworkCommands.mutationLock) {
-        if (OperationJournal.recoveryPending(root) || !unchanged(TrashEntry.Version(v))) return false
-        val f = File(liveDir, "${v.artId}.json")
-        if (!f.isFile) return false
-        return runCatching {
-            val o = JSONObject(f.readText())
-            val vs = o.optJSONArray("versions") ?: JSONArray()
-            val id = v.ver.id
-            val already = id.isNotBlank() &&
-                (0 until vs.length()).any { vs.optJSONObject(it)?.optString("id") == id }
-            if (already) {
-                v.file.delete()
-                return@runCatching true
+    fun restore(t: TrashedArt): Boolean = runCatching {
+        val plan = previewRestore(t)
+        plan.missing.isEmpty() && restore(plan) == RestoreResult.Restored
+    }.getOrDefault(false)
+
+    fun restore(plan: RestorePlan): RestoreResult = synchronized(ArtworkCommands.mutationLock) {
+        val t = plan.entry
+        runCatching {
+            check(previewRestore(t) == plan)
+            check(ArtworkCommands.commit(root, t.id, JSONObject(plan.cleaned), bumpRev = false, createOnly = true))
+            if (unchanged(TrashEntry.Slot(t)) && t.file.delete()) RestoreResult.Restored else RestoreResult.Retained
+        }.getOrDefault(RestoreResult.Changed)
+    }
+
+    fun restore(v: TrashedVersion): Boolean = restoreVersion(v) == RestoreResult.Restored
+
+    fun restoreVersion(v: TrashedVersion): RestoreResult = synchronized(ArtworkCommands.mutationLock) {
+        val entry = TrashEntry.Version(v)
+        runCatching {
+            check(!OperationJournal.recoveryPending(root) && eligible(entry))
+            val raw = artworkFile(root, v.artId).readText()
+            val art = checkedArt(raw, v.artId)
+            val existing = art.versions.firstOrNull { v.ver.id.isNotBlank() && it.id == v.ver.id }
+            if (existing == null) {
+                val o = JSONObject(raw)
+                val version = JSONObject(checkNotNull(v.snapshot)).getJSONObject("version")
+                o.getJSONArray("versions").put(version)
+                check(ArtworkCommands.commit(root, v.artId, o, origText = raw))
+            } else {
+                check(existing.blob == v.ver.blob && existing.ext == v.ver.ext)
             }
-            vs.put(v.versionJson)
-            o.put("versions", vs)
-            // 走统一写盘点：归一（主图/版本 id）与 rev 都由它负责
-            if (!ArtworkCommands.commit(root, v.artId, o)) return@runCatching false
-            v.file.delete()
-            true
-        }.getOrDefault(false)
+            if (unchanged(entry) && v.file.delete()) RestoreResult.Restored else RestoreResult.Retained
+        }.getOrDefault(RestoreResult.Changed)
     }
 
     /** 彻底删除：只删这条 JSON，图片文件不动；同步将原槽位/版本线索写入隔离区账本 */
     fun purge(e: TrashEntry, reason: String = "回收站永久删除"): Boolean = synchronized(ArtworkCommands.mutationLock) {
-        if (OperationJournal.recoveryPending(root) || !unchanged(e)) return false
+        if (OperationJournal.recoveryPending(root) || !eligible(e)) return false
         val hints = extractHints(e, reason)
         val deleted = runCatching { e.file.delete() }.getOrDefault(false)
         if (deleted && hints.isNotEmpty()) {
@@ -260,7 +274,7 @@ class Trash(private val root: File) {
 
     fun purgeAll(): Int = synchronized(ArtworkCommands.mutationLock) {
         if (OperationJournal.recoveryPending(root)) return 0
-        val entries = deleted().filter { unchanged(it) && (it !is TrashEntry.Slot || it.t.art != null) }
+        val entries = deleted().filter(::eligible)
         val allHints = ArrayList<QuarantineHint>()
         var count = 0
         entries.forEach { e ->

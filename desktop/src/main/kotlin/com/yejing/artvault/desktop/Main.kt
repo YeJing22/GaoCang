@@ -1,5 +1,8 @@
 package com.yejing.artvault.desktop
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -178,7 +181,7 @@ fun main() = application {
                         state.pendingConfirm != null -> { state.pendingConfirm = null; true }
                         state.showDeleteConfirmFor != null -> { state.showDeleteConfirmFor = null; true }
                         state.showVersionManagerFor != null -> { state.showVersionManagerFor = null; true }
-                        state.showMergeDialog -> { state.showMergeDialog = false; true }
+                        state.showMergeDialog -> { state.closeMergeDialog(); true }
                         state.showLinkPairFor != null -> { state.showLinkPairFor = null; true }
                         state.showLinkDialogFor != null -> { state.showLinkDialogFor = null; true }
                         state.showAdvancedFilterDialog -> { state.showAdvancedFilterDialog = false; true }
@@ -516,7 +519,7 @@ private fun DesktopRootContent(
             DesktopVersionManagerDialog(state, artId) { state.showVersionManagerFor = null }
         }
         if (state.showMergeDialog) {
-            DesktopMergeDialog(state) { state.showMergeDialog = false }
+            DesktopMergeDialog(state) { state.closeMergeDialog() }
         }
         state.showLinkDialogFor?.let { ids ->
             DesktopLinkPickerDialog(state, ids) { state.showLinkDialogFor = null }
@@ -568,7 +571,8 @@ private fun DesktopRootContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(req.title, color = if (req.danger) Warn else Paper, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
-                    Text(req.message, color = OnMid, fontSize = 12.5.sp, lineHeight = 19.sp)
+                    Text(req.message, color = OnMid, fontSize = 12.5.sp, lineHeight = 19.sp,
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()))
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                         DButton("取消", onClick = { state.pendingConfirm = null })
                         Spacer(Modifier.width(8.dp))

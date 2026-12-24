@@ -18,8 +18,9 @@ class FilterPresetBook private constructor(
     private val file: File?,
     private val readOnly: Boolean,
     private var list: List<FilterPreset>,
+    internal val document: MetaDocument? = null,
 ) {
-    val writable: Boolean get() = file != null && !readOnly
+    val writable: Boolean get() = file != null && !readOnly && document?.valid == true
     val all: List<FilterPreset> get() = list
 
     @Synchronized
@@ -34,7 +35,7 @@ class FilterPresetBook private constructor(
         } else {
             list + FilterPreset(k, clean)
         }
-        if (file != null && !readOnly && !persist()) {
+        if (file != null && !persist()) {
             list = prev
             return false
         }
@@ -50,7 +51,7 @@ class FilterPresetBook private constructor(
         if (idx < 0) return false
         val prev = list
         list = list.mapIndexed { i, p -> if (i == idx) p.copy(name = k) else p }
-        if (file != null && !readOnly && !persist()) {
+        if (file != null && !persist()) {
             list = prev
             return false
         }
@@ -62,7 +63,7 @@ class FilterPresetBook private constructor(
         if (list.none { it.name == name }) return false
         val prev = list
         list = list.filterNot { it.name == name }
-        if (file != null && !readOnly && !persist()) {
+        if (file != null && !persist()) {
             list = prev
             return false
         }
@@ -70,12 +71,10 @@ class FilterPresetBook private constructor(
     }
 
     private fun persist(): Boolean {
-        val f = file ?: return false
-        if (readOnly) return false
-        val rootObj = JSONObject()
-            .put("version", 1)
-            .put("presets", FilterPresets.encodeToArray(list))
-        return writeJsonAtomic(f, rootObj)
+        val doc = document ?: return false
+        if (!writable) return false
+        val body = if (doc.text?.trimStart()?.startsWith("[") == true) JSONObject() else doc.json()
+        return doc.write(body.put("version", 1).put("presets", FilterPresets.encodeToArray(list)))
     }
 
     companion object {
@@ -92,19 +91,17 @@ class FilterPresetBook private constructor(
         ): FilterPresetBook {
             val f = root?.let { File(it, REL_PATH) }
                 ?: return FilterPresetBook(null, true, legacyPresets)
-            if (f.isFile) {
-                val parsed = runCatching {
-                    val txt = f.readText(Charsets.UTF_8).trim()
-                    if (txt.startsWith("[")) {
-                        FilterPresets.decode(txt)
-                    } else {
-                        val obj = JSONObject(txt)
-                        FilterPresets.decodeArray(obj.optJSONArray("presets"))
-                    }
-                }.getOrDefault(emptyList())
-                return FilterPresetBook(f, readOnly, parsed)
+            val doc = MetaDocument.open(f)
+            val txt = doc.text?.trim()
+            if (txt != null || !doc.valid) {
+                val parsed = when {
+                    txt == null -> emptyList()
+                    txt.startsWith("[") -> FilterPresets.decode(txt)
+                    else -> FilterPresets.decodeArray(JSONObject(txt).optJSONArray("presets"))
+                }
+                return FilterPresetBook(f, readOnly, parsed, doc)
             }
-            val book = FilterPresetBook(f, readOnly, legacyPresets)
+            val book = FilterPresetBook(f, readOnly, legacyPresets, doc)
             if (legacyPresets.isNotEmpty() && !readOnly) {
                 book.persist()
             }
@@ -161,6 +158,7 @@ object FilterPresets {
             o.put("dateTo", f.dateTo ?: JSONObject.NULL)
             o.put("starredOnly", f.starredOnly)
             o.put("kind", f.kind.name)
+            if (f.explicitKind) o.put("explicitKind", true)
             if (f.activeRuleGroups.isNotEmpty()) {
                 o.put("ruleGroups", FilterRuleEngine.encodeGroups(f.activeRuleGroups))
             }
@@ -207,6 +205,7 @@ object FilterPresets {
             dateTo = o.strOrNull("dateTo"),
             starredOnly = o.optBoolean("starredOnly"),
             kind = kind,
+            explicitKind = o.optBoolean("explicitKind"),
             ruleGroups = FilterRuleEngine.decodeGroups(o.optJSONArray("ruleGroups")),
         )
     }.getOrNull()
@@ -270,7 +269,7 @@ object FilterPresets {
         if (parts.isEmpty() && f.excludePets) parts += "无附属"
         if (parts.isEmpty() && f.starredOnly) parts += "星标"
         if (parts.isEmpty() && f.gaps.size == 1) parts += f.gaps.first().label
-        if (parts.isEmpty() && f.kind != KindFilter.Artwork) parts += f.kind.label
+        if (parts.isEmpty() && f.hasExplicitKind) parts += f.kind.label
         val joined = parts.distinct().take(2).joinToString(" · ")
         return (if (joined.isNotBlank()) joined else "筛选 ${f.condCount} 项").take(16)
     }

@@ -41,12 +41,41 @@ fun resolveFormArtists(form: ImportForm, book: ArtistBook): Pair<List<String>, M
     val pricesById = LinkedHashMap<String, Long>()
     val cleanMap = form.artistPrices.entries.associate { it.key.trim() to it.value }
     for (rawName in form.effectiveArtistNames) {
-        val id = book.ensure(rawName) ?: continue
+        val id = checkNotNull(book.ensure(rawName)) { "无法保存画师「$rawName」" }
         if (id !in ids) ids += id
         val p = cleanMap[rawName] ?: book.byId(id)?.name?.let { cleanMap[it] }
         if (p != null && p >= 0L) pricesById[id] = p
     }
     return ids to (if (ids.size >= 2) pricesById else emptyMap())
+}
+
+/** 一次导入复用冲突文件名单。ID 撞上已存在的记录时重新分配，不覆盖原稿。 */
+class ArtworkImporter(private val root: File, private val tax: Taxonomy?) {
+    private val checks = ArtworkChecks(root)
+
+    fun create(row: JSONObject): String = checks.run {
+        var id = checkNotNull(row.strOrNull("id")).checkedId()
+        repeat(5) {
+            if (id.lowercase() !in checks.conflicted && java.nio.file.Files.notExists(artworkFile(root, id).toPath())) {
+                check(ArtworkCommands.commit(root, id, row, tax, bumpRev = false, createOnly = true)) { "稿件未能写入，请检查目录和同步状态" }
+                return@run id
+            }
+            id = newId()
+            row.put("id", id)
+        }
+        error("无法分配新的稿件 ID")
+    }
+}
+
+data class FormEntities(val artistIds: List<String>, val prices: Map<String, Long>, val tagIds: List<String>)
+
+/** 需要的实体必须全部保存。输入名为空才表示用户没有填写。 */
+fun resolveFormEntities(form: ImportForm, artists: ArtistBook, tags: TagBook): FormEntities {
+    val (ids, prices) = resolveFormArtists(form, artists)
+    val tagIds = form.tags.map(String::trim).filter(String::isNotEmpty).distinct().map { name ->
+        checkNotNull(tags.ensure(name)) { "无法保存标签「$name」" }
+    }
+    return FormEntities(ids, prices, tagIds.distinct())
 }
 
 /** 统一写入稿件 JSON 的画师字段（单画师只写 `artist_id`，合作稿同步写 `artist_ids` 与可选 `artist_prices`） */
@@ -239,8 +268,8 @@ fun commitStoredAsSeparateArts(
     if (stored.isEmpty()) return ImportResult(0, initialFailed, initialError)
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
-    val (artistIds, rawArtistPrices) = resolveFormArtists(form, artists)
-    val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
+    val (artistIds, rawArtistPrices, tagIds) = runCatching { resolveFormEntities(form, artists, tags) }
+        .getOrElse { return ImportResult(0, initialFailed + stored.size, it.message ?: "实体保存失败") }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
     val seen = HashSet<String>()
@@ -257,6 +286,7 @@ fun commitStoredAsSeparateArts(
     var failed = initialFailed
     var firstErr = initialError
     val createdIds = ArrayList<String>(m)
+    val importer = ArtworkImporter(root, tax)
 
     uniq.forEachIndexed { idx, s ->
         val price = when {
@@ -286,8 +316,7 @@ fun commitStoredAsSeparateArts(
                 artistIds = artistIds,
                 artistPrices = itemArtistPrices,
             )
-            if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
-            createdIds += id
+            createdIds += importer.create(o)
             done++
         }.onFailure {
             failed++
@@ -312,8 +341,8 @@ fun commitStoredAsSingleArtVersions(
     if (stored.isEmpty()) return ImportResult(0, initialFailed, initialError)
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
-    val (artistIds, artistPrices) = resolveFormArtists(form, artists)
-    val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
+    val (artistIds, artistPrices, tagIds) = runCatching { resolveFormEntities(form, artists, tags) }
+        .getOrElse { return ImportResult(0, initialFailed + stored.size, it.message ?: "实体保存失败") }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
     val seen = HashSet<String>()
@@ -323,14 +352,13 @@ fun commitStoredAsSingleArtVersions(
     }
     if (uniq.isEmpty()) return ImportResult(0, initialFailed, initialError, skipped)
 
-    val id = newId()
     val versions = JSONArray()
     uniq.forEachIndexed { i, s ->
         versions.put(s.toVersionJson(primary = i == 0, label = versionLabelForName(s.srcName)))
     }
-    val fail = runCatching {
+    val id = runCatching {
         val o = newArtJson(
-            id = id,
+            id = newId(),
             form = form,
             artistId = artistIds.firstOrNull(),
             tagIds = tagIds,
@@ -340,9 +368,8 @@ fun commitStoredAsSingleArtVersions(
             artistIds = artistIds,
             artistPrices = artistPrices,
         )
-        if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
-    }.exceptionOrNull()
-    if (fail != null) return ImportResult(0, initialFailed, "写入失败：${fail.message}", skipped)
+        ArtworkImporter(root, tax).create(o)
+    }.getOrElse { return ImportResult(0, initialFailed + uniq.size, "写入失败：${it.message}", skipped) }
     return ImportResult(1, initialFailed, initialError, skipped, versions = uniq.size, createdIds = listOf(id))
 }
 
@@ -354,10 +381,10 @@ fun commitStoredAppendedVersions(
     knownBlobs: Set<String>,
     initialFailed: Int = 0,
     initialError: String? = null,
+    labelFromFile: Boolean = true,
 ): ImportResult {
-    val f = File(File(root, "meta/artworks"), "$artId.json")
-    if (!f.isFile) return ImportResult(0, stored.size + initialFailed, "找不到这一个槽的记录")
-    val now = Instant.now().toString()
+    val f = runCatching { artworkFile(root, artId) }.getOrNull()
+    if (f == null || !f.isFile) return ImportResult(0, stored.size + initialFailed, "找不到这一个槽的记录")
     val added = ArrayList<JSONObject>()
     val seen = HashSet<String>()
     var done = 0
@@ -366,27 +393,29 @@ fun commitStoredAppendedVersions(
         if (s.sha in knownBlobs || !seen.add(s.sha)) {
             skipped++
         } else {
-            added += s.toVersionJson(primary = false, label = versionLabelForName(s.srcName))
+            added += s.toVersionJson(primary = false, label = if (labelFromFile) versionLabelForName(s.srcName) else null)
             done++
         }
     }
     if (added.isEmpty()) return ImportResult(0, initialFailed, initialError, skipped)
 
     runCatching {
-        val o = JSONObject(f.readText(Charsets.UTF_8))
-        val vs = o.optJSONArray("versions") ?: JSONArray()
+        val raw = f.readText(Charsets.UTF_8)
+        val o = JSONObject(raw)
+        val vs = o.getJSONArray("versions")
+        val activeBlobs = checkedArt(raw, artId).versions.mapTo(hashSetOf()) { it.blob }
+        check(added.none { it.getString("blob") in activeBlobs }) { "已有相同版本，请刷新后重试" }
         if ((0 until vs.length()).none { vs.optJSONObject(it)?.optBoolean("is_primary") == true }) {
             added.firstOrNull()?.put("is_primary", true)
         }
         added.forEach { vs.put(it) }
         o.put("versions", vs)
-        o.put("updated_at", now)
-        o.put("rev", o.optInt("rev", 1) + 1)
-        if (!ArtworkCommands.commit(root, artId, o, tax = null, bumpRev = false)) error("写盘失败")
+        if (!ArtworkCommands.commit(root, artId, o, origText = raw)) error("写盘失败")
     }.onFailure {
-        return ImportResult(0, stored.size + initialFailed, "写入失败：${it.message}", skipped)
+        return ImportResult(0, done + initialFailed, "写入失败：${it.message}", skipped)
     }
-    return ImportResult(done, initialFailed, initialError, skipped)
+    return ImportResult(done, initialFailed, initialError, skipped,
+        appendedVersionIds = added.mapTo(hashSetOf()) { it.getString("id") })
 }
 
 suspend fun updateArtwork(
@@ -396,4 +425,5 @@ suspend fun updateArtwork(
     artists: ArtistBook,
     tags: TagBook,
     tax: Taxonomy? = null,
-): Boolean = ArtworkCommands.edit(root, artId, form, artists, tags, tax)
+    expected: Art? = null,
+): Boolean = ArtworkCommands.edit(root, artId, form, artists, tags, tax, expected)

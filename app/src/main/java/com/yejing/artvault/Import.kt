@@ -5,9 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -66,14 +64,11 @@ internal fun writeThumb(bmp: Bitmap, dst: File) {
     val w = (bmp.width * scale).roundToInt().coerceAtLeast(1)
     val h = (bmp.height * scale).roundToInt().coerceAtLeast(1)
     val out = if (scale < 1f) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
-    dst.parentFile?.mkdirs()
-    val tmp = File(dst.parentFile, dst.name + ".tmp")
-    FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, it) }
-    if (!tmp.renameTo(dst)) {
-        dst.delete()
-        tmp.renameTo(dst)
+    try {
+        check(writeBinaryAtomic(dst) { out.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, it) }) { "缩略图保存失败" }
+    } finally {
+        if (out !== bmp) out.recycle()
     }
-    if (out !== bmp) out.recycle()
 }
 
 private typealias Stored = StoredBlob
@@ -87,47 +82,9 @@ private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
     if (ext == "avif" && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
         error("Android 11 暂不支持解码 AVIF 图片")
     }
-    val md = MessageDigest.getInstance("SHA-256")
-
-    // 流式：边读边算哈希边写临时文件。原来是 readBytes() 整文件进内存，
-    // 一张几十 MB 的 PNG 就是一份瞬时堆，批量导入时直接把内存打穿。
-    val staging = File(File(root, "blobs"), ".staging").apply { mkdirs() }
-    val tmp = File(staging, "in.${System.nanoTime()}.part")
-    val ins = cr.openInputStream(item.uri)
-    if (ins == null) {
-        tmp.delete()
-        error("读不到文件流")
-    }
-    runCatching {
-        ins.use { stream ->
-            tmp.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
-                var r = stream.read(buf)
-                while (r >= 0) {
-                    md.update(buf, 0, r)
-                    out.write(buf, 0, r)
-                    r = stream.read(buf)
-                }
-            }
-        }
-    }.getOrElse {
-        // 读一半断掉也要把 staging 清掉，否则碎片会一直躺在 blobs/.staging/ 里
-        tmp.delete()
-        throw it
-    }
-
-    val sha = md.digest().joinToString("") { "%02x".format(it) }
-    val blobFile = File(File(File(root, "blobs"), sha.take(2)), "$sha.$ext")
-    if (blobFile.isFile) {
-        // 内容已存在（内容寻址天然去重），staging 直接丢
-        tmp.delete()
-    } else {
-        blobFile.parentFile?.mkdirs()
-        if (!tmp.renameTo(blobFile)) {
-            tmp.delete()
-            error("写不进 blobs/")
-        }
-    }
+    // 只读一遍原图，临时文件清理和内容寻址与桌面端共用。
+    val input = checkNotNull(cr.openInputStream(item.uri)) { "读不到文件流" }
+    val (sha, _) = storeStreamToBlob(root, ext, input)
 
     val decoded = decodeBounded(cr, item)
     val bmp = decoded?.bitmap
@@ -142,7 +99,23 @@ private fun storeOne(cr: ContentResolver, root: File, item: MediaItem): Stored {
     return Stored(sha, ext, w, h, alpha, item.name)
 }
 
-private fun Stored.toJson(primary: Boolean, label: String? = null): JSONObject = toVersionJson(primary, label)
+private inline fun storeMedia(
+    ctx: Context,
+    root: File,
+    items: List<MediaItem>,
+    submit: (List<StoredBlob>, Int, String?) -> ImportResult,
+): ImportResult {
+    val stored = ArrayList<StoredBlob>(items.size)
+    var failed = 0
+    var firstErr: String? = null
+    items.forEach { item ->
+        runCatching { stored += storeOne(ctx.contentResolver, root, item) }.onFailure {
+            failed++
+            if (firstErr == null) firstErr = it.message ?: it::class.simpleName
+        }
+    }
+    return submit(stored, failed, firstErr)
+}
 
 /** 多张图建为同一件，按选图顺序排列版本，整件只记一次价。 */
 suspend fun importVersions(
@@ -156,58 +129,9 @@ suspend fun importVersions(
     knownBlobs: Set<String>,
     tax: Taxonomy? = null,
 ): ImportResult {
-    val cr = ctx.contentResolver
-    File(root, "meta/artworks").mkdirs()
-
-    val now = Instant.now().toString()
-    var failed = 0
-    var firstErr: String? = null
-
-    val (artistIds, artistPrices) = resolveFormArtists(form, artists)
-    val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { tags.ensure(it) }
-
-    val stored = ArrayList<Stored>()
-    items.forEach { item ->
-        runCatching { stored += storeOne(cr, root, item) }
-            .onFailure {
-                failed++
-                if (firstErr == null) firstErr = it.message ?: it::class.simpleName
-            }
+    return storeMedia(ctx, root, items) { stored, failed, error ->
+        commitStoredAsSingleArtVersions(root, stored, form, artists, tags, knownBlobs, tax, failed, error)
     }
-    if (stored.isEmpty()) return ImportResult(0, failed, firstErr)
-
-    // 按在库版本的引用判重，孤立的原图文件不应阻止重新导入。
-    val uniq = ArrayList<Stored>(stored.size)
-    val seen = HashSet<String>()
-    var skipped = 0
-    stored.forEach { s ->
-        if (s.sha in knownBlobs || !seen.add(s.sha)) skipped++ else uniq += s
-    }
-    if (uniq.isEmpty()) return ImportResult(0, failed, firstErr, skipped)
-
-    val id = newId()
-    val versions = JSONArray()
-    uniq.forEachIndexed { i, s ->
-        versions.put(s.toJson(primary = i == 0, label = versionLabelForName(s.srcName)))
-    }
-
-    val fail = runCatching {
-        val o = newArtJson(
-            id = id,
-            form = form,
-            artistId = artistIds.firstOrNull(),
-            tagIds = tagIds,
-            now = now,
-            price = form.priceTotal,
-            versions = versions,
-            artistIds = artistIds,
-            artistPrices = artistPrices,
-        )
-        if (!ArtworkCommands.commit(root, id, o, tax, bumpRev = false)) error("写盘失败")
-    }.exceptionOrNull()
-    if (fail != null) return ImportResult(0, failed, "写入失败：${fail.message}", skipped)
-
-    return ImportResult(done = 1, failed = failed, firstError = firstErr, skipped = skipped, versions = uniq.size, createdIds = listOf(id))
 }
 
 /** 跳过重复图或写入失败后，成功项依然要对应原表单，供回写关联和核对金额。 */
@@ -247,6 +171,7 @@ internal fun <T> commitPerWorkForms(
     var failed = 0
     var skipped = 0
     var firstErr: String? = null
+    val importer = ArtworkImporter(root, tax)
     val created = linkedMapOf<Int, String>()
     var totalVersions = 0
     val now = Dates.now()
@@ -270,16 +195,8 @@ internal fun <T> commitPerWorkForms(
         }
         if (stored.isEmpty()) continue
 
-        val (artistIds, shares) = resolveFormArtists(form, artists)
-        if (!form.selfMade && form.kind == ArtKind.Artwork && form.effectiveArtistNames.any { artists.byName(it) == null }) {
-            failed++
-            if (firstErr == null) firstErr = "无法保存画师档案"
-            continue
-        }
-        val tagIds = form.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().mapNotNull {
-            tags.ensure(it)
-        }
         runCatching {
+            val (artistIds, shares, tagIds) = resolveFormEntities(form, artists, tags)
             val versions = JSONArray()
             stored.forEachIndexed { idx, blob ->
                 val label = if (stored.size > 1) versionLabelForName(blob.srcName) else null
@@ -297,9 +214,8 @@ internal fun <T> commitPerWorkForms(
                 artistIds = artistIds,
                 artistPrices = shares,
             )
-            check(ArtworkCommands.commit(root, id, row, tax, bumpRev = false)) { "写盘失败" }
+            created[index] = importer.create(row)
             totalVersions += stored.size
-            created[index] = id
         }.onFailure {
             failed++
             if (firstErr == null) firstErr = it.message ?: "写入失败"
@@ -332,54 +248,10 @@ suspend fun appendVersions(
     /** 全库 version.blob 集合，含本槽自己的版本。 */
     knownBlobs: Set<String>,
 ): ImportResult {
-    val cr = ctx.contentResolver
-    val f = File(File(root, "meta/artworks"), "$artId.json")
-    if (!f.isFile) return ImportResult(0, items.size, "找不到这一个槽的记录")
-
-    var done = 0
-    var failed = 0
-    var skipped = 0
-    var firstErr: String? = null
-    val now = Instant.now().toString()
-
-    val added = ArrayList<JSONObject>()
-    // 保护：本批内重复（seen）+ 库内已有（knownBlobs，查引用而非 blob 文件）
-    val seen = HashSet<String>()
-    items.forEach { item ->
-        runCatching {
-            val s = storeOne(cr, root, item)
-            if (s.sha in knownBlobs || !seen.add(s.sha)) {
-                skipped++
-            } else {
-                added += s.toJson(primary = false)
-                done++
-            }
-        }.onFailure {
-            failed++
-            if (firstErr == null) firstErr = it.message ?: it::class.simpleName
-        }
+    if (ArtworkCommands.read(root, artId) == null) return ImportResult(0, items.size, "找不到这一个槽的记录")
+    return storeMedia(ctx, root, items) { stored, failed, error ->
+        commitStoredAppendedVersions(root, artId, stored, knownBlobs, failed, error, labelFromFile = false)
     }
-    if (added.isEmpty()) return ImportResult(0, failed, firstErr, skipped)
-
-    runCatching {
-        val o = JSONObject(f.readText())
-        val vs = o.optJSONArray("versions") ?: JSONArray()
-        // 原来没有主图就把第一个设成主图
-        if ((0 until vs.length()).none { vs.optJSONObject(it)?.optBoolean("is_primary") == true }) {
-            added.firstOrNull()?.put("is_primary", true)
-        }
-        added.forEach { vs.put(it) }
-        o.put("versions", vs)
-        o.put("updated_at", now)
-        // rev 自己加：commit 走 bumpRev=false，避免同一份文件被 bump 两次
-        o.put("rev", o.optInt("rev", 1) + 1)
-        if (!ArtworkCommands.commit(root, artId, o, tax = null, bumpRev = false)) error("写盘失败")
-    }.onFailure {
-        // 带上 skipped：这张提示里「N 张已在库」和「写盘失败」是两件事，别把前者吃掉
-        return ImportResult(0, items.size, "写入失败：${it.message}", skipped)
-    }
-
-    return ImportResult(done, failed, firstErr, skipped, appendedVersionIds = added.mapTo(hashSetOf()) { it.getString("id") })
 }
 
 /** 取一批图里最早的保存日期，用来预填收稿日期 */

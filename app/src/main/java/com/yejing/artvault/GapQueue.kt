@@ -31,14 +31,23 @@ internal class GapQueue(initial: List<Art>) {
 internal fun Art.pendingGaps(selected: Set<Gap>): List<Gap> =
     Gap.entries.filter { it in selected && matchesGap(it) }
 
-internal enum class BatchSource { Library, Folder, Role, Artist }
+internal fun detailQueueGaps(
+    gaps: Set<Gap>, inReview: Boolean, scoped: Boolean, inResults: Boolean, demo: Boolean,
+): Set<Gap> = if (!inReview && !scoped && inResults && !demo) gaps else emptySet()
+
+internal enum class BatchSource { Library, Folder, Role, Artist, Review }
 
 internal data class BatchRefresh(
     val root: java.io.File,
     val targets: List<Art>,
     val successes: Set<String>,
     val entityFailure: String? = null,
+    val source: BatchSource = BatchSource.Library,
+    val requestId: Long = 0L,
 ) {
+    fun belongsTo(dir: java.io.File?, origin: BatchSource, request: Long): Boolean =
+        dir == root && source == origin && requestId == request
+
     fun review(latest: List<Art>): BatchReview {
         val byId = latest.associateBy { it.id }
         val pending = targets.filterNot { it.id in successes }

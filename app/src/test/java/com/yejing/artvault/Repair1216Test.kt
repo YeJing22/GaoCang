@@ -178,6 +178,21 @@ class Repair1216Test {
         assertEquals(listOf(arts.first()), applied.scope(arts, setOf("a")))
     }
 
+    @Test fun oldSnapshotAndUnverifiedPendingCannotBeClobberedByAnotherDelete() = runBlocking {
+        val art = seed("a", "aa", "bb")
+        val before = file("a").readText()
+        val dir = File(lib.artworksDir, ".trash/versions").apply { mkdirs() }
+        val target = File(dir, "a.v1.json").apply { writeText("previous") }
+        assertFalse(applyVersionEdits(root, "a", listOf(edit(art.versions.first())), 0, expected = art, allowDelete = true))
+        assertEquals("previous", target.readText())
+        assertEquals(before, file("a").readText())
+        val pending = File(dir, "a.v1.pending")
+        pending.writeText("""{"type":"version","art_id":"a","version":{"id":"v1","blob":"other"}}""")
+        Trash(root).fastCounts()
+        assertTrue(pending.exists())
+        assertEquals("previous", target.readText())
+    }
+
     @Test fun failedSnapshotPublicationKeepsPendingUntilRetry() {
         seed("a", "aa")
         val dir = File(lib.artworksDir, ".trash/versions").apply { mkdirs() }

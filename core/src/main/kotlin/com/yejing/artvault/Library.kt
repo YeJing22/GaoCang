@@ -7,6 +7,8 @@ import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 /** 一个版本：带背景 / 透明底 / 线稿 …… */
 data class Ver(
@@ -246,8 +248,9 @@ fun toggleTag(s: String, tag: String): String {
 fun JSONObject.strOrNull(key: String): String? =
     if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() }
 
-fun parseArt(text: String): Art? {
-    val o = JSONObject(text)
+fun parseArt(text: String): Art? = parseArt(JSONObject(text))
+
+private fun parseArt(o: JSONObject): Art? {
     val arr = o.optJSONArray("versions") ?: return null
     val vs = (0 until arr.length()).mapNotNull { i ->
         val v = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -344,29 +347,33 @@ class Library(
     val blobsDir: File?,
     val demo: Boolean,
 ) {
-    suspend fun load(): List<Art> = coroutineScope {
-        val files = artworksDir.listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray()
+    suspend fun load(): List<Art> = loadWithVerifiedRows(emptyMap())
+
+    internal suspend fun loadWithVerifiedRows(verified: Map<String, Art>): List<Art> = coroutineScope {
+        val files = artworksDir.listFiles { f -> f.extension == "json" && f.nameWithoutExtension.validRecordId }
+            ?: return@coroutineScope emptyList()
         if (files.isEmpty()) return@coroutineScope emptyList()
-        val parts = minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors()))
+        val parts = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         files.toList().chunked((files.size + parts - 1) / parts)
             .map { chunk ->
-                async(Dispatchers.Default) {
-                    chunk.mapNotNull { f ->
-                        runCatching {
-                            val parsed = parseArt(f.readText(Charsets.UTF_8))
-                            if (parsed == null) {
-                                VaultLog.e("GaoCangIO", "parseArt returned null (empty versions?): ${f.name}")
-                            }
-                            parsed
-                        }.onFailure { err ->
-                            VaultLog.e("GaoCangIO", "parseArt failed: ${f.name}", err)
-                        }.getOrNull()
-                    }
+                async(Dispatchers.IO) {
+                    chunk.mapNotNull { file -> verified[file.nameWithoutExtension] ?: readArtworkFile(file) }
                 }
             }
-            .awaitAll()
-            .flatten()
-            .sortedWith(compareByDescending<Art> { it.receivedAt ?: "" })
+            .awaitAll().flatten().sortedByDescending { Dates.sortKey(it.receivedAt) }
+    }
+
+    /** 本机写入只重读脏条目。同步新增的 ID 也要读入，无法读取的记录不当作已删除。 */
+    fun loadChanges(previous: List<Art>, dirty: Set<String>): List<Art> {
+        val names = artworksDir.list() ?: return previous
+        val before = previous.associateBy { it.id }
+        return names.asSequence().filter { it.endsWith(".json") }
+            .map { it.removeSuffix(".json") }.filter { it.validRecordId }
+            .mapNotNull { id ->
+                val known = before[id]
+                if (known != null && id !in dirty) known
+                else readArtworkFile(File(artworksDir, "$id.json")) ?: known
+            }.sortedByDescending { Dates.sortKey(it.receivedAt) }.toList()
     }
 
     fun thumb(v: Ver): File = File(thumbsDir, "${v.blob}.w640.webp")
@@ -377,51 +384,112 @@ class Library(
     fun image(v: Ver): File = blob(v) ?: thumb(v)
 }
 
-/**
- * 设备本地单文件稿件快照缓存（存设备缓存目录，不碰 `meta/`）。
- */
-object LibraryCache {
-    private const val FILE_NAME = "vault_art_cache_v5.json"
-
-    fun dirStamp(artworksDir: File): Pair<Long, Int> {
-        val mtime = artworksDir.lastModified()
-        val count = artworksDir.list { _, name -> name.endsWith(".json") }?.size ?: 0
-        return mtime to count
+/** 扫描文件属性，不重读原图或稿件内容。原子替换也会改变文件标识。 */
+private fun fileMarks(dir: File, optional: Boolean = false): Map<String, String> {
+    if (optional && Files.notExists(dir.toPath())) return emptyMap()
+    val files = checkNotNull(dir.listFiles { f -> f.extension == "json" }) { "目录读取失败" }
+    return files.associate { f ->
+        val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        check(a.isRegularFile)
+        f.nameWithoutExtension to "${a.size()}|${a.lastModifiedTime()}|${a.fileKey()}"
     }
+}
 
-    fun tryLoad(cacheDir: File, root: File, artworksDir: File): List<Art>? {
+data class VaultStamp(
+    val artworks: Map<String, String>,
+    val tables: Map<String, String>,
+    val artists: Map<String, String>,
+)
+
+data class EntityStamp(val tables: Map<String, String>, val artists: Map<String, String>) {
+    fun withArtworks(marks: Map<String, String>?) = marks?.let { VaultStamp(it, tables, artists) }
+}
+
+fun entityStamp(root: File): EntityStamp? = runCatching {
+    EntityStamp(fileMarks(File(root, "meta")), fileMarks(File(root, "meta/artists"), optional = true))
+}.getOrNull()
+
+fun vaultStamp(root: File): VaultStamp? = runCatching {
+    entityStamp(root)?.withArtworks(fileMarks(ArtworkCommands.dir(root)))
+}.getOrNull()
+
+/** v6 快照保留每份稿件的文件属性。只复用当前仍能核对的行，不能把过期行用作读取失败的兜底。 */
+object LibraryCache {
+    private const val FILE_NAME = "vault_art_cache_v6.json"
+
+    data class Loaded(val arts: List<Art>, val marks: Map<String, String>?, val reused: Int)
+    private data class Snapshot(val arts: List<Art>, val marks: Map<String, String>)
+
+    fun tryLoad(cacheDir: File, root: File, artworksDir: File): List<Art>? = runCatching {
+        val saved = read(cacheDir, root) ?: return null
+        saved.arts.takeIf { saved.marks == fileMarks(artworksDir) }
+    }.getOrNull()
+
+    private fun read(cacheDir: File, root: File): Snapshot? {
         val cache = File(cacheDir, FILE_NAME)
         if (!cache.isFile) return null
-        val (dirMtime, fileCount) = dirStamp(artworksDir)
         return runCatching {
-            val o = JSONObject(cache.readText(Charsets.UTF_8))
-            if (o.optString("root") != root.absolutePath) return null
-            if (o.optLong("dir_mtime", -1L) != dirMtime) return null
-            if (o.optInt("count", -1) != fileCount) return null
-            val arr = o.optJSONArray("arts") ?: return null
-            val out = ArrayList<Art>(arr.length())
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                parseArt(item.toString())?.let { out += it }
+            val o = JSONObject(cache.readText())
+            if (o.strOrNull("root") != root.absolutePath) return null
+            val arr = o.getJSONArray("arts")
+            val marks = HashMap<String, String>(arr.length())
+            val arts = List(arr.length()) { i ->
+                val row = arr.getJSONObject(i)
+                val id = row.getString("id")
+                check(id.validRecordId && marks.put(id, row.getString("file_mark")) == null)
+                val art = checkNotNull(parseArt(row))
+                check(art.id == id && art.versions.size == row.getJSONArray("versions").length())
+                art
             }
-            out
+            Snapshot(arts, marks)
         }.getOrNull()
     }
 
+    /** 冷启动先解析本机快照，最后才取正式目录的文件属性。完全命中时没有外部 JSON 读写需要复扫。 */
+    suspend fun open(cacheDir: File, root: File, lib: Library, useCache: Boolean): Loaded {
+        val saved = if (useCache) read(cacheDir, root) else null
+        val marks = runCatching { fileMarks(lib.artworksDir) }.getOrNull()
+        if (saved != null && saved.marks == marks) return Loaded(saved.arts, marks, saved.arts.size)
+        return refresh(cacheDir, root, lib, marks, saved)
+    }
+
+    suspend fun load(cacheDir: File, root: File, lib: Library, useCache: Boolean, stamp: VaultStamp?): List<Art> {
+        val saved = if (useCache && stamp != null) read(cacheDir, root) else null
+        return refresh(cacheDir, root, lib, stamp?.artworks, saved).arts
+    }
+
+    private suspend fun refresh(
+        cacheDir: File, root: File, lib: Library, marks: Map<String, String>?, saved: Snapshot?,
+    ): Loaded {
+        if (marks == null) return Loaded(lib.load(), null, 0)
+        val reused = saved?.arts?.filter { saved.marks[it.id] == marks[it.id] }?.associateBy { it.id }.orEmpty()
+        val arts = if (saved?.marks == marks) saved.arts else lib.loadWithVerifiedRows(reused)
+        // 读取正式记录期间可能遇到同步。变化时舍弃这次结果和属性，不能发布混合快照。
+        if (!runCatching { marks == fileMarks(lib.artworksDir) }.getOrDefault(false)) {
+            return Loaded(lib.load(), null, 0)
+        }
+        if (saved?.marks != marks) publish(cacheDir, root, arts, marks)
+        return Loaded(arts, marks, reused.size)
+    }
+
+    /** 供未持有加载前目录快照的调用方使用。不能把旧列表与新目录戳拼成有效缓存。 */
     fun save(cacheDir: File, root: File, artworksDir: File, arts: List<Art>) {
         runCatching {
-            cacheDir.mkdirs()
-            val (dirMtime, fileCount) = dirStamp(artworksDir)
-            val arr = JSONArray()
-            arts.forEach { a -> arr.put(artToCacheJson(a)) }
-            val o = JSONObject()
-                .put("root", root.absolutePath)
-                .put("dir_mtime", dirMtime)
-                .put("count", fileCount)
-                .put("arts", arr)
-            val dst = File(cacheDir, FILE_NAME)
-            writeRawAtomic(dst, o.toString())
+            val marks = fileMarks(artworksDir)
+            if (marks.size != arts.size || arts.any { !it.id.validRecordId ||
+                    readArtworkFile(File(artworksDir, "${it.id}.json")) != it }) return
+            if (fileMarks(artworksDir) == marks) publish(cacheDir, root, arts, marks)
         }
+    }
+
+    private fun publish(cacheDir: File, root: File, arts: List<Art>, marks: Map<String, String>) {
+        if (arts.size != marks.size || arts.mapTo(hashSetOf()) { it.id } != marks.keys) return
+        runCatching {
+            val rows = JSONArray()
+            for (art in arts) rows.put(artToCacheJson(art).put("file_mark", marks.getValue(art.id)))
+            val snapshot = JSONObject().put("root", root.absolutePath).put("arts", rows)
+            writeRawAtomic(File(cacheDir, FILE_NAME), snapshot.toString())
+        }.onFailure { VaultLog.w("GaoCangCache", "已跳过不可用的缓存") }
     }
 
     private fun artToCacheJson(a: Art): JSONObject {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -54,6 +55,8 @@ import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
 import com.yejing.artvault.ui.component.RoundIconButton
 import com.yejing.artvault.ui.component.SectionLabel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -108,6 +111,7 @@ private data class CheckItemSpec(
 )
 
 private val CHECK_ITEMS = listOf(
+    CheckItemSpec("同步与文件完整性", "冲突副本、异常记录与未恢复的写入", true, setOf("同步冲突", "资料未能核验")),
     CheckItemSpec(
         title = "主图与版本 id",
         sub = "每槽恰一主图 · 版本 id 唯一",
@@ -184,7 +188,7 @@ fun DoctorScreen(
     var scanDone by remember { mutableIntStateOf(0) }
     var scanTotal by remember { mutableIntStateOf(0) }
     var scanTrigger by remember { mutableIntStateOf(0) }
-    var confirmPurge by remember { mutableStateOf(false) }
+    var confirmPurge by remember(root) { mutableStateOf<ReferenceRepairPlan?>(null) }
     var purging by remember { mutableStateOf(false) }
     var fixingDims by remember { mutableStateOf(false) }
     var fixingLinks by remember { mutableStateOf(false) }
@@ -196,18 +200,14 @@ fun DoctorScreen(
         scanError = null
         scanDone = 0
         scanTotal = 0
-        val currentArts = if (scanTrigger == 0) arts else {
-            Library(
-                artworksDir = File(root, "meta/artworks"),
-                thumbsDir = File(root, "thumbs"),
-                blobsDir = File(root, "blobs"),
-                demo = false,
-            ).load()
-        }
         val res = runCatching {
-            inspectVault(root, currentArts, artists, tags, folders, tax) { d, t ->
-                scanDone = d
-                scanTotal = t
+            withContext(Dispatchers.IO) {
+                val current = Library(File(root, "meta/artworks"), File(root, "thumbs"), File(root, "blobs"), false)
+                inspectVault(root, current.load(), ArtistBook.load(root), TagBook.load(root), FolderBook.load(root),
+                    Taxonomy(File(root, "meta/taxonomy.json")).load()) { d, t ->
+                    scanDone = d
+                    scanTotal = t
+                }
             }
         }
         report = res.getOrNull()
@@ -354,12 +354,12 @@ fun DoctorScreen(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "${r.artCount} 件稿件 · ${r.blobCount} 个 blob · 每类最多列 20 条",
+                            "${r.artCount} 件稿件 · ${r.blobCount} 个图像文件",
                             style = T.micro,
                             color = Muted,
                         )
 
-                        // 6 项检查清单
+                        // 检查清单
                         SectionLabel("检查项 · ${CHECK_ITEMS.size} 项 · $passedCount 通过")
                         Column(
                             Modifier
@@ -457,7 +457,7 @@ fun DoctorScreen(
                                                     "· ${issue.detail}",
                                                     style = T.micro,
                                                     color = Muted,
-                                                    maxLines = 2,
+                                                    maxLines = if (issue.kind == "同步冲突") Int.MAX_VALUE else 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(top = 4.dp),
                                                 )
@@ -484,7 +484,7 @@ fun DoctorScreen(
                     .padding(top = 10.dp, bottom = 20.dp + navBottom),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (r != null && r.hasOneWayLinks) {
+                if (r != null && r.safeToRepair && r.hasOneWayLinks) {
                     DoctorActionButton(
                         text = if (fixingLinks) "补齐中…" else "补齐双向关联",
                         fg = Accent,
@@ -494,24 +494,21 @@ fun DoctorScreen(
                         onClick = {
                             fixingLinks = true
                             scope.launch {
-                                val currentArts = Library(
-                                    artworksDir = File(root, "meta/artworks"),
-                                    thumbsDir = File(root, "thumbs"),
-                                    blobsDir = File(root, "blobs"),
-                                    demo = false,
-                                ).load()
-                                val n = OperationJournal.run(root, "link", "体检补齐双向关联") {
-                                    repairOneWayLinks(root, currentArts, folders, tax)
+                                val result = runCatching {
+                                    OperationJournal.run(root, "link", "体检补齐双向关联") {
+                                        repairOneWayLinks(root, arts, folders, tax)
+                                    }
                                 }
                                 fixingLinks = false
-                                toast(ctx, if (n > 0) "已补齐 $n 件条目的双向关联" else "没有需要补齐的")
-                                if (n > 0) onChanged()
+                                result.onSuccess { n -> toast(ctx, "已补齐 $n 件稿件的双向关联") }
+                                    .onFailure { toast(ctx, it.message ?: "关联未能补齐，请重新核对") }
+                                onChanged()
                                 scanTrigger++
                             }
                         },
                     )
                 }
-                if (r != null && r.hasDimMismatch) {
+                if (r != null && r.safeToRepair && r.hasDimMismatch) {
                     DoctorActionButton(
                         text = if (fixingDims) "校正中…" else "校正尺寸",
                         fg = Accent,
@@ -530,17 +527,17 @@ fun DoctorScreen(
                         },
                     )
                 }
-                if (r != null && r.hasDangling) {
+                if (r?.repairPlan != null) {
                     DoctorActionButton(
                         text = if (purging) "清理中…" else "清理悬空引用",
                         fg = Warn,
                         bg = WarnC,
                         enabled = !purging && !fixingDims && !fixingLinks,
                         modifier = Modifier.weight(1f),
-                        onClick = { confirmPurge = true },
+                        onClick = { confirmPurge = r.repairPlan },
                     )
                 }
-                if (r == null || (!r.hasDimMismatch && !r.hasDangling && !r.hasOneWayLinks)) {
+                if (r == null || !r.safeToRepair || (!r.hasDimMismatch && r.repairPlan == null && !r.hasOneWayLinks)) {
                     DoctorActionButton(
                         text = "重新体检",
                         fg = OnAccent,
@@ -554,38 +551,35 @@ fun DoctorScreen(
         }
     }
 
-    if (confirmPurge) {
+    confirmPurge?.let { approved ->
         AlertDialog(
-            onDismissRequest = { confirmPurge = false },
+            onDismissRequest = { confirmPurge = null },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("清理悬空引用？", style = T.titleSm, color = Paper) },
+            title = { Text("核对 ${approved.count} 项引用清理", style = T.titleSm, color = Paper) },
             text = {
-                Text(
-                    "会把指向不存在实体的 id 清空：世界观 / 画师 / 归档置为「未填」，角色 / 标签从列表里摘掉。\n" +
-                        "图片、标题、价格、备注都不动，稿件本身也不会删。\n\n" +
-                        "清完之后这些稿件会变成「未归类 / 未填画师」，你可以再手动补上。",
-                    style = T.bodySm,
-                    color = Muted,
-                )
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("只清除下列找不到目标的引用。保留稿件、原图、标题、金额和备注。", style = T.bodySm, color = OnMid)
+                    approved.details.forEach { Text(it, style = T.bodySm, color = Paper) }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmPurge = false
+                    confirmPurge = null
                     purging = true
                     scope.launch {
-                        val n = purgeDanglingRefs(root, arts, artists, tags, folders, tax)
+                        runCatching { applyReferenceRepair(root, approved) }
+                            .onSuccess { toast(ctx, "已清理 $it 项") }
+                            .onFailure { toast(ctx, it.message ?: "资料已变化，请重新核对") }
                         purging = false
-                        toast(ctx, if (n > 0) "已清理 $n 件的悬空引用" else "没有可清理的")
-                        if (n > 0) onChanged()
+                        onChanged()
                         scanTrigger++
                     }
-                }) { Text("清理", style = T.label, color = Warn, fontWeight = FontWeight.Medium) }
+                }) { Text("确认清理", style = T.label, color = Warn) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmPurge = false }) {
-                    Text("取消", style = T.label, color = Muted)
-                }
+                TextButton(onClick = { confirmPurge = null }) { Text("取消", style = T.label, color = Muted) }
             },
         )
     }

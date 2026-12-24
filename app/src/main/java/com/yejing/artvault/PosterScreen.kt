@@ -64,6 +64,9 @@ internal fun PosterScreen(
     var progress by remember { mutableStateOf<String?>(null) }
     val exporting = progress != null
     val selected = remember(picks, options.groupByMonth) { picks.filter { it.included }.byPosterMonth(options.groupByMonth) }
+    val manualOrder = remember(picks, options.groupByMonth, original) {
+        picks.manuallyOrdered(original, options.groupByMonth)
+    }
     val defaults = rememberPosterHeader(request, selected, tax, options)
     val header = defaults.copy(bigTime = (options.time ?: defaults.bigTime).trim(), title = (options.title ?: defaults.title).trim())
     val colors = resolvePosterColors(options.theme, ThemeState.palette)
@@ -80,12 +83,12 @@ internal fun PosterScreen(
     }
     if (LocalPageActive.current) BackHandler { if (!exporting) onClose() }
 
-    val layout = remember(selected, options, header, colors, lib, names) { mutableStateOf<PosterPlan?>(null) }
+    val layout = remember(selected, options, header, colors, lib, names, manualOrder) { mutableStateOf<PosterPlan?>(null) }
     var planError by remember(layout) { mutableStateOf<String?>(null) }
     LaunchedEffect(layout) {
         delay(75)
         try {
-            layout.value = preparePoster(selected, lib, names, options, colors, header)
+            layout.value = preparePoster(selected, lib, names, options, colors, header, manualOrder)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

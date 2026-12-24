@@ -91,6 +91,7 @@ fun EditScreen(
     val scope = rememberCoroutineScope()
     val formScroll = rememberScrollState()
 
+    val baseline = remember(art.id) { art }
     val isArtwork = art.kind == ArtKind.Artwork
     val nonArtFolders = remember(folders.all) {
         folders.nonArtFolders.ifEmpty {
@@ -463,12 +464,12 @@ fun EditScreen(
                                         "edit",
                                         "编辑：${form.title.ifBlank { art.title.ifBlank { "未命名" } }}",
                                     ) {
-                                        updateArtwork(root, art.id, form, artists, tags, tax)
+                                        updateArtwork(root, art.id, form, artists, tags, tax, expected = baseline)
                                     }
                                 }.getOrElse { false }
                             }
                             busy = false
-                            if (ok) onSaved() else err = "写入失败，检查库目录是否可写"
+                            if (ok) onSaved() else err = "未保存。请检查稿件或分类是否已变化，以及目录是否可写。"
                         }
                     },
                 )

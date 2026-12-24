@@ -1070,7 +1070,7 @@ fun DesktopSidebar(
                 val tools = listOf(
                     Triple(DesktopNav.Artists, "画师名录", "${state.artists.all.size}"),
                     Triple(DesktopNav.RoleGraph, "关系图谱", null),
-                    Triple(DesktopNav.Stats, "账本统计", null),
+                    Triple(DesktopNav.Stats, "回顾统计", null),
                     Triple(DesktopNav.Similar, "相似查重", null),
                     Triple(DesktopNav.Doctor, "一致性体检", null),
                     Triple(DesktopNav.Quarantine, "隔离区", if (state.quarantineCount > 0) "${state.quarantineCount}" else null),

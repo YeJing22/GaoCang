@@ -13,20 +13,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -34,8 +30,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,24 +46,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import coil.compose.AsyncImage
 import com.yejing.artvault.browse.FolderCoverCard
-import com.yejing.artvault.ui.component.ChipPill
 import com.yejing.artvault.ui.component.ChoiceTrack
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GIcon
@@ -77,7 +62,6 @@ import com.yejing.artvault.ui.component.ListScrollBar
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.launch
 import java.io.File
-
 
 /**
  * 分类页按世界观与角色、画师、标签、归档文件夹横向分页。识别结果在标签页内独立展示。
@@ -196,37 +180,13 @@ fun TaxonomyScreen(
     val userFolders = remember(folders.all) { folders.artworkFolders }
     val nonArtFolders = remember(folders.all) { folders.nonArtFolders }
 
-    val unsortedArtworks = remember(arts) {
-        arts.filter { it.kind == ArtKind.Artwork && it.folderId == null }
-            .sortedByDescending { Dates.sortKey(it.receivedAt) }
-    }
-    val unsortedNonArts = remember(arts) {
-        arts.filter { it.kind == ArtKind.NonArt && it.folderId == null }
-            .sortedByDescending { Dates.sortKey(it.receivedAt) }
-    }
-
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-    val counted = remember(arts) { arts.countedOnly() }
-
-    // 画师：件数与花费。没填画师的稿件不进统计（那批在「待整理」里算缺口）
-    val artistWorks = remember(counted) {
-        val n = HashMap<String, Int>()
-        val sum = HashMap<String, Long>()
-        counted.forEach { a ->
-            a.allArtistIds.forEach { id ->
-                n[id] = (n[id] ?: 0) + 1
-                a.artistShareFor(id)?.let { sum[id] = (sum[id] ?: 0L) + it }
-            }
-        }
-        n to sum
-    }
-    // 标签：被多少件稿用过。与主库默认筛选（kind = Artwork）同一把尺子
-    val tagWorks = remember(counted) {
-        val m = HashMap<String, Int>()
-        counted.forEach { a -> a.tagIds.forEach { m[it] = (m[it] ?: 0) + 1 } }
-        m
-    }
+    val index = rememberArtworkIndex(arts)
+    val summary = index.taxonomy
+    val byWorld = remember(tax.roles) { tax.roles.groupBy { it.worldId } }
+    val artistCounts = summary.artistCounts
+    val tagWorks = summary.tags
+    val roleCount = index.roleCounts
 
     val sections = listOf("世界观·角色", "画师", "标签", "文件夹")
     val initialSection = when {
@@ -246,15 +206,15 @@ fun TaxonomyScreen(
     val lists = listOf(rememberLazyListState(), rememberLazyListState(), tagListState, rememberLazyListState())
     // 避免切到「分类」Tab 首帧在主线程同步跑数百项 ICU Collator 造成转场掉帧
     val needEntityData = tab in 1..2 || pager.isScrollInProgress
-    val artistRows = remember(needEntityData, artists.all, artistWorks) {
+    val artistRows = remember(needEntityData, artists.all, artistCounts) {
         if (!needEntityData) emptyList()
-        else artists.all.sortedByDescending { artistWorks.first[it.id] ?: 0 }
+        else artists.all.sortedByDescending { artistCounts[it.id] ?: 0 }
     }
     val artistGroups = remember(needEntityData, artists.all) {
         if (!needEntityData) emptyList() else groupByInitial(artists.all) { it.name }
     }
-    val maxArtistWorks = remember(needEntityData, artistWorks) {
-        if (!needEntityData) 0 else artistWorks.first.values.maxOrNull() ?: 0
+    val maxArtistWorks = remember(needEntityData, artistCounts) {
+        if (!needEntityData) 0 else artistCounts.values.maxOrNull() ?: 0
     }
     val tagRows = remember(needEntityData, tags.all, tagWorks) {
         if (!needEntityData) emptyList()
@@ -293,13 +253,6 @@ fun TaxonomyScreen(
             }
             m
         }
-    }
-
-    // 每个角色名下的稿件数（世界观卡片上「N 件」用它，只算普通稿）
-    val roleCount = remember(counted) {
-        val cnt = HashMap<String, Int>()
-        counted.forEach { a -> a.roleIds.forEach { cnt[it] = (cnt[it] ?: 0) + 1 } }
-        cnt
     }
 
     // 头部高度曾经要「锁」一次，因为多选态会换成一条更矮的 SelectionBar，进出时下面整块会跳。
@@ -353,6 +306,7 @@ fun TaxonomyScreen(
                         RoundIconButton(
                             icon = GI.Plus,
                             onClick = onPlus,
+                            modifier = Modifier.semantics { contentDescription = if (tab == 0) "新建世界观" else if (folderSegment == 0) "新建稿库文件夹" else "新建副库分类" },
                             tint = Accent,
                             background = AccentC,
                         )
@@ -400,8 +354,8 @@ fun TaxonomyScreen(
                             }
                         }
                         items(tax.worlds, key = { it.id }) { w ->
-                            val roles = tax.rolesOf(w.id)
-                            val works = remember(counted, w.id) { counted.count { it.worldId == w.id } }
+                            val roles = byWorld[w.id].orEmpty()
+                            val works = summary.worlds[w.id] ?: 0
                             WorldCard(
                                 title = w.name,
                                 sub = "${roles.size} 个角色 · $works 件",
@@ -415,7 +369,7 @@ fun TaxonomyScreen(
                         }
 
                         // 没归入任何世界观的角色也要有地方看得见，否则「世界观」这一段就漏人
-                        val orphans = tax.rolesOf(null)
+                        val orphans = byWorld[null].orEmpty()
                         if (orphans.isNotEmpty()) {
                             item {
                                 WorldCard(
@@ -477,6 +431,7 @@ fun TaxonomyScreen(
                                                 .clip(CircleShape)
                                                 .background(CardBg)
                                                 .border(0.8.dp, Outline, CircleShape)
+                                                .semantics { contentDescription = "调整标签分组顺序" }
                                                 .clickable { orderingTagGroups = true },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -488,6 +443,7 @@ fun TaxonomyScreen(
                                             .size(28.dp)
                                             .clip(CircleShape)
                                             .background(AccentC)
+                                            .semantics { contentDescription = "新建标签分组" }
                                             .clickable { addingTagGroup = true },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -530,8 +486,8 @@ fun TaxonomyScreen(
                                     ArtistRow(
                                         name = e.name,
                                         aliases = e.aliases,
-                                        works = artistWorks.first[e.id] ?: 0,
-                                        spend = artistWorks.second[e.id],
+                                        works = artistCounts[e.id] ?: 0,
+                                        spend = summary.artistSpending[e.id],
                                         writable = artists.writable,
                                         canMerge = artistRows.size > 1,
                                         onClick = { onOpenArtist(e.id) },
@@ -753,7 +709,7 @@ fun TaxonomyScreen(
                         if (folderSegment == 0) {
                             val userFolderItems = buildList<Triple<String?, String, Boolean>> {
                                 userFolders.forEach { add(Triple(it.id, it.name, false)) }
-                                if (unsortedArtworks.isNotEmpty()) add(Triple(null, "未分类", true))
+                                if (summary.folder(null, nonArt = false).count > 0) add(Triple(null, "未分类", true))
                             }
                             if (userFolderItems.isEmpty()) {
                                 item(key = "uf_empty") {
@@ -768,15 +724,11 @@ fun TaxonomyScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         pair.forEach { (fid, fname, isMuted) ->
-                                            val works = remember(arts, fid, unsortedArtworks) {
-                                                if (fid == null) unsortedArtworks
-                                                else arts.filter { it.kind == ArtKind.Artwork && it.folderId == fid }
-                                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
-                                            }
+                                            val works = summary.folder(fid, nonArt = false)
                                             FolderCoverCard(
                                                 name = fname,
-                                                count = works.size,
-                                                thumb = works.firstOrNull()?.primary,
+                                                count = works.count,
+                                                thumb = works.cover,
                                                 lib = lib,
                                                 muted = isMuted,
                                                 onClick = { onOpenFolder(FolderTarget(fid, nonArt = false)) },
@@ -790,7 +742,7 @@ fun TaxonomyScreen(
                         } else {
                             val nonArtItems = buildList<Triple<String?, String, Boolean>> {
                                 nonArtFolders.forEach { add(Triple(it.id, it.name, false)) }
-                                if (unsortedNonArts.isNotEmpty()) add(Triple(null, "未分类", true))
+                                if (summary.folder(null, nonArt = true).count > 0) add(Triple(null, "未分类", true))
                             }
                             if (nonArtItems.isEmpty()) {
                                 item(key = "naf_empty") {
@@ -805,15 +757,11 @@ fun TaxonomyScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         pair.forEach { (fid, fname, isMuted) ->
-                                            val works = remember(arts, fid, unsortedNonArts) {
-                                                if (fid == null) unsortedNonArts
-                                                else arts.filter { it.folderId == fid }
-                                                    .sortedByDescending { Dates.sortKey(it.receivedAt) }
-                                            }
+                                            val works = summary.folder(fid, nonArt = true)
                                             FolderCoverCard(
                                                 name = fname,
-                                                count = works.size,
-                                                thumb = works.firstOrNull()?.primary,
+                                                count = works.count,
+                                                thumb = works.cover,
                                                 lib = lib,
                                                 muted = isMuted,
                                                 onClick = { onOpenFolder(FolderTarget(fid, nonArt = true)) },
@@ -904,15 +852,15 @@ fun TaxonomyScreen(
     }
 
     mergingArtist?.let { a ->
-        val targets = remember(artistRows, artistWorks, a.id) {
+        val targets = remember(artistRows, artistCounts, a.id) {
             artistRows
                 .filter { it.id != a.id }
-                .map { EntityMergeChoice(it.id, it.name, "${artistWorks.first[it.id] ?: 0} 件", artistWorks.first[it.id] ?: 0) }
+                .map { EntityMergeChoice(it.id, it.name, "${artistCounts[it.id] ?: 0} 件", artistCounts[it.id] ?: 0) }
         }
         EntityMergeDialog(
             kindLabel = "画师",
             intoName = a.name,
-            works = artistWorks.first[a.id] ?: 0,
+            works = artistCounts[a.id] ?: 0,
             targets = targets,
             onDismiss = { mergingArtist = null },
             onConfirm = { from ->
@@ -940,10 +888,10 @@ fun TaxonomyScreen(
     }
 
     deletingArtist?.let { a ->
-        val works = artistWorks.first[a.id] ?: 0
+        val works = artistCounts[a.id] ?: 0
         EntityDeleteDialog(
             title = "删除画师「${a.name}」？",
-            detail = "$works 件稿的画师会变成未填",
+            detail = "将从 $works 件稿件中移除该画师，保留其他合作画师",
             onDismiss = { deletingArtist = null },
             onConfirm = {
                 deletingArtist = null
@@ -962,7 +910,7 @@ fun TaxonomyScreen(
                                 toast(ctx, "删除失败，检查库目录是否可写")
                                 return@withContext
                             }
-                            toast(ctx, if (n > 0) "已删除，$n 件稿的画师已变成未填" else "已删除")
+                            toast(ctx, if (n > 0) "已从 $n 件稿件中移除该画师" else "已删除")
                             onChanged()
                         } catch (t: Throwable) {
                             toast(ctx, "删除失败：${t.message ?: t.javaClass.simpleName}")
@@ -980,11 +928,10 @@ fun TaxonomyScreen(
             initial = t.name,
             onDismiss = { renamingTag = null },
             onConfirm = { nm ->
-                if (nm.isNotBlank()) {
-                    // 撞名会被拒：两个标签合成一个身份是有损操作，不能靠改名顺手完成
-                    if (tags.rename(t.id, nm)) onChanged() else toast(ctx, "改名失败：这个标签已经存在")
-                }
-                renamingTag = null
+                if (nm == t.name || tags.rename(t.id, nm)) {
+                    renamingTag = null
+                    if (nm != t.name) onChanged()
+                } else toast(ctx, "改名未保存，请检查名称或同步状态")
             },
         )
     }
@@ -1066,10 +1013,9 @@ fun TaxonomyScreen(
             initial = "",
             onDismiss = { addingTagGroup = false },
             onConfirm = { nm ->
-                addingTagGroup = false
-                if (nm.isBlank()) return@TextPromptDialog
                 val g = tags.addGroup(nm)
                 if (g != null) {
+                    addingTagGroup = false
                     toast(ctx, "已创建分组「${g.name}」")
                     onChanged()
                 } else {
@@ -1086,13 +1032,10 @@ fun TaxonomyScreen(
             initial = g.name,
             onDismiss = { renamingTagGroup = null },
             onConfirm = { nm ->
-                renamingTagGroup = null
-                if (nm.isBlank() || nm.trim() == g.name) return@TextPromptDialog
-                if (tags.renameGroup(g.id, nm)) {
-                    onChanged()
-                } else {
-                    toast(ctx, "改名失败：这个分组名已经存在")
-                }
+                if (nm == g.name || tags.renameGroup(g.id, nm)) {
+                    renamingTagGroup = null
+                    if (nm != g.name) onChanged()
+                } else toast(ctx, "改名未保存，请检查名称或同步状态")
             },
         )
     }
@@ -1122,8 +1065,8 @@ fun TaxonomyScreen(
             tagWorks = tagWorks,
             onDismiss = { managingTagGroup = null },
             onConfirm = { pickedIds ->
-                managingTagGroup = null
                 if (tags.setGroupMembers(g.id, pickedIds)) {
+                    managingTagGroup = null
                     toast(ctx, "已更新「${g.name}」（${pickedIds.size} 个标签）")
                     onChanged()
                 } else {
@@ -1139,8 +1082,8 @@ fun TaxonomyScreen(
             tax = tax,
             onDismiss = { scopingTagGroup = null },
             onConfirm = { roleIds ->
-                scopingTagGroup = null
                 if (tags.setGroupRoles(g.id, roleIds)) {
+                    scopingTagGroup = null
                     toast(
                         ctx,
                         if (roleIds.isEmpty()) "「${g.name}」已设为全局通用"
@@ -1185,13 +1128,17 @@ fun TaxonomyScreen(
                         }
                     }
                     GroupPickRow("未分组", selected = t.groupId == null) {
-                        movingTag = null
-                        if (tags.setTagGroup(t.id, null)) onChanged()
+                        if (tags.setTagGroup(t.id, null)) {
+                            movingTag = null
+                            onChanged()
+                        } else toast(ctx, "移动未保存，请刷新后重试")
                     }
                     tags.groups.forEach { g ->
                         GroupPickRow(g.name, selected = t.groupId == g.id) {
-                            movingTag = null
-                            if (tags.setTagGroup(t.id, g.id)) onChanged()
+                            if (tags.setTagGroup(t.id, g.id)) {
+                                movingTag = null
+                                onChanged()
+                            } else toast(ctx, "移动未保存，请刷新后重试")
                         }
                     }
                 }
@@ -1209,8 +1156,9 @@ fun TaxonomyScreen(
         onDismiss = { orderingTagGroups = false },
     ) {
         val items = remember(tags.groups, tags.all) {
+            val groupCounts = tags.all.groupingBy { it.groupId }.eachCount()
             tags.groups.map { g ->
-                val cnt = tags.all.count { it.groupId == g.id }
+                val cnt = groupCounts[g.id] ?: 0
                 OrderSheetItem(g.id, g.name, "$cnt 个标签")
             }
         }
@@ -1221,9 +1169,10 @@ fun TaxonomyScreen(
             showAvatar = false,
             onDismiss = { orderingTagGroups = false },
             onSave = { ordered ->
-                orderingTagGroups = false
-                tags.reorderGroups(ordered)
-                onChanged()
+                if (tags.reorderGroups(ordered)) {
+                    orderingTagGroups = false
+                    onChanged()
+                } else toast(ctx, "顺序未保存，请刷新后重试")
             },
         )
     }
@@ -1232,10 +1181,10 @@ fun TaxonomyScreen(
         visible = orderingWorlds,
         onDismiss = { orderingWorlds = false },
     ) {
-        val items = remember(tax.worlds, tax.roles, counted) {
+        val items = remember(tax.worlds, byWorld, summary) {
             tax.worlds.map { w ->
-                val rc = tax.rolesOf(w.id).size
-                val wc = counted.count { it.worldId == w.id }
+                val rc = byWorld[w.id].orEmpty().size
+                val wc = summary.worlds[w.id] ?: 0
                 OrderSheetItem(w.id, w.name, "$rc 个角色 · $wc 件")
             }
         }
@@ -1246,9 +1195,10 @@ fun TaxonomyScreen(
             showAvatar = false,
             onDismiss = { orderingWorlds = false },
             onSave = { ordered ->
-                orderingWorlds = false
-                tax.reorderWorlds(ordered)
-                onChanged()
+                if (tax.reorderWorlds(ordered)) {
+                    orderingWorlds = false
+                    onChanged()
+                } else toast(ctx, "顺序未保存，请刷新后重试")
             },
         )
     }
@@ -1257,9 +1207,9 @@ fun TaxonomyScreen(
         visible = orderingFolders,
         onDismiss = { orderingFolders = false },
     ) {
-        val items = remember(userFolders, arts) {
+        val items = remember(userFolders, summary) {
             userFolders.map { f ->
-                val wc = arts.count { it.folderId == f.id }
+                val wc = summary.folder(f.id, nonArt = false).count
                 OrderSheetItem(f.id, f.name, "$wc 件稿件")
             }
         }
@@ -1270,9 +1220,10 @@ fun TaxonomyScreen(
             showAvatar = false,
             onDismiss = { orderingFolders = false },
             onSave = { ordered ->
-                orderingFolders = false
-                folders.reorder(ordered)
-                onChanged()
+                if (folders.reorder(ordered)) {
+                    orderingFolders = false
+                    onChanged()
+                } else toast(ctx, "顺序未保存，请刷新后重试")
             },
         )
     }
@@ -1281,9 +1232,9 @@ fun TaxonomyScreen(
         visible = orderingNonArtFolders,
         onDismiss = { orderingNonArtFolders = false },
     ) {
-        val items = remember(nonArtFolders, arts) {
+        val items = remember(nonArtFolders, summary) {
             nonArtFolders.map { f ->
-                val wc = arts.count { it.folderId == f.id }
+                val wc = summary.folder(f.id, nonArt = true).count
                 OrderSheetItem(f.id, f.name, "$wc 件")
             }
         }
@@ -1294,9 +1245,10 @@ fun TaxonomyScreen(
             showAvatar = false,
             onDismiss = { orderingNonArtFolders = false },
             onSave = { ordered ->
-                orderingNonArtFolders = false
-                folders.reorderNonArt(ordered)
-                onChanged()
+                if (folders.reorderNonArt(ordered)) {
+                    orderingNonArtFolders = false
+                    onChanged()
+                } else toast(ctx, "顺序未保存，请刷新后重试")
             },
         )
     }
@@ -1307,7 +1259,10 @@ fun TaxonomyScreen(
             hint = "奇幻世界 / 星海纪元 / 现代都市…",
             onDismiss = { addWorld = false },
             onConfirm = { name ->
-                tax.addWorld(name)
+                if (runCatching { tax.addWorld(name) }.isFailure) {
+                    toast(ctx, "世界观未保存，请先刷新稿库并核对分类")
+                    return@TextPromptDialog
+                }
                 addWorld = false
                 onChanged()
             },
@@ -1320,9 +1275,10 @@ fun TaxonomyScreen(
             hint = "分类名（就是导出时的文件夹名）",
             onDismiss = { addFolder = false },
             onConfirm = { name ->
-                addFolder = false
-                if (folders.ensure(name) == null) toast(ctx, "新建失败，检查库目录是否可写")
-                onChanged()
+                if (folders.ensure(name) != null) {
+                    addFolder = false
+                    onChanged()
+                } else toast(ctx, "新建失败，请检查名称或同步状态")
             },
         )
     }
@@ -1333,9 +1289,10 @@ fun TaxonomyScreen(
             hint = "例如：周边 / 表情包 / 参考图（导出时按此建文件夹）",
             onDismiss = { addNonArtFolder = false },
             onConfirm = { name ->
-                addNonArtFolder = false
-                if (folders.ensureNonArt(name) == null) toast(ctx, "新建失败，检查库目录是否可写或名称重复")
-                onChanged()
+                if (folders.ensureNonArt(name) != null) {
+                    addNonArtFolder = false
+                    onChanged()
+                } else toast(ctx, "新建失败，请检查名称或同步状态")
             },
         )
     }
@@ -1350,696 +1307,8 @@ private fun EmptyHint(text: String) {
     }
 }
 
-
-/**
- * 世界观卡：外框和展柜一致（标题居中 + 数量），但里面装的是**角色头像**——
- * 「这个世界观下有哪些角色」只有这里能一眼看全，换成稿件缩略图就把这个能力弄丢了。
- * 头像 4 个一排，全部列出（不截断）；点卡片回稿库筛该世界观，点头像进角色页。
- */
-/**
- * 世界观大卡（R5，方案 B）：卡头是世界观本身，卡内是这个世界观下的角色。
- *
- * 两个入口各管一件事：
- * - 点卡头那一行 → 世界观页（改名 / 删世界 / 调角色顺序 / 移动角色 / 看该世界全部稿件）
- * - 点头像 → 角色页（这个角色的全部稿件）
- *
- * 为什么是「卡」而不是「细线分隔的连续网格」：世界观是这张卡的主体，
- * 视线先落到「这是哪个世界」，再往下扫角色。细线那版里世界观只剩一行字，压不住。
- */
-/**
- * 画师行：圆形首字 + 名字（有别名时跟一行）+ 件数与花费。
- *
- * 不在这里放「打开主页」按钮——点整行进画师页，主页链接在那一页。
- * 行内再塞一个外链按钮，既难点又容易误触（它是往浏览器跳的动作）。
- */
-@Composable
-private fun ArtistRow(
-    name: String,
-    aliases: List<String>,
-    works: Int,
-    spend: Long?,
-    writable: Boolean,
-    canMerge: Boolean,
-    onClick: () -> Unit,
-    onRename: () -> Unit,
-    onMerge: () -> Unit,
-    onDelete: () -> Unit,
-    /** 全表最大件数：调用方算一次传进来，别在每一行里对全表求 max */
-    maxWorks: Int,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardBg)
-            .border(1.dp, RimBrush, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(38.dp).clip(CircleShape).background(AccentC),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(name.take(1), style = T.label, color = Accent)
-        }
-        Spacer(Modifier.width(Space.m))
-        Column(Modifier.weight(1f)) {
-            Text(
-                name,
-                style = T.body,
-                color = Paper,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (aliases.isNotEmpty()) {
-                Text(
-                    aliases.joinToString(" / "),
-                    style = T.micro,
-                    color = Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else if (maxWorks > 0) {
-                // 花费占比细条：只在没有别名时出现，别名那一行信息更重
-                Spacer(Modifier.height(5.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.5.dp)
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(CHigh),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth((works.toFloat() / maxWorks).coerceIn(0f, 1f))
-                            .height(1.5.dp)
-                            .background(Accent.copy(alpha = 0.7f)),
-                    )
-                }
-            }
-        }
-        val hidePrices = LocalHidePrices.current
-        Column(horizontalAlignment = Alignment.End) {
-            Text("$works 件", style = T.micro, color = OnMid)
-            Text(
-                if (spend != null) (if (hidePrices) "¥****" else "¥$spend") else "价格未填",
-                style = T.micro,
-                color = if (spend != null) Accent else Muted,
-            )
-        }
-        if (writable) {
-            Spacer(Modifier.width(Space.xxs))
-            RowMoreMenu(
-                canMerge = canMerge,
-                onRename = onRename,
-                onMerge = onMerge,
-                onDelete = onDelete,
-            )
-        } else {
-            Text("›", style = T.label, color = Muted, modifier = Modifier.padding(start = 6.dp, end = 6.dp))
-        }
-    }
-}
-
-/**
- * 标签行：#名字 + 用过多少件 + 「⋯」（重命名 / 合并进… / 删除）。
- */
-@Composable
-private fun TagRow(
-    name: String,
-    works: Int,
-    writable: Boolean,
-    canMerge: Boolean,
-    onClick: () -> Unit,
-    onRename: () -> Unit,
-    onMoveGroup: (() -> Unit)? = null,
-    onMerge: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardBg)
-            .border(1.dp, RimBrush, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "#$name",
-            style = T.body,
-            color = Paper,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text("$works 件", style = T.micro, color = Muted)
-        if (writable) {
-            Spacer(Modifier.width(Space.xs))
-            RowMoreMenu(
-                canMerge = canMerge,
-                onRename = onRename,
-                onMoveGroup = onMoveGroup,
-                onMerge = onMerge,
-                onDelete = onDelete,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TagGroupMembersDialog(
-    group: TagGroup,
-    tags: TagBook,
-    tagWorks: Map<String, Int>,
-    onDismiss: () -> Unit,
-    onConfirm: (Set<String>) -> Unit,
-) {
-    var picked by remember(group.id) {
-        mutableStateOf(tags.all.filter { it.groupId == group.id }.mapTo(HashSet()) { it.id }.toSet())
-    }
-    var query by remember(group.id) { mutableStateOf("") }
-    val groupNameById = remember(tags.groups) { tags.groups.associate { it.id to it.name } }
-    // 排序固定：原组内 → 未分组 → 其他分组，勾选过程中列表不跳动
-    val allSorted = remember(tags.all, group.id) {
-        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-        tags.all.sortedWith { a, b ->
-            val ra = when (a.groupId) {
-                group.id -> 0
-                null -> 1
-                else -> 2
-            }
-            val rb = when (b.groupId) {
-                group.id -> 0
-                null -> 1
-                else -> 2
-            }
-            if (ra != rb) ra - rb else collator.compare(a.name, b.name)
-        }
-    }
-    val q = query.trim()
-    val filtered = remember(allSorted, q) {
-        if (q.isEmpty()) allSorted
-        else allSorted.filter { t ->
-            t.name.contains(q, ignoreCase = true) || t.aliases.any { it.contains(q, ignoreCase = true) }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("管理分组「${group.name}」", style = T.titleSm, color = Paper) },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CHigh)
-                        .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                "搜索标签（共 ${allSorted.size} 个）",
-                                style = T.bodySm,
-                                color = Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = T.bodySm.copy(color = Paper),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        Spacer(Modifier.width(Space.xs))
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { query = "" }
-                                .padding(4.dp),
-                        ) {
-                            GIcon(GI.Close, Muted, size = 14.dp, strokeWidth = 2f)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(Space.xs))
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "已选 ${picked.size} 个",
-                        style = T.micro,
-                        color = Accent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (picked.isNotEmpty()) {
-                        Text(
-                            "清空",
-                            style = T.micro,
-                            color = Muted,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { picked = emptySet() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(Space.s))
-                if (allSorted.isEmpty()) {
-                    Text("库里还没有标签", style = T.micro, color = Muted)
-                } else if (filtered.isEmpty()) {
-                    Text("没有匹配的标签", style = T.micro, color = Muted)
-                } else {
-                    LazyColumn(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 300.dp),
-                        verticalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        items(filtered, key = { it.id }) { t ->
-                            val on = t.id in picked
-                            val otherGroup = if (t.groupId != null && t.groupId != group.id) {
-                                groupNameById[t.groupId]
-                            } else null
-                            val works = tagWorks[t.id] ?: 0
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (on) AccentC else CHigh)
-                                    .clickable {
-                                        picked = if (on) picked - t.id else picked + t.id
-                                    }
-                                    .padding(horizontal = 13.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        "#${t.name}",
-                                        style = T.bodySm,
-                                        color = if (on) Accent else Paper,
-                                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (otherGroup != null) {
-                                        Text(
-                                            "当前：$otherGroup",
-                                            style = T.micro,
-                                            color = Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (works > 0) {
-                                    Spacer(Modifier.width(Space.s))
-                                    Text(
-                                        "$works 件",
-                                        style = T.micro,
-                                        color = if (on) Accent else Muted,
-                                    )
-                                }
-                                if (on) {
-                                    Spacer(Modifier.width(Space.xs))
-                                    GIcon(GI.Check, Accent, size = 14.dp, strokeWidth = 2f)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(picked) }) {
-                Text("确定", style = T.body, color = Accent)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", style = T.body, color = Muted)
-            }
-        },
-    )
-}
-
-@Composable
-private fun RowMoreMenu(
-    canMerge: Boolean,
-    onRename: () -> Unit,
-    onMoveGroup: (() -> Unit)? = null,
-    onMerge: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .clickable { open = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            GIcon(GI.More, Muted, size = 16.dp)
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            containerColor = CHigh,
-        ) {
-            DropdownMenuItem(
-                text = { Text("重命名", style = T.bodySm, color = Paper) },
-                onClick = {
-                    open = false
-                    onRename()
-                },
-            )
-            if (onMoveGroup != null) {
-                DropdownMenuItem(
-                    text = { Text("移至分组", style = T.bodySm, color = Paper) },
-                    onClick = {
-                        open = false
-                        onMoveGroup()
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        "合并其他",
-                        style = T.bodySm,
-                        color = if (canMerge) Paper else Muted,
-                    )
-                },
-                enabled = canMerge,
-                onClick = {
-                    open = false
-                    onMerge()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("删除", style = T.bodySm, color = Warn) },
-                onClick = {
-                    open = false
-                    onDelete()
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun WorldCard(
-    title: String,
-    sub: String,
-    roles: List<Role>,
-    tax: Taxonomy,
-    roleWorks: (Role) -> Int,
-    /** 角色 id → 占位缩略图（没有头像时用） */
-    roleThumb: Map<String, File>,
-    onOpenRole: (String) -> Unit,
-    onClick: () -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(CardBg)
-            .border(1.dp, RimBrush, RoundedCornerShape(18.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-    ) {
-        // 卡头整行 44dp 可点：比一个小箭头好点，也明确「这里进的是世界观」
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .clip(RoundedCornerShape(10.dp))
-                // 渐到 Transparent 而不是 CardBg：用 CardBg 中段会出现一条色阶
-                .background(Brush.horizontalGradient(listOf(CHigh, Color.Transparent)))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .width(3.dp)
-                    .height(16.dp)
-                    .clip(RoundedCornerShape(1.5.dp))
-                    .background(Accent),
-            )
-            Spacer(Modifier.width(Space.s))
-            Text(
-                title,
-                style = T.titleSm,
-                color = Paper,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(sub, style = T.micro, color = Muted, maxLines = 1)
-            Spacer(Modifier.width(4.dp))
-            Text("›", style = T.label, color = Muted)
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        if (roles.isEmpty()) {
-            Text(
-                "还没有角色",
-                style = T.micro,
-                color = Muted,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                textAlign = TextAlign.Center,
-            )
-        } else {
-            // 3 列、全展开不封顶：世界观就那么几个，封顶反而会在卡里留空洞
-            val rows = roles.chunked(3)
-            rows.forEachIndexed { idx, row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { r ->
-                        val av = tax.portrait(r)
-                        RoleCell(
-                            role = r,
-                            avatar = av,
-                            avatarStamp = av?.lastModified() ?: 0L,
-                            thumb = roleThumb[r.id],
-                            works = roleWorks(r),
-                            onClick = { onOpenRole(r.id) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-                if (idx < rows.lastIndex) {
-                    Spacer(Modifier.height(12.dp))
-                }
-            }
-        }
-    }
-}
-
-/** 卡内的一个角色格：纯方形头像 + 外置名字与件数 */
-@Composable
-private fun RoleCell(
-    role: Role,
-    avatar: File?,
-    /** 用于打破 File.equals 只比路径的限制，保证同路径覆盖头像后触发重组 */
-    @Suppress("UNUSED_PARAMETER") avatarStamp: Long,
-    /** 没有头像时的占位：这个角色最近一件稿件的缩略图 */
-    thumb: File?,
-    works: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(14.dp))
-                // 底色从 AccentC 换成 CHigh：琥珀只留给「选中 / 价格 / 主操作」，
-                // 满屏占位块用琥珀会让整页看起来都在「亮着」
-                .background(CHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            val src = avatar ?: thumb
-            if (src != null) {
-                AsyncImage(
-                    model = rememberFileImageModel(src),
-                    contentDescription = role.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(role.name.take(1), style = T.title, color = Muted)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            role.name,
-            style = T.label,
-            color = Paper,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        Text(
-            "$works 件",
-            style = T.num,
-            color = Muted,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-    }
-}
-
-/**
- * 文件夹行卡（方案 B）：左 56dp 方形封面（最近一张稿件，空态显示图标）+ 中标题/系统角标/件数 + 右箭头。
- */
-@Composable
-private fun CollectionCard(
-    title: String,
-    sub: String,
-    thumb: Ver?,
-    lib: Library,
-    badge: String? = null,
-    muted: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardBg)
-            .border(1.dp, RimBrush, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(CHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (thumb == null) {
-                GIcon(GI.Image, Muted, size = 20.dp, strokeWidth = 1.6f)
-            } else {
-                AsyncImage(
-                    model = lib.thumb(thumb),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-        Spacer(Modifier.width(Space.m))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    style = T.body,
-                    color = if (muted) OnMid else Paper,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (badge != null) {
-                    Spacer(Modifier.width(Space.xs))
-                    Text(
-                        badge,
-                        style = T.micro,
-                        color = Muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(CHigh)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(sub, style = T.num, color = Muted, maxLines = 1)
-        }
-        Spacer(Modifier.width(Space.xs))
-        Text("›", style = T.label, color = Muted, modifier = Modifier.padding(horizontal = 4.dp))
-    }
-}
-
-
 /** 世界观二级页的目标；worldId = null 表示「未归入世界观」这个虚拟分组 */
 data class WorldTarget(val worldId: String?)
 
 /** 归档文件夹二级页的目标；folderId = null 表示「未分类」，nonArt 区分稿库/副库未分类 */
 data class FolderTarget(val folderId: String?, val nonArt: Boolean = false)
-
-@Composable
-fun TextPromptDialog(
-    title: String,
-    hint: String,
-    initial: String = "",
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var v by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardBg,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text(title, style = T.titleSm, color = Paper) },
-        text = {
-            BasicTextField(
-                value = v,
-                onValueChange = { v = it },
-                singleLine = true,
-                textStyle = T.body.copy(color = Paper),
-                cursorBrush = SolidColor(Accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 13.dp, vertical = 12.dp),
-                decorationBox = { inner ->
-                    Box {
-                        if (v.isBlank()) {
-                            Text(hint, style = T.body, color = Muted)
-                        }
-                        inner()
-                    }
-                },
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (v.isNotBlank()) {
-                    onConfirm(v.trim())
-                    onDismiss()
-                }
-            }) { Text("确定", style = T.label, color = Accent, fontWeight = FontWeight.Medium) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", style = T.label, color = Muted) }
-        },
-    )
-}

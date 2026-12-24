@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -16,19 +18,55 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 
+internal class OcrCache(raw: JSONObject = JSONObject()) {
+    private data class Record(val text: String, val original: Boolean)
+    private val entries = ConcurrentHashMap<String, Record>()
+
+    init {
+        raw.keys().forEach { sha ->
+            when (val value = raw.opt(sha)) {
+                // v1 没有来源，保留已有文本，下一次增量扫描遇到原图时可重新识别。
+                is String -> if (value.isNotBlank()) entries[sha] = Record(value, false)
+                is JSONObject -> (value.opt("text") as? String)?.let { entries[sha] = Record(it, value.optBoolean("original")) }
+            }
+        }
+    }
+
+    fun text(sha: String): String? = entries[sha]?.text
+    fun needs(sha: String, original: Boolean): Boolean {
+        val cached = entries[sha] ?: return true
+        return original && !cached.original
+    }
+
+    suspend fun scan(sha: String, original: Boolean, recognize: suspend () -> String): Boolean = try {
+        val text = recognize()
+        entries[sha] = Record(text, original)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
+    fun json() = JSONObject().also { output ->
+        entries.forEach { (sha, r) -> output.put(sha, JSONObject().put("text", r.text).put("original", r.original)) }
+    }
+}
+
 /**
  * 纯本地离线 OCR 文字索引引擎（ML Kit Chinese Bundled，支持中/英/日文，不联网、不依赖 GMS）。
  *
- * 索引落在 `filesDir/vision_index/ocr_v1.json`，按主图 `sha256` 键控；
+ * 索引落在 `filesDir/vision_index/ocr_v2.json`，按主图 `sha256` 键控；
  * 无文字的图片也会写入空字符串 `""` 作为“已扫过”标记，增量扫描时自动跳过。
  */
 object VisionOcr {
 
     private const val INDEX_DIR = "vision_index"
-    private const val INDEX_FILE = "ocr_v1.json"
+    private const val INDEX_FILE = "ocr_v2.json"
     private const val MAX_DIM = 1600
 
-    private val cache = ConcurrentHashMap<String, String>()
+    @Volatile private var cache = OcrCache()
+    data class ScanResult(val updated: Int, val failed: Int, val persisted: Boolean)
     @Volatile
     private var loaded = false
 
@@ -39,40 +77,26 @@ object VisionOcr {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            val f = indexFile(ctx)
-            if (f.isFile) {
-                runCatching {
-                    val root = JSONObject(f.readText())
-                    val keys = root.keys()
-                    while (keys.hasNext()) {
-                        val sha = keys.next()
-                        cache[sha] = root.optString(sha, "")
-                    }
-                }
-            }
+            val file = indexFile(ctx)
+            val input = if (file.isFile) file else File(file.parentFile, "ocr_v1.json")
+            if (input.isFile) runCatching { cache = OcrCache(JSONObject(input.readText())) }
             loaded = true
         }
     }
 
-    private fun persist(ctx: Context) {
-        val f = indexFile(ctx)
-        f.parentFile?.mkdirs()
-        val o = JSONObject()
-        cache.forEach { (sha, text) -> o.put(sha, text) }
-        writeJsonAtomic(f, o)
-    }
+    private fun persist(ctx: Context): Boolean = writeJsonAtomic(indexFile(ctx), cache.json())
 
     fun textOf(ctx: Context, art: Art): String {
         ensureLoaded(ctx)
         val sha = art.primary?.blob ?: return ""
-        return cache[sha].orEmpty()
+        return cache.text(sha).orEmpty()
     }
 
     fun indexedCount(ctx: Context, arts: List<Art>): Int {
         ensureLoaded(ctx)
         return arts.count { a ->
             val sha = a.primary?.blob
-            !sha.isNullOrBlank() && cache.containsKey(sha)
+            !sha.isNullOrBlank() && cache.text(sha) != null
         }
     }
 
@@ -80,14 +104,17 @@ object VisionOcr {
         ensureLoaded(ctx)
         return arts.count { a ->
             val sha = a.primary?.blob
-            !sha.isNullOrBlank() && !cache[sha].isNullOrBlank()
+            !sha.isNullOrBlank() && !cache.text(sha).isNullOrBlank()
         }
     }
 
-    fun clear(ctx: Context) {
-        cache.clear()
+    fun clear(ctx: Context): Boolean {
+        val next = OcrCache()
+        if (!writeJsonAtomic(indexFile(ctx), next.json())) return false
+        cache = next
         loaded = true
-        runCatching { indexFile(ctx).delete() }
+        File(indexFile(ctx).parentFile, "ocr_v1.json").delete()
+        return true
     }
 
     /**
@@ -99,55 +126,53 @@ object VisionOcr {
         lib: Library,
         shouldStop: () -> Boolean = { false },
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): Int = withContext(Dispatchers.IO) {
+    ): ScanResult = withContext(Dispatchers.IO) {
         ensureLoaded(ctx)
-        val pending = ArrayList<Pair<String, File>>()
-        val seen = HashSet<String>()
+        val pending = linkedMapOf<String, Pair<File, Boolean>>()
+        var failed = 0
         for (a in arts) {
+            ensureActive()
             val v = a.primary ?: continue
-            val sha = v.blob
-            if (sha.isBlank() || cache.containsKey(sha) || !seen.add(sha)) continue
-            // 优先原图以保小字清晰度，缺失时回落缩略图
-            val file = lib.blob(v)?.takeIf { it.isFile } ?: lib.thumb(v).takeIf { it.isFile } ?: continue
-            pending += sha to file
+            if (v.blob.isBlank() || pending.containsKey(v.blob)) continue
+            if (!cache.needs(v.blob, true)) continue
+            val original = lib.blob(v)
+            if (!cache.needs(v.blob, original != null)) continue
+            val file = original ?: lib.thumb(v)
+            if (!file.isFile) failed++ else pending[v.blob] = file to (original != null)
         }
         if (pending.isEmpty()) {
             onProgress(0, 0)
-            return@withContext 0
+            return@withContext ScanResult(0, failed, true)
         }
 
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        var processed = 0
+        var updated = 0
         var dirty = false
         val total = pending.size
         try {
-            for ((idx, pair) in pending.withIndex()) {
+            for ((idx, pair) in pending.entries.withIndex()) {
+                ensureActive()
                 if (shouldStop()) break
-                val (sha, file) = pair
-                val text = runCatching { recognizeFile(recognizer, file) }.getOrDefault("")
-                cache[sha] = text
-                processed++
-                dirty = true
-                if (processed % 15 == 0) {
-                    persist(ctx)
-                    dirty = false
-                }
-                if ((idx + 1) % 3 == 0 || idx == total - 1) {
-                    onProgress(idx + 1, total)
-                }
+                val (file, original) = pair.value
+                if (cache.scan(pair.key, original) { recognizeFile(recognizer, file) }) {
+                    updated++
+                    dirty = true
+                    if (updated % 15 == 0) dirty = !persist(ctx)
+                } else failed++
+                if ((idx + 1) % 3 == 0 || idx == total - 1) onProgress(idx + 1, total)
             }
         } finally {
-            if (dirty) persist(ctx)
+            if (dirty) dirty = !persist(ctx)
             runCatching { recognizer.close() }
         }
-        processed
+        ScanResult(updated, failed, !dirty)
     }
 
     private suspend fun recognizeFile(
         recognizer: com.google.mlkit.vision.text.TextRecognizer,
         file: File,
     ): String {
-        val bmp = decodeBounded(file) ?: return ""
+        val bmp = checkNotNull(decodeBounded(file)) { "无法解码图片" }
         return try {
             val image = InputImage.fromBitmap(bmp, 0)
             val result = awaitTask(recognizer.process(image))

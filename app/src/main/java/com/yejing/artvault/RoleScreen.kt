@@ -131,7 +131,6 @@ internal fun RoleScreen(
     onClose: () -> Unit,
     onChanged: () -> Unit,
     onAddVersion: (String) -> Unit,
-    onManageVersions: (String) -> Unit,
     onEdit: (Art) -> Unit,
     restoreIds: Set<String>? = null,
     onRestored: () -> Unit = {},
@@ -194,7 +193,10 @@ internal fun RoleScreen(
     val counted = remember(arts, roleId) { arts.filter { hasRole(it) && it.counted } }
     val extra = remember(arts, roleId) { arts.filter { hasRole(it) && !it.counted } }
     val petIds = remember(tax.roles) { tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id } }
-    val spend = remember(counted, roleId, petIds) { counted.sumOf { it.shareFor(roleId, petIds) } }
+    val spend = remember(counted, roleId, petIds) {
+        if (roleId in petIds || counted.none { it.priceTotal != null }) null
+        else counted.sumOf { it.shareFor(roleId, petIds) }
+    }
     // **合并后必须重排**：直接 `counted + extra` 会把二次创作全堆在列表末尾，
     // 稿件一多新卡片就落在屏幕外，点完开关看起来就是"没反应"（2026-11-22 用户报的）。
     val roleArts = remember(counted, extra, showExtra) {
@@ -227,7 +229,7 @@ internal fun RoleScreen(
         onRestored()
     }
 
-    val target = tax.avatarTarget(role.id)
+    val canChangeAvatar = tax.rootOf() != null
     val exclude = remember(tax) {
         tax.rootOf()?.let { Mirror.generatedDirs(it) } ?: emptyList()
     }
@@ -293,7 +295,7 @@ internal fun RoleScreen(
                         }
                         add(RoleOption("重命名") { renaming = true })
                         add(RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true })
-                        add(RoleOption("更换原头像", enabled = target != null) {
+                        add(RoleOption("更换原头像", enabled = canChangeAvatar) {
                             cropAsCandidate = false
                             picking = true
                         })
@@ -317,7 +319,7 @@ internal fun RoleScreen(
                     .size(56.dp)
                     .clip(CircleShape)
                     .background(AccentC)
-                    .clickable(enabled = !selecting && (portraits != null || target != null)) {
+                    .clickable(enabled = !selecting && (portraits != null || canChangeAvatar)) {
                         if (portraits != null) {
                             portraitStudioOpen = true
                         } else {
@@ -371,7 +373,7 @@ internal fun RoleScreen(
                     listOfNotNull(
                         tax.worldName(role.worldId) ?: "未归入世界观",
                         "${roleArts.size} 件" + if (showExtra && extra.isNotEmpty()) "（含 ${extra.size} 件非稿件）" else "",
-                        if (spend > 0) "合计 ${if (hidePrices) "¥****" else "¥$spend"}" else null,
+                        if (!hidePrices && spend != null) "合计 ¥$spend" else null,
                     ).joinToString("  ·  "),
                     style = T.label,
                     color = Muted,
@@ -626,7 +628,7 @@ internal fun RoleScreen(
 
     val detailItems = gridSession.detailItems(shown, openId, gridState) { onOpenId(null) }
     val roleInnerSnap: RoleInnerSnap? = when {
-        cropUri != null && (if (cropAsCandidate) portraits != null else target != null) -> RoleInnerSnap.AvatarCrop(cropUri!!)
+        cropUri != null && (if (cropAsCandidate) portraits != null else canChangeAvatar) -> RoleInnerSnap.AvatarCrop(cropUri!!)
         picking -> RoleInnerSnap.AvatarPick
         portraitStudioOpen && portraits != null -> RoleInnerSnap.PortraitStudio
         openId != null && detailItems.any { it.id == openId } -> RoleInnerSnap.Detail(openId)
@@ -640,29 +642,29 @@ internal fun RoleScreen(
     ) { inner ->
         when (inner) {
             is RoleInnerSnap.AvatarCrop -> {
-                val cropTarget = if (cropAsCandidate) portraits?.candidate(role.id) else target
-                if (cropTarget != null) {
-                    AvatarCropScreen(
-                        uri = inner.uri,
-                        target = cropTarget,
-                        onCancel = { cropUri = null },
-                        onSaved = { savedFile ->
-                            if (cropAsCandidate && portraits != null) {
-                                scope.launch {
-                                    if (!portraits.edit(role.id) { it.add(savedFile.name) }) {
-                                        toast(ctx, "候选头像保存失败")
-                                    }
-                                }
-                            } else {
-                                tax.setAvatar(role.id, "avatars/${savedFile.name}")
-                                onChanged()
+                AvatarCropScreen(
+                    uri = inner.uri,
+                    onCancel = { cropUri = null },
+                    save = { bytes ->
+                        if (cropAsCandidate && portraits != null) {
+                            val candidate = portraits.candidate(role.id)
+                            val written = withContext(Dispatchers.IO) {
+                                writeBinaryAtomic(candidate) { it.write(bytes); true }
                             }
-                            cropUri = null
-                        },
-                    )
-                    if (LocalPageActive.current) {
-                        BackHandler { cropUri = null }
-                    }
+                            val saved = written && portraits.edit(role.id) { it.add(candidate.name) }
+                            if (written && !saved) withContext(Dispatchers.IO) { candidate.delete() }
+                            saved
+                        } else {
+                            tax.replaceAvatar(role.id, bytes)
+                        }
+                    },
+                    onSaved = {
+                        if (!cropAsCandidate) onChanged()
+                        cropUri = null
+                    },
+                )
+                if (LocalPageActive.current) {
+                    BackHandler { cropUri = null }
                 }
             }
             RoleInnerSnap.AvatarPick -> {
@@ -712,7 +714,6 @@ internal fun RoleScreen(
                         onEdit = onEdit,
                         onDelete = { a -> onDelete(listOf(a)) },
                         onChanged = onChanged,
-                        onManageVersions = onManageVersions,
                         onPageChanged = { if (openId != null) onOpenId(it) },
                         onClose = { onOpenId(null) },
                         allArts = arts,
@@ -859,7 +860,7 @@ internal fun RoleScreen(
                             selected = role.worldId == w.id,
                             onClick = {
                                 if (role.worldId != w.id) {
-                                    tax.moveRole(role.id, w.id)
+                                    if (!tax.moveRole(role.id, w.id)) toast(ctx, "未能移动，请刷新后重试")
                                     onChanged()
                                 }
                                 moving = false
@@ -871,7 +872,7 @@ internal fun RoleScreen(
                         selected = role.worldId == null,
                         onClick = {
                             if (role.worldId != null) {
-                                tax.moveRole(role.id, null)
+                                if (!tax.moveRole(role.id, null)) toast(ctx, "未能移动，请刷新后重试")
                                 onChanged()
                             }
                             moving = false
@@ -912,7 +913,10 @@ internal fun RoleScreen(
             onDismiss = { renaming = false },
             onConfirm = { name ->
                 if (name.isNotBlank()) {
-                    tax.renameRole(role.id, name)
+                    if (!tax.renameRole(role.id, name)) {
+                        toast(ctx, "未能改名，请刷新后重试")
+                        return@TextPromptDialog
+                    }
                     onChanged()
                 }
                 renaming = false

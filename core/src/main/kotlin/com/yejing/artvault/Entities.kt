@@ -50,6 +50,7 @@ class ArtistBook private constructor(
     private val dir: File?,
     private val readOnly: Boolean,
     private var list: List<ArtistEntity>,
+    internal val documents: MutableMap<String, MetaDocument> = linkedMapOf(),
 ) {
     val writable: Boolean get() = dir != null && !readOnly
     val all: List<ArtistEntity> get() = list
@@ -68,7 +69,10 @@ class ArtistBook private constructor(
     fun ensure(name: String): String? {
         val k = name.trim()
         if (k.isEmpty()) return null
-        byName(k)?.let { return it.id }
+        byName(k)?.let { match ->
+            val doc = documents[match.id] ?: return null
+            return match.id.takeIf { doc.current() && doc.file.canUpdateMetadata() }
+        }
         val e = ArtistEntity(newId(), k)
         if (!persist(e)) return null
         list = list + e
@@ -89,8 +93,9 @@ class ArtistBook private constructor(
             name = k,
             aliases = (e.aliases + e.name).map { it.trim() }.filter { key(it) != k }.distinct(),
         )
+        if (!persist(next)) return false
         list = list.map { if (it.id == id) next else it }
-        return persist(next)
+        return true
     }
 
     /**
@@ -128,45 +133,50 @@ class ArtistBook private constructor(
         val e = byId(id) ?: return false
         val u = url?.trim().orEmpty()
         val next = if (u.isEmpty()) e.copy(homepage = null) else e.copy(homepage = u)
+        if (!persist(next)) return false
         list = list.map { if (it.id == id) next else it }
-        return persist(next)
+        return true
     }
 
     /** 实体没被任何稿件引用时才允许真删（防悬空引用）；调用方负责先查引用 */
     @Synchronized
     fun delete(id: String): Boolean {
-        val e = byId(id) ?: return false
-        // 删失败（文件删不掉 / 目录只读）必须把内存还原：不还原的话调用方查 `byId(id)`
-        // 会得到 null，把失败当成"已经删了"，而且内存与盘从此不一致（重载后又回来）。
-        val prev = list
+        val doc = documents[id] ?: return false
+        if (!writable || !doc.delete()) return false
         list = list.filterNot { it.id == id }
-        val f = dir?.let { File(it, "${e.id}.json") }
-        val before = if (f != null && OperationJournal.isRecording()) {
-            runCatching { if (f.isFile) f.readText() else null }.getOrNull()
-        } else {
-            null
-        }
-        // 只有**真的没了**才登记 after=null，否则撤销会把已删掉的原文件写回去。
-        // 别用 delete() 的返回值：文件本来就不存在时它返回 false，那是正常情况。
-        f?.delete()
-        val gone = f == null || !f.exists()
-        if (!gone) {
-            list = prev
-            return false
-        }
-        f?.let { OperationJournal.record(it, before, null) }
+        documents.remove(id)
+        refreshOnRollback()
         return true
+    }
+
+    private fun refreshOnRollback() {
+        OperationJournal.onRollback(this) {
+            val fresh = load(dir?.parentFile?.parentFile, readOnly)
+            list = fresh.all
+            documents.clear()
+            documents.putAll(fresh.documents)
+        }
     }
 
     private fun persist(e: ArtistEntity): Boolean {
         val d = dir ?: return false
         if (readOnly) return false
-        val o = JSONObject()
+        val doc = documents[e.id] ?: MetaDocument.missing(File(d, "${e.id}.json"))
+        val o = doc.json()
             .put("id", e.id)
             .put("name", e.name)
             .put("aliases", JSONArray().also { a -> e.aliases.forEach { a.put(it) } })
-        if (e.homepage != null) o.put("homepage", e.homepage)
-        return writeJsonAtomic(File(d, "${e.id}.json"), o)
+        if (e.homepage != null) o.put("homepage", e.homepage) else o.remove("homepage")
+        return synchronized(ArtworkCommands.mutationLock) {
+            if (doc.text == null && d.exists()) {
+                val ids = d.list()?.filter { it.endsWith(".json") }?.mapTo(hashSetOf()) { it.removeSuffix(".json") }
+                if (ids != documents.keys) return@synchronized false
+            }
+            if (!doc.write(o)) return@synchronized false
+            documents[e.id] = doc
+            refreshOnRollback()
+            true
+        }
     }
 
     companion object {
@@ -174,22 +184,17 @@ class ArtistBook private constructor(
 
         fun load(root: File?, readOnly: Boolean = false): ArtistBook {
             val d = root?.let { File(it, "meta/artists") } ?: return ArtistBook(null, true, emptyList())
-            val list = (d.listFiles { f -> f.isFile && f.extension == "json" } ?: emptyArray())
-                .mapNotNull { f ->
-                    runCatching {
-                        val o = JSONObject(f.readText())
-                        val name = o.optString("name").trim()
-                        if (name.isEmpty()) return@runCatching null
-                        ArtistEntity(
-                            id = o.optString("id").ifBlank { f.nameWithoutExtension },
-                            name = name,
-                            aliases = o.optJSONArray("aliases").strList(),
-                            homepage = o.strOrNull("homepage"),
-                        )
-                    }.getOrNull()
-                }
-                .sortedBy { it.name }
-            return ArtistBook(d, readOnly, list)
+            val documents = linkedMapOf<String, MetaDocument>()
+            val list = d.listFiles { f -> f.extension == "json" && f.nameWithoutExtension.validRecordId }.orEmpty()
+                .mapNotNull { file ->
+                    val doc = MetaDocument.open(file)
+                    if (!doc.valid || doc.text == null) return@mapNotNull null
+                    val o = doc.json()
+                    val id = file.nameWithoutExtension
+                    documents[id] = doc
+                    ArtistEntity(id, o.getString("name").trim(), o.optJSONArray("aliases").strList(), o.strOrNull("homepage"))
+                }.sortedBy { it.name }
+            return ArtistBook(d, readOnly, list, documents)
         }
     }
 }
@@ -200,8 +205,9 @@ class TagBook private constructor(
     private val readOnly: Boolean,
     private var list: List<TagEntity>,
     private var groupList: List<TagGroup>,
+    internal var document: MetaDocument? = null,
 ) {
-    val writable: Boolean get() = file != null && !readOnly
+    val writable: Boolean get() = file != null && !readOnly && document?.valid == true
     val all: List<TagEntity> get() = list
     val groups: List<TagGroup> get() = groupList
 
@@ -219,7 +225,10 @@ class TagBook private constructor(
     fun ensure(name: String): String? {
         val k = name.trim()
         if (k.isEmpty()) return null
-        byName(k)?.let { return it.id }
+        byName(k)?.let { match ->
+            val doc = document ?: return null
+            return match.id.takeIf { doc.current() && doc.file.canUpdateMetadata() }
+        }
         val e = TagEntity(newId(), k)
         val prev = list
         list = list + e
@@ -394,32 +403,42 @@ class TagBook private constructor(
     }
 
     private fun persist(): Boolean {
-        val f = file ?: return false
-        if (readOnly) return false
+        val doc = document ?: return false
+        if (!writable) return false
+        val body = doc.json()
+        val oldGroups = body.rowsById("groups")
+        val oldTags = body.rowsById("tags")
         val groupsArr = JSONArray()
         groupList.forEach { g ->
-            val go = JSONObject().put("id", g.id).put("name", g.name)
+            val go = (oldGroups[g.id] ?: JSONObject()).put("id", g.id).put("name", g.name)
             if (g.roleIds.isNotEmpty()) {
                 go.put("role_ids", JSONArray().also { a -> g.roleIds.forEach { a.put(it) } })
-            }
+            } else go.remove("role_ids")
             groupsArr.put(go)
         }
         val arr = JSONArray()
         list.forEach { t ->
-            val o = JSONObject()
+            val o = (oldTags[t.id] ?: JSONObject())
                 .put("id", t.id)
                 .put("name", t.name)
                 .put("aliases", JSONArray().also { a -> t.aliases.forEach { a.put(it) } })
-            if (t.groupId != null) o.put("group_id", t.groupId)
+            if (t.groupId != null) o.put("group_id", t.groupId) else o.remove("group_id")
             arr.put(o)
         }
-        val rootObj = JSONObject()
+        val rootObj = body
             .put("version", 1)
             .put("tags", arr)
         if (groupList.isNotEmpty()) {
             rootObj.put("groups", groupsArr)
+        } else rootObj.remove("groups")
+        if (!doc.write(rootObj)) return false
+        OperationJournal.onRollback(this) {
+            val fresh = load(file?.parentFile?.parentFile, readOnly)
+            list = fresh.all
+            groupList = fresh.groups
+            document = fresh.document
         }
-        return writeJsonAtomic(f, rootObj)
+        return true
     }
 
     companion object {
@@ -428,8 +447,9 @@ class TagBook private constructor(
         fun load(root: File?, readOnly: Boolean = false): TagBook {
             val f = root?.let { File(it, "meta/tags.json") }
                 ?: return TagBook(null, true, emptyList(), emptyList())
+            val doc = MetaDocument.open(f)
             val (groups, list) = runCatching {
-                val obj = JSONObject(f.readText())
+                val obj = doc.json()
                 val gArr = obj.optJSONArray("groups")
                 val parsedGroups = if (gArr == null) emptyList() else {
                     (0 until gArr.length()).mapNotNull { i ->
@@ -453,7 +473,7 @@ class TagBook private constructor(
                     if (name.isEmpty()) return@mapNotNull null
                     val gid = e.strOrNull("group_id")?.takeIf { it in validGroupIds }
                     TagEntity(
-                        id = e.optString("id").ifBlank { newId() },
+                        id = e.getString("id"),
                         name = name,
                         aliases = e.optJSONArray("aliases").strList(),
                         groupId = gid,
@@ -461,7 +481,7 @@ class TagBook private constructor(
                 }
                 parsedGroups to parsedTags
             }.getOrDefault(emptyList<TagGroup>() to emptyList())
-            return TagBook(f, readOnly, list, groups)
+            return TagBook(f, readOnly, list, groups, doc)
         }
     }
 }
@@ -505,34 +525,43 @@ class VaultNames(
 
     fun tagsText(ids: List<String>): String = tagsOf(ids).joinToString(" ")
 
-    /**
-     * 搜索串缓存。
-     *
-     * key 用 [Art] 的**引用**（IdentityHashMap），不用 rev：
-     * - 输入关键词时 Art 实例不变 → 全命中，每敲一个字只剩 1779 次 `contains`；
-     * - 写盘后 `loadPatched` 会把变动的那几条换成新实例 → 只有它们 miss；
-     * - 世界观/角色/画师/标签改名 → `MainActivity` 里 `remember(s0)` 重建 VaultNames → 缓存自动清空。
-     * rev 只在部分写路径递增，漏一次就是「搜不到」，而实例替换一定等价于内容变了。
-     */
-    private val searchTexts = java.util.IdentityHashMap<Art, String>()
+    /** 每个 ID 只保留当前稿件的搜索串。分类变更时一次替换映射，旧查询只读旧映射。 */
+    private class SearchIndex(val painters: List<ArtistEntity>, val labels: List<TagEntity>, val roles: List<Role>) {
+        val artistsById = painters.associateBy { it.id }
+        val tagsById = labels.associateBy { it.id }
+        val rolesById = roles.associateBy { it.id }
+        val texts = java.util.concurrent.ConcurrentHashMap<String, Pair<Art, String>>()
+    }
 
-    /** 关键词搜索的匹配文本：标题 + 画师（全部合作画师主名和别名）+ 标签 + 平台 + 备注 */
+    @Volatile private var index: SearchIndex? = null
+
+    private fun lookup(tax: Taxonomy): SearchIndex {
+        val current = index
+        if (current != null && current.painters === artists.all && current.labels === tags.all &&
+            current.roles === tax.roles) return current
+        return SearchIndex(artists.all, tags.all, tax.roles).also { index = it }
+    }
+
+    fun bind(arts: List<Art>, tax: Taxonomy) {
+        val active = lookup(tax).texts
+        if (active.isEmpty()) return
+        active.keys.retainAll(arts.mapTo(hashSetOf()) { it.id })
+    }
+
     fun searchText(a: Art, tax: Taxonomy): String {
-        searchTexts[a]?.let { return it }
-        // 兜底：删/合并多轮后旧实例会留在表里，涨到一定量整体清一次
-        if (searchTexts.size > 8192) searchTexts.clear()
-        val sb = StringBuilder()
-        sb.append(a.title).append(' ').append(a.platform).append(' ').append(a.note).append(' ')
-        a.allArtistIds.forEach { aid ->
-            val e = artists.byId(aid)
-            if (e != null) {
-                sb.append(e.name).append(' ')
-                e.aliases.forEach { sb.append(it).append(' ') }
+        val data = lookup(tax)
+        data.texts[a.id]?.let { (art, text) -> if (art === a) return text }
+        val text = buildString {
+            append(a.title).append(' ').append(a.platform).append(' ').append(a.note).append(' ')
+            for (id in a.allArtistIds) data.artistsById[id]?.let { artist ->
+                append(artist.name).append(' ')
+                artist.aliases.forEach { append(it).append(' ') }
             }
-        }
-        a.tagIds.forEach { tags.byId(it)?.let { t -> sb.append(t.name).append(' ') } }
-        a.roleIds.forEach { tax.roleName(it)?.let { r -> sb.append(r).append(' ') } }
-        return sb.toString().lowercase().also { searchTexts[a] = it }
+            for (id in a.tagIds) data.tagsById[id]?.let { append(it.name).append(' ') }
+            for (id in a.roleIds) data.rolesById[id]?.let { append(it.name).append(' ') }
+        }.lowercase()
+        data.texts[a.id] = a to text
+        return text
     }
 
     companion object {

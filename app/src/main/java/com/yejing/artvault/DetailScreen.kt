@@ -136,15 +136,6 @@ internal fun DetailScreen(
     /** 内嵌的版本管理写完盘后要让外层重载 */
     onChanged: () -> Unit,
     /**
-     * 独立版本管理页（`VersionScreen`）的入口。
-     *
-     * **详情页自己已经不用它了**：版本管理改成页内「版本管理」模式（卡 13），
-     * 不需要整个离开组合。参数暂时留着，是因为 Root 的 `versionOf` 分支还留着当回退
-     * （卡 13：验过一轮再单独清理）。清理时这条链路可以整条删：本参数 + Artist/Folder/Role
-     * 三个页的转发 + Root 的 `versionOf` 分支 + `VersionScreen` 外壳。
-     */
-    onManageVersions: (String) -> Unit,
-    /**
      * 滑到其他稿件时把当前 id 报上去。
      *
      * 必须由上层记住：去版本管理 / 编辑信息时本页会**整个离开组合**（Root 的 when 只渲染一个分支），
@@ -229,21 +220,27 @@ internal fun DetailScreen(
     var exportTick by remember { mutableIntStateOf(0) }
     // 整槽导出前的确认（从 ArtPage 上移：按钮已经不在每页里了）
     var askExport by remember { mutableStateOf<ExportOptions?>(null) }
-    // 版本模式：详情页就地把信息区换成版本列表。翻页时不退出版本模式，但重置单页多选勾选状态
-    var versionMode by remember { mutableStateOf(false) }
-    var versionSelecting by remember { mutableStateOf(false) }
-    var versionSelCount by remember { mutableIntStateOf(0) }
-    var versionAllSelected by remember { mutableStateOf(false) }
+    // 待改版名补完后队列会原地换稿。版本模式和指令不能随相同下标落到下一件上。
+    val versionOwner = arts.getOrNull(pager.currentPage)?.id
+    var versionMode by remember(versionOwner) { mutableStateOf(false) }
+    var versionSelecting by remember(versionOwner) { mutableStateOf(false) }
+    var versionSelCount by remember(versionOwner) { mutableIntStateOf(0) }
+    var versionAllSelected by remember(versionOwner) { mutableStateOf(false) }
     // 版本模式下底部操作条发给当前页 VersionEditor 的指令；处理完由对方清掉
-    var versionCmd by remember { mutableStateOf<VersionCmd?>(null) }
+    var versionCmd by remember(versionOwner) { mutableStateOf<VersionCmd?>(null) }
     var starring by remember { mutableStateOf(false) }
     var referencing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pager.currentPage) {
+    fun changeVersionMode(enabled: Boolean) {
+        versionMode = enabled
         versionSelecting = false
         versionSelCount = 0
         versionAllSelected = false
         versionCmd = null
+    }
+
+    fun fillGap(art: Art, gap: Gap) {
+        if (gap == Gap.NoVerLabel) changeVersionMode(true) else onFillGap(art, gap)
     }
 
     // 返回键逐级回退：看图浮层 → 版本多选 → 版本模式 → 关闭详情页；仅在栈顶激活态时挂载
@@ -253,22 +250,16 @@ internal fun DetailScreen(
             when {
                 viewing != null -> closeViewer()
                 versionSelecting -> versionSelecting = false
-                versionMode -> {
-                    versionMode = false
-                    versionCmd = null
-                }
+                versionMode -> changeVersionMode(false)
                 else -> onClose()
             }
         }
     }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
-        val allById = remember(allArts) { allArts.associateBy { it.id } }
-        val roleCounts = remember(allArts) {
-            val cnt = HashMap<String, Int>()
-            allArts.forEach { a -> if (a.counted) a.roleIds.forEach { cnt[it] = (cnt[it] ?: 0) + 1 } }
-            cnt
-        }
+        val index = rememberArtworkIndex(allArts)
+        val allById = index.byId
+        val roleCounts = index.roleCounts
         // 成熟竖屏翻页经验值：16% 屏高（约 130dp）即可触发切页，一次最多翻 1 张，避免默认半屏（50%）过难触发
         val pagerFling = PagerDefaults.flingBehavior(
             state = pager,
@@ -292,12 +283,7 @@ internal fun DetailScreen(
                     allById[l.targetId]?.let { ResolvedLink(it, l.label, outgoing = true) }
                 }
             }
-            val backlinks = remember(allArts, curArt.id) {
-                allArts.mapNotNull { a ->
-                    val hit = a.links.firstOrNull { it.targetId == curArt.id }
-                    if (hit != null) ResolvedLink(a, hit.label, outgoing = false) else null
-                }
-            }
+            val backlinks = index.backlinks[curArt.id].orEmpty()
             ArtPage(
                 art = curArt,
                 lib = lib,
@@ -319,14 +305,7 @@ internal fun DetailScreen(
                 },
                 exportTick = exportTick,
                 versionMode = versionMode,
-                onToggleVersionMode = {
-                    val next = !versionMode
-                    versionMode = next
-                    versionSelecting = false
-                    versionSelCount = 0
-                    versionAllSelected = false
-                    versionCmd = null
-                },
+                onToggleVersionMode = { changeVersionMode(!versionMode) },
                 versionSelecting = versionSelecting && page == pager.currentPage,
                 onExitVersionSelecting = {
                     if (page == pager.currentPage) {
@@ -585,7 +564,7 @@ internal fun DetailScreen(
                             if (chooseGap && cur != null) {
                                 GapActions(gaps, { chooseGap = false }, { chooseGap = false; onEdit(cur) }) {
                                     chooseGap = false
-                                    onFillGap(cur, it)
+                                    fillGap(cur, it)
                                 }
                             }
                             DetailBarBtn(
@@ -600,7 +579,7 @@ internal fun DetailScreen(
                             ) {
                                 if (cur != null) when (gaps.size) {
                                     0 -> onEdit(cur)
-                                    1 -> onFillGap(cur, gaps.first())
+                                    1 -> fillGap(cur, gaps.first())
                                     else -> chooseGap = true
                                 }
                             }

@@ -22,7 +22,9 @@ data class HealthReport(
     val artCount: Int,
     val blobCount: Int,
     val issues: List<HealthIssue>,
+    val repairPlan: ReferenceRepairPlan? = null,
 ) {
+    val safeToRepair get() = issues.none { it.kind == "同步冲突" || it.kind == "资料未能核验" }
     val ok: Boolean get() = issues.isEmpty()
     val hasDangling: Boolean get() = issues.any { it.kind.endsWith("引用悬空") }
     val hasDimMismatch: Boolean get() = issues.any { it.kind == "版本尺寸不符" }
@@ -45,6 +47,47 @@ data class HealthReport(
         }
     }
 }
+
+/** 只报差异字段，不泄漏金额、备注或组内名字。同步副本仍由用户在库外核对和处理。 */
+private val conflictFields = mapOf(
+    "title" to "标题", "note" to "备注", "received_at" to "收稿日期", "price_total" to "价格",
+    "artist_id" to "画师", "artist_ids" to "画师", "artist_prices" to "分账", "links" to "关联",
+    "folder_id" to "归档", "world_id" to "世界观", "character_ids" to "角色", "tag_ids" to "标签",
+    "versions" to "版本", "reference" to "参考", "starred" to "星标", "platform" to "平台",
+    "characters" to "角色", "worlds" to "世界观", "relations" to "角色关系", "folders" to "归档",
+    "tags" to "标签", "groups" to "标签分组", "presets" to "组合", "name" to "名称",
+    "aliases" to "别名", "homepage" to "主页", "rev" to "修订号", "updated_at" to "修改时间",
+)
+
+private fun compareConflict(root: File, path: String): String = runCatching {
+    val copy = File(root, path)
+    val marker = copy.name.indexOf(".sync-conflict-", ignoreCase = true)
+    check(marker > 0)
+    val main = File(copy.parentFile, copy.name.take(marker) + "." + copy.extension)
+    if (java.nio.file.Files.notExists(main.toPath())) return "未找到正式文件，请先核对同步状态"
+    check(listOf(main, copy).all {
+        it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.canonicalFile.parentFile == copy.parentFile.canonicalFile
+    })
+    if (copy.extension != "json" || main.length() > 4_000_000 || copy.length() > 4_000_000) {
+        return "请核对两份文件，已保留原件"
+    }
+    // 忽略缩进和对象内键顺序。数组顺序有意义（版本主图、角色排序等）。
+    fun value(v: Any?): Any? = when (v) {
+        is JSONObject -> v.keys().asSequence().associateWith { value(v.get(it)) }
+        is JSONArray -> (0 until v.length()).map { value(v.get(it)) }
+        else -> v
+    }
+    val mainText = main.readText()
+    val copyText = copy.readText()
+    if (mainText == copyText) return "两份内容相同，已保留副本"
+    val a = JSONObject(mainText)
+    val b = JSONObject(copyText)
+    val changed = (a.keys().asSequence() + b.keys().asSequence()).distinct()
+        .filter { !a.has(it) || !b.has(it) || value(a.get(it)) != value(b.get(it)) }
+        .map { conflictFields[it] ?: "其他字段" }.distinct().toList()
+    if (changed.isEmpty()) "两份内容相同，已保留副本"
+    else "两份文件的" + changed.take(5).joinToString("、") + (if (changed.size > 5) "等" else "") + "不同"
+}.getOrElse { "无法比较两份内容，请先核对原文件" }
 
 suspend fun inspectVaultCore(
     root: File,
@@ -96,7 +139,27 @@ suspend fun inspectVaultCore(
     }
 
     val artworkDir = File(root, "meta/artworks")
-    val jsonCount = artworkDir.listFiles { f -> f.isFile && f.extension == "json" }?.size ?: 0
+    fun unverified(message: String) { issues += HealthIssue("资料未能核验", message) }
+    val conflicts = runCatching { syncConflicts(root) }
+        .onFailure { unverified(it.message ?: "无法枚举元数据目录") }.getOrDefault(emptyList())
+    conflicts.forEach { path -> issues += HealthIssue("同步冲突", "$path\n${compareConflict(root, path)}") }
+    if (OperationJournal.recoveryPending(root)) unverified("有未恢复的写入记录")
+    for (name in listOf("folders", "tags", "taxonomy", "filter_presets")) {
+        val f = File(root, "meta/$name.json")
+        val doc = MetaDocument.open(f)
+        if (!doc.valid) unverified("meta/${f.name} 无法解析，已保留原文件")
+    }
+    runCatching {
+        for (file in File(root, "meta/artists").jsonRecords(optional = true, ignoreConflicts = true)) {
+            if (!MetaDocument.open(file).valid) unverified("画师档案 ${file.name} 无法解析或 ID 不符")
+        }
+        val records = artworkDir.jsonRecords(ignoreConflicts = true).map { checkedArt(it.readText(), it.nameWithoutExtension) }
+        if (records.associateBy { it.id } != arts.associateBy { it.id }) {
+            unverified("稿件与当前列表不同，请刷新后重新体检")
+        }
+        if (conflicts.none { it.startsWith("meta/artworks/.trash/") }) visitTrashRecords(root, slot = {}, version = { _, _ -> })
+    }.onFailure { unverified(it.message ?: "稿件或回收记录无法读取") }
+    val jsonCount = artworkDir.listFiles { f -> f.isFile && f.extension == "json" && !f.isSyncConflict }?.size ?: 0
     if (jsonCount != arts.size) {
         add("稿件文件数与解析数不一致", "目录 $jsonCount 个 .json，实际解析出 ${arts.size} 件（有槽没有版本，或 JSON 坏了）")
     }
@@ -245,7 +308,13 @@ suspend fun inspectVaultCore(
         }
     }
 
+    val plan = if (issues.any { it.kind.endsWith("引用悬空") } &&
+        issues.none { it.kind == "同步冲突" || it.kind == "资料未能核验" }) {
+        runCatching { ReferenceSources(root).plan() }
+            .onFailure { unverified(it.message ?: "无法安全生成清理清单") }.getOrNull()?.takeIf { it.count > 0 }
+    } else null
     HealthReport(
+        repairPlan = plan,
         rootPath = root.absolutePath,
         artCount = arts.size,
         blobCount = blobCount,
@@ -261,74 +330,12 @@ suspend fun purgeDanglingRefs(
     folders: FolderBook,
     tax: Taxonomy,
 ): Int = withContext(Dispatchers.IO) {
-    val worldIds = tax.worlds.mapTo(HashSet()) { it.id }
-    val roleIds = tax.roles.mapTo(HashSet()) { it.id }
-    val artistIds = artists.all.mapTo(HashSet()) { it.id }
-    val tagIds = tags.all.mapTo(HashSet()) { it.id }
-    val folderIds = folders.all.mapTo(HashSet()) { it.id }
-    val validArtIds = arts.mapTo(HashSet()) { it.id }
-    val trashedArtIds = File(root, "meta/artworks/.trash")
-        .listFiles { f -> f.isFile && f.extension == "json" }
-        ?.mapTo(HashSet()) { it.nameWithoutExtension.substringBefore('.') }
-        ?: emptySet()
-    val keepLinkTargets = validArtIds + trashedArtIds
-    val dir = File(root, "meta/artworks")
-    var n = 0
-    val deadGroupRoleIds = tags.groups.flatMap { it.roleIds }.filterNot { it in roleIds }.toSet()
-    if (deadGroupRoleIds.isNotEmpty() && tags.stripRoleRefs(deadGroupRoleIds)) n++
-
-    arts.forEach { a ->
-        val f = File(dir, "${a.id}.json")
-        if (!f.isFile) return@forEach
-        runCatching {
-            val o = JSONObject(f.readText(Charsets.UTF_8))
-            var changed = false
-
-            fun single(key: String, valid: Set<String>) {
-                val v = o.strOrNull(key) ?: return
-                if (v !in valid) {
-                    o.put(key, JSONObject.NULL)
-                    changed = true
-                }
-            }
-            single("world_id", worldIds)
-            single("folder_id", folderIds)
-
-            val curArtistIds = ArtworkCommands.readArtistIdsFromJson(o)
-            val keptArtistIds = curArtistIds.filter { it in artistIds }
-            if (keptArtistIds != curArtistIds) {
-                val curPrices = ArtworkCommands.readArtistPricesFromJson(o)
-                putArtistsToJson(o, keptArtistIds, curPrices.filterKeys { it in keptArtistIds })
-                changed = true
-            }
-
-            listOf("character_ids" to roleIds, "tag_ids" to tagIds).forEach { (key, valid) ->
-                val arr = o.optJSONArray(key) ?: return@forEach
-                val next = (0 until arr.length()).mapNotNull { arr.optString(it) }.filter { it in valid }
-                if (next.size != arr.length()) {
-                    o.put(key, JSONArray().also { out -> next.forEach { out.put(it) } })
-                    changed = true
-                }
-            }
-
-            o.optJSONArray("links")?.let { arr ->
-                val kept = ArrayList<JSONObject>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val tid = item.strOrNull("target_id") ?: continue
-                    if (tid in keepLinkTargets) kept += item
-                }
-                if (kept.size != arr.length()) {
-                    if (kept.isEmpty()) o.remove("links")
-                    else o.put("links", JSONArray().also { out -> kept.forEach { out.put(it) } })
-                    changed = true
-                }
-            }
-
-            if (changed && ArtworkCommands.commit(root, a.id, o)) n++
-        }
-    }
-    n
+    // 旧调用必须传入完整、仍然有效的快照。新界面直接传用户确认过的清单。
+    check(verifiedArtworks(root).associateBy { it.id } == arts.associateBy { it.id } &&
+        artists.all == ArtistBook.load(root).all && tags.all == TagBook.load(root).all &&
+        tags.groups == TagBook.load(root).groups && folders.all == FolderBook.load(root).all &&
+        tax.document?.current() == true) { "当前资料已变化，请重新体检" }
+    applyReferenceRepair(root, ReferenceSources(root).plan())
 }
 
 suspend fun fixVersionDimensionsCore(
@@ -356,7 +363,9 @@ suspend fun fixVersionDimensionsCore(
         val f = File(dir, "${a.id}.json")
         if (!f.isFile) return@forEach
         runCatching {
-            val o = JSONObject(f.readText(Charsets.UTF_8))
+            val raw = f.readText()
+            if (checkedArt(raw, a.id) != a) return@runCatching
+            val o = JSONObject(raw)
             val arr = o.optJSONArray("versions") ?: return@runCatching
             var changed = false
             for (i in 0 until arr.length()) {
@@ -370,7 +379,7 @@ suspend fun fixVersionDimensionsCore(
                     changed = true
                 }
             }
-            if (changed && ArtworkCommands.commit(root, a.id, o)) fixed++
+            if (changed && ArtworkCommands.commit(root, a.id, o, origText = raw)) fixed++
         }
     }
     fixed
@@ -389,6 +398,9 @@ suspend fun repairOneWayLinks(
     tax: Taxonomy? = null,
 ): Int = withContext(Dispatchers.IO) {
     val artById = arts.associateBy { it.id }
+    check(syncConflicts(root).isEmpty() && verifiedArtworks(root).associateBy { it.id } == artById) {
+        "稿件已变化，请重新体检"
+    }
     val artworkDir = File(root, "meta/artworks")
     val additionsByArt = LinkedHashMap<String, MutableList<ArtLink>>()
 
@@ -412,7 +424,8 @@ suspend fun repairOneWayLinks(
 
     var updated = 0
     additionsByArt.forEach { (artId, linksToAdd) ->
-        if (ArtworkCommands.addLinks(root, artId, linksToAdd, tax)) updated++
+        check(ArtworkCommands.addLinks(root, artId, linksToAdd, tax)) { "补齐关联失败" }
+        updated++
     }
     updated
 }
@@ -466,7 +479,7 @@ object CsvExport {
             )
             sb.appendLine(cols.joinToString(",") { escape(it) })
         }
-        writeRawAtomic(out, sb.toString())
+        check(writeRawAtomic(out, sb.toString())) { "无法写入账单文件，请检查目录和可用空间" }
         return out
     }
 

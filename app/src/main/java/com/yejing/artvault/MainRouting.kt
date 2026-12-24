@@ -30,10 +30,6 @@ internal sealed interface OverlaySnap {
         override val routeKey = "linkPicker"
         override val rank = 170
     }
-    data class Version(val artId: String) : OverlaySnap {
-        override val routeKey = "version:$artId"
-        override val rank = 160
-    }
     data object History : OverlaySnap {
         override val routeKey = "history"
         override val rank = 150
@@ -129,6 +125,31 @@ internal sealed interface OverlaySnap {
     }
 }
 
+/** 顶层只决定哪一层获得返回。浮窗、多选与预览仍由各自的局部 BackHandler 优先处理。 */
+internal data class AppRouter(
+    val tab: Int,
+    val overlay: OverlaySnap?,
+    val dialog: Dialog?,
+    val folder: FolderSnap?,
+    val reviewing: Boolean,
+    val picking: Boolean,
+) {
+    enum class Dialog { Delete, Export, Merge, Convert, Filter, Directory, Scan }
+    enum class Layer { Dialog, Screen, FolderDetail, Folder, Review, Pick, Home, System }
+
+    val overlayOpen get() = dialog != null || overlay != null || folder != null
+    fun backLayer(): Layer = when {
+        dialog != null -> Layer.Dialog
+        overlay != null -> Layer.Screen
+        folder?.openArtId != null -> Layer.FolderDetail
+        folder != null -> Layer.Folder
+        tab == 2 && reviewing -> Layer.Review
+        tab == 0 && picking -> Layer.Pick
+        tab != 0 -> Layer.Home
+        else -> Layer.System
+    }
+}
+
 /** 打开媒体选择器的意图：合为单一状态，避免新旧状态漏复位 */
 internal sealed interface MediaMode {
     data object NewArtwork : MediaMode
@@ -168,8 +189,9 @@ internal fun resolveHomeSourceAndFilter(
     allArts: List<Art>,
     galleryScope: GalleryScope,
     filter: Filter,
+    referenceIds: Set<String>? = null,
 ): Pair<List<Art>, Filter> = if (filter.hasExplicitKind) {
     source to filter
 } else {
-    source.filterByGalleryScope(galleryScope, allArts) to filter.copy(kind = KindFilter.All, explicitKind = false)
+    source.filterByGalleryScope(galleryScope, allArts, referenceIds) to filter.copy(kind = KindFilter.All, explicitKind = false)
 }

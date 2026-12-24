@@ -143,7 +143,7 @@ internal fun computeMarqueeHitIds(
 }
 
 private sealed interface GridRow {
-    data class MonthHeader(val ym: String, val count: Int, val spend: Long) : GridRow
+    data class MonthHeader(val ym: String, val count: Int, val spend: Long?) : GridRow
     data class Card(val art: Art) : GridRow
     data class ExpandedGroup(val art: Art) : GridRow
 }
@@ -189,7 +189,7 @@ fun DesktopGridPane(
                 if (d.length >= 7 && d[4] == '-') d.substring(0, 7) else "未记录日期"
             }
             grouped.forEach { (ym, list) ->
-                val spend = list.mapNotNull { it.priceTotal }.sum()
+                val spend = list.filter { it.counted }.mapNotNull { it.priceTotal }.takeIf { it.isNotEmpty() }?.sum()
                 out += GridRow.MonthHeader(ym, list.size, spend)
                 list.forEach { appendArt(it) }
             }
@@ -797,7 +797,7 @@ fun DesktopGridPane(
                                             Text(row.ym, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                "${row.count} 件" + if (row.spend > 0) " · ${if (state.hidePrices) "¥****" else "¥${row.spend}"}" else "",
+                                                "${row.count} 件" + if (row.spend != null) " · ${if (state.hidePrices) "¥****" else "¥${row.spend}"}" else "",
                                                 color = Muted,
                                                 fontSize = 11.5.sp,
                                             )
@@ -867,7 +867,7 @@ fun DesktopGridPane(
                     val selArts = remember(state.selectedIds, state.arts) {
                         state.arts.filter { it.id in state.selectedIds }
                     }
-                    val selSpend = remember(selArts) { selArts.mapNotNull { it.priceTotal }.sum() }
+                    val selSpend = remember(selArts) { selArts.filter { it.counted }.mapNotNull { it.priceTotal }.takeIf { it.isNotEmpty() }?.sum() }
                     val hasArtwork = remember(selArts) { selArts.any { it.kind == ArtKind.Artwork } }
                     var dockMore by remember { mutableStateOf(false) }
 
@@ -881,7 +881,7 @@ fun DesktopGridPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "已选 ${selList.size} 件" + if (selSpend > 0) " · ${if (state.hidePrices) "¥****" else "¥$selSpend"}" else "",
+                            text = "已选 ${selList.size} 件" + if (selSpend != null) " · ${if (state.hidePrices) "¥****" else "¥$selSpend"}" else "",
                             color = Accent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -890,7 +890,7 @@ fun DesktopGridPane(
                             DButton("对照", icon = DI.Columns, onClick = { state.openDualCompare(selList[0], selList[1]) })
                         }
                         if (selList.size >= 2) {
-                            DButton("合并", icon = DI.Merge, onClick = { state.showMergeDialog = true })
+                            DButton("合并", icon = DI.Merge, onClick = { state.requestMerge(state.selectedIds) })
                         }
                         if (selList.isNotEmpty()) {
                             DButton("生成海报", onClick = {

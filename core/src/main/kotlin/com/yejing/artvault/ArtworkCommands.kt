@@ -42,18 +42,23 @@ object ArtworkCommands {
      * 历史只管"改内容"，两边都管会逼出「撤销恢复要挪回回收站」这种自相矛盾的实现。
      */
     private fun moveToTrash(root: File, src: File, dst: File): Boolean = synchronized(mutationLock) {
-        if (OperationJournal.isBlocked(root)) return false
+        if (!canWriteArtwork(root, src.nameWithoutExtension) || dst.exists() ||
+            runCatching { checkedArt(src.readText(), src.nameWithoutExtension) }.isFailure ||
+            java.nio.file.Files.isSymbolicLink(src.toPath()) || java.nio.file.Files.isSymbolicLink(dst.parentFile.toPath())) return false
         val ok = moveFileSafe(src, dst)
         // 挪进回收站 = 这条稿在库里消失了，刷新时要把它从列表里摘掉
-        if (ok) VaultChanges.mark(src.nameWithoutExtension)
+        if (ok) VaultChanges.mark(root, src.nameWithoutExtension)
         return ok
     }
 
-    fun read(root: File, id: String): JSONObject? {
-        val f = File(dir(root), "$id.json")
-        if (!f.isFile) return null
-        return runCatching { JSONObject(f.readText()) }.getOrNull()
-    }
+    private fun source(root: File, id: String): Pair<String, JSONObject>? = runCatching {
+        val f = artworkFile(root, id)
+        if (!f.isFile || java.nio.file.Files.isSymbolicLink(f.toPath())) return null
+        val text = f.readText()
+        text to JSONObject(text).also { check(it.strOrNull("id") == id); it.checkArtworkShape() }
+    }.getOrNull()
+
+    fun read(root: File, id: String): JSONObject? = source(root, id)?.second
 
     /**
      * 归一化（原地修改并返回改了什么）。
@@ -90,7 +95,7 @@ object ArtworkCommands {
         }
 
         // 注意：**不校验「角色必须属于 world_id」**。
-        // 角色是内容，world_id 是归档文件夹（相册导出只认一级子目录，必须单值）。
+        // world_id 表示设定归属，folder_id 才是导出归档。
         // 一张跨作品联动的稿可以有 A 世界的角色、归到 B 世界的文件夹里——
         // 以前这里会把它们当脏数据删掉，等于替用户否决了合法排版。
 
@@ -140,20 +145,32 @@ object ArtworkCommands {
         o: JSONObject,
         tax: Taxonomy? = null,
         bumpRev: Boolean = true,
-        /** 调用方已经读过原文件时传入原文，避免 `sameIgnoringStamps` 二次读盘 */
+        /** 有原文时必须与当前盘上内容一致，防止旧快照覆盖同步后的记录。 */
         origText: String? = null,
         durable: Boolean = false,
+        createOnly: Boolean = false,
+        flagOnly: Boolean = false,
     ): Boolean = synchronized(mutationLock) {
-        if (OperationJournal.isBlocked(root)) return false
+        if (!canWriteArtwork(root, id) || o.strOrNull("id") != id ||
+            runCatching { o.checkArtworkShape() }.isFailure) return false
+        val file = artworkFile(root, id)
+        val current = runCatching {
+            if (java.nio.file.Files.notExists(file.toPath())) null else file.readText()
+        }.getOrElse { return false }
+        if (createOnly && current != null || origText != null && current != origText) return false
+        if (current != null) {
+            val previous = runCatching { JSONObject(current).apply { checkArtworkShape() } }.getOrNull() ?: return false
+            if (previous.strOrNull("id") != id || java.nio.file.Files.isSymbolicLink(file.toPath())) return false
+            if (bumpRev && origText == null && previous.optLong("rev", 1L) != o.optLong("rev", 1L)) return false
+        }
         normalize(o, tax)
-        val file = File(dir(root), "$id.json")
-        if (file.isFile && sameIgnoringStamps(file, o, origText)) return true
+        if (current != null && sameIgnoringStamps(current, o)) return true
         if (bumpRev) {
             o.put("updated_at", Instant.now().toString())
-            o.put("rev", o.optInt("rev", 1) + 1)
+            o.put("rev", Math.addExact(o.optLong("rev", 1L), 1L))
         }
-        val ok = writeJsonAtomic(file, o, durable)
-        if (ok) VaultChanges.mark(id)
+        val ok = writeJsonChecked(file, o, current, durable)
+        if (ok) VaultChanges.mark(root, id, flagOnly)
         return ok
     }
 
@@ -163,8 +180,8 @@ object ArtworkCommands {
      * 偏保守：键顺序不同、或者一边有 `null` 一边没有这个键，都会判成「有变化」，
      * 结果只是多写一次（等于旧行为）。真正要避免的误判是「有变化却说没变」，那不可能发生。
      */
-    private fun sameIgnoringStamps(file: File, next: JSONObject, origText: String? = null): Boolean = runCatching {
-        val a = JSONObject(origText ?: file.readText()).apply {
+    private fun sameIgnoringStamps(origText: String, next: JSONObject): Boolean = runCatching {
+        val a = JSONObject(origText).apply {
             remove("updated_at")
             remove("rev")
         }
@@ -186,30 +203,19 @@ object ArtworkCommands {
      * 让刷新时能把「只改了星标」从「上次修改」的候选里剔掉。
      */
     suspend fun setStarred(root: File, artId: String, on: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            val o = read(root, artId) ?: return@withContext false
-            runCatching {
-                if (on) o.put("starred", true) else o.remove("starred")
-                val ok = commit(root, artId, o)
-                if (ok) VaultChanges.markStarOnly(artId)
-                ok
-            }.getOrDefault(false)
-        }
+        withContext(Dispatchers.IO) { writeFlag(root, artId, "starred", on) }
 
-    /**
-     * 只改「常用参考」一个键，与星标、作品关联完全独立。
-     * false 时直接 remove；同样不进操作历史、不污染「上次修改」定位。
-     */
     suspend fun setReference(root: File, artId: String, on: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            val o = read(root, artId) ?: return@withContext false
-            runCatching {
-                if (on) o.put("reference", true) else o.remove("reference")
-                val ok = commit(root, artId, o)
-                if (ok) VaultChanges.markStarOnly(artId)
-                ok
-            }.getOrDefault(false)
-        }
+        withContext(Dispatchers.IO) { writeFlag(root, artId, "reference", on) }
+
+    private fun writeFlag(root: File, id: String, key: String, on: Boolean): Boolean = synchronized(mutationLock) {
+        val (raw, o) = source(root, id) ?: return false
+        if (o.optBoolean(key, false) == on) return true
+        runCatching {
+            if (on) o.put(key, true) else o.remove(key)
+            commit(root, id, o, origText = raw, flagOnly = true)
+        }.getOrDefault(false)
+    }
 
     /** 批量设置/取消星标：值未变化的文件不重写、不增 rev；不进操作历史。 */
     suspend fun setStarredBatch(
@@ -233,21 +239,12 @@ object ArtworkCommands {
         key: String,
         on: Boolean,
         onProgress: (done: Int, total: Int) -> Unit,
-    ): Int = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO + artworkChecks(root)) {
         val unique = ids.distinct()
         val total = unique.size
         if (total == 0) return@withContext 0
 
-        fun writeOne(id: String): Boolean {
-            val o = read(root, id) ?: return false
-            if (o.optBoolean(key, false) == on) return true
-            return runCatching {
-                if (on) o.put(key, true) else o.remove(key)
-                val ok = commit(root, id, o)
-                if (ok) VaultChanges.markStarOnly(id)
-                ok
-            }.getOrDefault(false)
-        }
+        fun writeOne(id: String) = writeFlag(root, id, key, on)
 
         if (total < 8) {
             var n = 0
@@ -282,19 +279,28 @@ object ArtworkCommands {
         artists: ArtistBook,
         tags: TagBook,
         tax: Taxonomy? = null,
+        expected: Art? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
+            if (expected != null) {
+                val actual = checkedArt(raw, artId)
+                // 关联/星标/版本由别处独立维护，表单不修改它们。核对所有可能覆盖的业务字段。
+                check(actual == expected.copy(links = actual.links, starred = actual.starred,
+                    reference = actual.reference, versions = actual.versions, updatedAt = actual.updatedAt, revision = actual.revision))
+            }
+            // 全量表单把实体 ID 转成名字。解析失败的名字在界面上是空的，不能当成用户主动清空。
+            val previous = expected ?: checkedArt(raw, artId)
+            check(previous.tagIds.all { tags.byId(it) != null } && previous.allArtistIds.all { artists.byId(it) != null }) {
+                "存在未能解析的标签或画师，请先核对稿库"
+            }
+            val (artistIds, artistPrices, tagIds) = resolveFormEntities(form, artists, tags)
             o.put("title", form.title.trim())
             o.put("note", form.note.trim())
             o.put("world_id", form.worldId ?: JSONObject.NULL)
             o.put("folder_id", form.folderId ?: JSONObject.NULL)
             o.put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
-            o.put("tag_ids", JSONArray().also { a ->
-                form.tags.map { it.trim() }.filter { it.isNotEmpty() }
-                    .mapNotNull { tags.ensure(it) }.forEach { a.put(it) }
-            })
-            val (artistIds, artistPrices) = resolveFormArtists(form, artists)
+            o.put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
             putArtistsToJson(o, artistIds, artistPrices)
             // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制
             if (form.selfMade) o.put("self_made", true) else o.remove("self_made")
@@ -312,7 +318,7 @@ object ArtworkCommands {
             if (form.priceTotal != null) o.put("price_total", form.priceTotal)
             else o.put("price_total", JSONObject.NULL)
             o.put("platform", form.platform.trim())
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -465,14 +471,14 @@ object ArtworkCommands {
                 val raw = f.readText()
                 val o = JSONObject(raw)
                 if (expectedRevisions != null && expectedRevisions[id] != o.optLong("rev", 1L)) {
-                    VaultChanges.mark(id)
+                    VaultChanges.mark(root, id)
                     return@runCatching false
                 }
                 if (o.strOrNull("id") != id) return@runCatching false
                 val before = parseArt(raw) ?: return@runCatching false
                 applyPatch(o, patch, artistIds, tagIds)
                 if (f.readText() != raw) {
-                    VaultChanges.mark(id)
+                    VaultChanges.mark(root, id)
                     return@runCatching false
                 }
                 if (parseArt(o.toString()) == before) true else commit(root, id, o, tax, origText = raw)
@@ -521,13 +527,13 @@ object ArtworkCommands {
     ): Boolean = withContext(Dispatchers.IO) {
         synchronized(mutationLock) {
             runCatching {
-                if (edits.isEmpty() || expected.id != artId) return@runCatching false
+                if (edits.isEmpty() || expected.id != artId || !canWriteArtwork(root, artId)) return@runCatching false
                 val file = File(dir(root), "$artId.json")
                 val raw = file.readText()
-                val current = parseArt(raw)
-                if (current == null || current.id != artId || current.revision != expected.revision ||
+                val current = checkedArt(raw, artId)
+                if (current.revision != expected.revision ||
                     current.versions != expected.versions) {
-                    VaultChanges.mark(artId)
+                    VaultChanges.mark(root, artId)
                     return@runCatching false
                 }
                 val o = JSONObject(raw)
@@ -552,7 +558,7 @@ object ArtworkCommands {
                 }
                 if (pool.isNotEmpty() && !allowDelete) return@runCatching false
                 o.put("versions", arr)
-                val pending = mutableListOf<File>()
+                val pending = linkedMapOf<File, String>()
                 var committed = false
                 try {
                     if (pool.isNotEmpty()) {
@@ -560,24 +566,27 @@ object ArtworkCommands {
                         if (!trash.isDirectory && !trash.mkdirs()) return@runCatching false
                         recoverVersionTrash(root)
                         for (removed in pool) {
-                            val vid = removed.getString("id")
+                            val vid = removed.getString("id").checkedId()
                             val stage = File(trash, "$artId.$vid.pending")
                             val final = File(trash, "$artId.$vid.json")
-                            if (stage.exists() || (final.exists() && !final.isFile)) return@runCatching false
+                            if (stage.exists() || final.exists() || java.nio.file.Files.isSymbolicLink(trash.toPath()) ||
+                                java.nio.file.Files.isSymbolicLink(trash.parentFile.toPath())) return@runCatching false
                             val snapshot = JSONObject().put("type", "version").put("art_id", artId)
                                 .put("art_title", o.strOrNull("title").orEmpty()).put("version", removed)
-                            if (!writeJsonAtomic(stage, snapshot)) return@runCatching false
-                            pending += stage
+                            if (!writeJsonChecked(stage, snapshot, expected = null, durable = true)) return@runCatching false
+                            pending[stage] = snapshot.toString(2)
                         }
                     }
                     if (file.readText() != raw) {
-                        VaultChanges.mark(artId)
+                        VaultChanges.mark(root, artId)
                         return@runCatching false
                     }
                     committed = commit(root, artId, o, tax, origText = raw)
-                    committed && pending.all { publishVersionSnapshot(it) }
+                    committed && pending.all { (file, text) -> file.readText() == text && publishVersionSnapshot(file) }
                 } finally {
-                    if (!committed) pending.forEach { it.delete() }
+                    if (!committed) pending.forEach { (file, text) ->
+                        if (runCatching { file.readText() == text }.getOrDefault(false)) file.delete()
+                    }
                 }
             }.getOrDefault(false)
         }
@@ -586,27 +595,43 @@ object ArtworkCommands {
     private fun publishVersionSnapshot(stage: File): Boolean {
         // replaceFileAtomic 失败时会清理传入的临时文件，不能把唯一的恢复记录直接交给它。
         val dst = File(stage.parentFile, "${stage.nameWithoutExtension}.json")
-        if (dst.isDirectory || !writeJsonAtomic(dst, JSONObject(stage.readText()))) return false
-        stage.delete()
-        return true
+        val text = stage.readText()
+        if (dst.exists()) {
+            // 上次发布后可能只差移除 pending。不同内容的同名快照绝不覆盖。
+            if (!dst.isFile || dst.readText() != text) return false
+        } else if (!writeJsonChecked(dst, JSONObject(text), expected = null, durable = true)) return false
+        return stage.readText() == text && stage.delete()
     }
 
     // 进程可能在稿件提交与快照发布之间退出。仅在原版本确实离开后发布，不把暂存计入回收站。
     internal fun recoverVersionTrash(root: File) = synchronized(mutationLock) {
         val trash = File(dir(root), ".trash/versions")
-        trash.listFiles { f -> f.isFile && f.extension == "pending" }?.forEach { stage ->
+        if (OperationJournal.recoveryPending(root) || java.nio.file.Files.isSymbolicLink(trash.toPath()) ||
+            java.nio.file.Files.isSymbolicLink(trash.parentFile.toPath())) return@synchronized
+        trash.listFiles { f -> f.isFile && f.extension == "pending" && !f.isSyncConflict }?.forEach { stage ->
             runCatching {
-                val snap = JSONObject(stage.readText())
-                val id = snap.getString("art_id")
-                val vid = snap.getJSONObject("version").getString("id")
-                if (stage.name != "$id.$vid.pending") return@runCatching
-                val live = read(root, id)?.getJSONArray("versions") ?: return@runCatching
-                if ((0 until live.length()).any { live.getJSONObject(it).strOrNull("id") == vid }) {
-                    stage.delete()
-                } else publishVersionSnapshot(stage)
+                if (java.nio.file.Files.isSymbolicLink(stage.toPath())) return@runCatching
+                val text = stage.readText()
+                val snap = JSONObject(text)
+                check(snap.strOrNull("type") == "version")
+                val id = checkNotNull(snap.strOrNull("art_id")).checkedId()
+                val removed = snap.getJSONObject("version")
+                val vid = checkNotNull(removed.strOrNull("id")).checkedId()
+                val blob = checkNotNull(removed.strOrNull("blob")).checkedId()
+                if (stage.name != "$id.$vid.pending" || !canWriteArtwork(root, id)) return@runCatching
+                val live = checkedArt(artworkFile(root, id).readText(), id)
+                val candidates = live.versions.filter { it.id == vid }
+                if (candidates.isEmpty()) publishVersionSnapshot(stage)
+                else if (candidates.singleOrNull()?.blob == blob && stage.readText() == text) stage.delete()
             }
         }
     }
+
+    private suspend fun <T> versionCommand(root: File, label: String, write: () -> T): T =
+        OperationJournal.run(root, "ver", label) { withContext(Dispatchers.IO) { write() } }
+
+    private fun completeSelection(moved: List<JSONObject>, requested: Set<String>): Boolean =
+        moved.isNotEmpty() && moved.size == requested.size && moved.map { it.getString("id") }.toSet() == requested
 
     /**
      * 把 [artId] 里的若干个版本拆成一个新槽。
@@ -623,10 +648,11 @@ object ArtworkCommands {
         artId: String,
         verIds: Collection<String>,
         tax: Taxonomy? = null,
-    ): String? = withContext(Dispatchers.IO) {
-        if (verIds.isEmpty()) return@withContext null
-        val src = read(root, artId) ?: return@withContext null
-        val arr = src.optJSONArray("versions") ?: return@withContext null
+    ): String? = versionCommand(root, "拆分版本") {
+        val requested = verIds.toSet()
+        if (requested.isEmpty()) return@versionCommand null
+        val (srcRaw, src) = source(root, artId) ?: return@versionCommand null
+        val arr = src.optJSONArray("versions") ?: return@versionCommand null
 
         val moved = ArrayList<JSONObject>()
         val kept = ArrayList<JSONObject>()
@@ -634,11 +660,11 @@ object ArtworkCommands {
             val v = arr.optJSONObject(i) ?: continue
             val id = v.strOrNull("id").orEmpty()
             // 深拷贝：不能和源槽共享同一个 JSONObject 引用，否则先写源槽会污染新槽
-            if (id.isNotEmpty() && id in verIds) moved += JSONObject(v.toString())
+            if (id.isNotEmpty() && id in requested) moved += JSONObject(v.toString())
             else kept += v
         }
         // 全选 = 等于"搬空这个槽"，那是删除的语义，不是拆分
-        if (moved.isEmpty() || kept.isEmpty()) return@withContext null
+        if (!completeSelection(moved, requested) || kept.isEmpty()) return@versionCommand null
 
         val newSlotId = newId()
         val neu = JSONObject(src.toString())
@@ -660,16 +686,10 @@ object ArtworkCommands {
 
         src.put("versions", JSONArray().also { a -> kept.forEach { a.put(it) } })
 
-        // **先建新槽、后改源槽**。反过来的话，第二步失败 = 源槽已经少了几个版本、新槽又没建起来，
-        // 而函数此时只能返回 null（不抛异常）→ journal 把这次操作当成成功，界面上只弹一句「拆分失败」。
-        // 现在这个顺序：第一步失败什么都没发生（before/after 都没变，journal 自动丢弃这条记录）；
-        // 第二步失败就把刚建的新槽删掉再抛，让 journal 用 before 把源槽也还原。
-        if (!commit(root, newSlotId, neu, tax, bumpRev = false)) return@withContext null
-        if (!commit(root, artId, src, tax)) {
-            runCatching { File(dir(root), "$newSlotId.json").delete() }
-            error("源稿写盘失败，已撤销这次拆分")
-        }
-        newSlotId
+        // 先建新槽、后改源槽。失败时让日志核对新槽原文再回滚，避免误删刚同步来的改动。
+        val created = ArtworkImporter(root, tax).create(neu)
+        check(commit(root, artId, src, tax, origText = srcRaw)) { "源稿已变化或无法写入，拆分未完成" }
+        created
     }
 
     /**
@@ -683,11 +703,12 @@ object ArtworkCommands {
         dstArtId: String,
         verIds: Collection<String>,
         tax: Taxonomy? = null,
-    ): Int = withContext(Dispatchers.IO) {
-        if (verIds.isEmpty() || srcArtId == dstArtId) return@withContext 0
-        val src = read(root, srcArtId) ?: return@withContext 0
-        val dst = read(root, dstArtId) ?: return@withContext 0
-        val srcArr = src.optJSONArray("versions") ?: return@withContext 0
+    ): Int = versionCommand(root, "移动版本") {
+        val requested = verIds.toSet()
+        if (requested.isEmpty() || srcArtId == dstArtId) return@versionCommand 0
+        val (srcRaw, src) = source(root, srcArtId) ?: return@versionCommand 0
+        val (dstRaw, dst) = source(root, dstArtId) ?: return@versionCommand 0
+        val srcArr = src.optJSONArray("versions") ?: return@versionCommand 0
         val dstArr = dst.optJSONArray("versions") ?: JSONArray()
 
         val moved = ArrayList<JSONObject>()
@@ -695,13 +716,13 @@ object ArtworkCommands {
         for (i in 0 until srcArr.length()) {
             val v = srcArr.optJSONObject(i) ?: continue
             val id = v.strOrNull("id").orEmpty()
-            if (id.isNotEmpty() && id in verIds) {
+            if (id.isNotEmpty() && id in requested) {
                 moved += JSONObject(v.toString()).apply { put("is_primary", false) }
             } else {
                 kept += v
             }
         }
-        if (moved.isEmpty() || kept.isEmpty()) return@withContext 0
+        if (!completeSelection(moved, requested) || kept.isEmpty()) return@versionCommand 0
 
         val nextDst = JSONArray()
         for (i in 0 until dstArr.length()) {
@@ -711,8 +732,8 @@ object ArtworkCommands {
         dst.put("versions", nextDst)
         src.put("versions", JSONArray().also { a -> kept.forEach { a.put(it) } })
 
-        if (!commit(root, dstArtId, dst, tax)) return@withContext 0
-        if (!commit(root, srcArtId, src, tax)) {
+        if (!commit(root, dstArtId, dst, tax, origText = dstRaw)) return@versionCommand 0
+        if (!commit(root, srcArtId, src, tax, origText = srcRaw)) {
             error("源稿写盘失败，已撤销本次移动")
         }
         moved.size
@@ -814,19 +835,24 @@ object ArtworkCommands {
         tax: Taxonomy? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): MergeResult = withContext(Dispatchers.IO) {
-        if (ids.size < 2) return@withContext MergeResult(false, error = "至少选两件")
-        val files = ids.associateWith { File(dir(root), "$it.json") }
+        if (ids.size < 2 || ids.distinct().size != ids.size || ids.any { !it.validRecordId }) {
+            return@withContext MergeResult(false, error = "请选择至少两件不同的稿件")
+        }
+        val files = ids.associateWith { artworkFile(root, it) }
         if (files.values.any { !it.isFile }) return@withContext MergeResult(false, error = "有稿件找不到")
 
         runCatching {
-            val objs = ids.associateWith { id -> JSONObject(files.getValue(id).readText()) }
+            check(!OperationJournal.recoveryPending(root) && syncConflicts(root).isEmpty()) { "请先核对同步与恢复记录" }
+            verifiedArtworks(root)
+            val originals = files.mapValues { (_, file) -> file.readText() }
+            val objs = originals.mapValues { (id, raw) -> checkedArt(raw, id); JSONObject(raw) }
             val kinds = objs.values.map { if (isNonArtRaw(it.strOrNull("kind"))) "non_art" else "artwork" }.toSet()
             if (kinds.size > 1) return@withContext MergeResult(false, error = "不能把非稿件与稿件合并")
             val primary = if (primaryId in ids) primaryId else ids.first()
-            val targetBackup = objs.getValue(primary)
+            val targetBackup = originals.getValue(primary)
             val targetFile = files.getValue(primary)
             val target = mergedArtwork(objs, ids, primary)
-            if (!commit(root, primary, target, tax)) {
+            if (!commit(root, primary, target, tax, origText = targetBackup)) {
                 return@withContext MergeResult(false, error = "主槽写盘失败，其他槽都没动")
             }
             onProgress(1, ids.size)
@@ -842,7 +868,7 @@ object ArtworkCommands {
                 var dst = File(trash, "$id.json")
                 if (dst.exists()) dst = File(trash, "$id.${System.currentTimeMillis()}.json")
                 // 桌面兼容路径只保留来源快照。
-                val ok = moveToTrash(root, src, dst)
+                val ok = runCatching { src.readText() == originals[id] && moveToTrash(root, src, dst) }.getOrDefault(false)
                 onProgress(idx + 2, ids.size)
                 if (ok) {
                     done += src to dst
@@ -852,30 +878,35 @@ object ArtworkCommands {
                         val o = JSONObject(dst.readText())
                         o.put("deleted_via", "merge")
                         o.put("merged_into", primary)
-                        writeJsonAtomic(dst, o)
-                    }
+                        writeJsonChecked(dst, o, originals.getValue(id))
+                    }.getOrDefault(false).also { if (!it) moveFailed++ }
                 } else moveFailed++
             }
             if (moveFailed > 0) {
-                // 1) 把已经移走的按内存里的原文写回活库，再删掉回收站里的副本。
-                //    不要 rename 回去：那份已经被打上 deleted_via / merged_into 标记了。
-                done.forEach { (src, dst) ->
-                    runCatching {
-                        val restoredId = src.nameWithoutExtension
-                        if (writeJsonAtomic(src, objs.getValue(restoredId))) {
-                            VaultChanges.mark(restoredId)
-                            dst.delete()
-                        }
-                    }
+                var restored = true
+                for ((src, dst) in done) {
+                    val id = src.nameWithoutExtension
+                    val before = originals.getValue(id)
+                    val ok = runCatching {
+                        val marked = JSONObject(before).put("deleted_via", "merge").put("merged_into", primary).toString(2)
+                        val raw = dst.readText()
+                        check(raw == before || raw == marked)
+                        check(java.nio.file.Files.notExists(src.toPath()) && writeRawAtomic(src, before, durable = true))
+                        VaultChanges.mark(root, id)
+                        check(src.readText() == before && dst.readText() == raw && dst.delete())
+                    }.isSuccess
+                    restored = restored && ok
                 }
-                // 2) 还原主槽：宁可让用户重试，也不留下半合并
-                if (writeJsonAtomic(targetFile, targetBackup)) {
-                    VaultChanges.mark(primary)
-                }
-                return@withContext MergeResult(
-                    false,
-                    error = "有 $moveFailed 件移不进回收站，已全部还原，请重试合并",
-                )
+                val primaryOk = runCatching {
+                    val actual = targetFile.readText()
+                    check(actual == targetBackup || actual == target.toString(2))
+                    check(actual == targetBackup || writeRawAtomic(targetFile, targetBackup, durable = true))
+                    check(targetFile.readText() == targetBackup)
+                    VaultChanges.mark(root, primary)
+                }.isSuccess
+                return@withContext MergeResult(false, error = if (restored && primaryOk) {
+                    "合并未完成，原稿已还原"
+                } else "未能核验全部还原结果，请检查主稿与回收站中的来源记录")
             }
             // 合并已彻底落盘且不再回滚：一次全库扫描把所有指向被并掉槽的关联改挂到主槽
             remapLinkTargets(root, others.toSet(), primary)
@@ -907,8 +938,8 @@ object ArtworkCommands {
         root: File,
         ids: List<String>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): DeleteResult = withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext DeleteResult(false, error = "没有选中任何稿件")
+    ): DeleteResult = withContext(Dispatchers.IO + artworkChecks(root)) {
+        if (ids.isEmpty() || ids.any { !it.validRecordId }) return@withContext DeleteResult(false, error = "没有选中有效的稿件")
         val live = dir(root)
         val trash = File(live, ".trash").apply { mkdirs() }
         val total = ids.size
@@ -986,12 +1017,20 @@ object ArtworkCommands {
     private fun writeLinksToJson(o: JSONObject, selfId: String, links: List<ArtLink>) {
         val seen = HashSet<String>()
         val arr = JSONArray()
+        val existing = mutableMapOf<String, JSONObject>()
+        if (!o.isNull("links")) {
+            val saved = o.getJSONArray("links")
+            for (i in 0 until saved.length()) {
+                val row = saved.getJSONObject(i)
+                existing.putIfAbsent(checkNotNull(row.strOrNull("target_id")), row)
+            }
+        }
         links.forEach { l ->
             val tid = l.targetId.trim()
             if (tid.isNotEmpty() && tid != selfId && seen.add(tid)) {
-                arr.put(JSONObject().put("target_id", tid).apply {
+                arr.put((existing[tid] ?: JSONObject()).put("target_id", tid).apply {
                     val lbl = l.label.trim()
-                    if (lbl.isNotEmpty()) put("label", lbl)
+                    if (lbl.isNotEmpty()) put("label", lbl) else remove("label")
                 })
             }
         }
@@ -1006,10 +1045,10 @@ object ArtworkCommands {
         links: List<ArtLink>,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
             writeLinksToJson(o, artId, links)
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -1021,7 +1060,7 @@ object ArtworkCommands {
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         if (additions.isEmpty()) return@withContext true
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
             val cur = readLinksFromJson(o).associateBy { it.targetId }.toMutableMap()
             additions.forEach { l ->
@@ -1031,7 +1070,7 @@ object ArtworkCommands {
                 }
             }
             writeLinksToJson(o, artId, cur.values.toList())
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -1058,13 +1097,13 @@ object ArtworkCommands {
         targetId: String,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
             val cur = readLinksFromJson(o)
             val next = cur.filterNot { it.targetId == targetId }
             if (next.size == cur.size) return@withContext false
             writeLinksToJson(o, artId, next)
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -1085,46 +1124,66 @@ object ArtworkCommands {
         val cleanSrc = srcIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val cleanDst = dstIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (cleanSrc.isEmpty() || cleanDst.isEmpty()) return@withContext 0
-        val dstLinks = cleanDst.map { ArtLink(it, labelForDst.trim()) }
-        val srcLinks = cleanSrc.map { ArtLink(it, labelForSrc.trim()) }
-        var changed = 0
-        changed += batchAddLinks(root, cleanSrc, dstLinks, tax)
-        changed += batchAddLinks(root, cleanDst, srcLinks, tax)
-        changed
+        OperationJournal.run(root, "link", "建立双向关联") {
+            val left = cleanSrc.toSet()
+            val right = cleanDst.toSet()
+            val rows = (left + right).associateWith { id ->
+                val pair = checkNotNull(source(root, id)) { "关联目标已变化" }
+                checkedArt(pair.first, id)
+                pair
+            }
+            var changed = 0
+            for ((id, pair) in rows) {
+                val (raw, o) = pair
+                val next = readLinksFromJson(o).associateBy { it.targetId }.toMutableMap()
+                val to = if (id in left) right else left
+                val label = if (id in left) labelForDst else labelForSrc
+                if (to.none { it != id }) continue
+                for (other in to) if (other != id) next[other] = ArtLink(other, label.trim())
+                writeLinksToJson(o, id, next.values.toList())
+                check(commit(root, id, o, tax, origText = raw)) { "关联未完整写入，请重新核对" }
+                changed++
+            }
+            changed
+        }
     }
 
-    /** 双向解除一对条目之间的正反向关联（两边任一存在即清除）。 */
     suspend fun unlinkBidirectional(
         root: File,
         artAId: String,
         artBId: String,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val a = removeLink(root, artAId, artBId, tax)
-        val b = removeLink(root, artBId, artAId, tax)
-        a || b
+        OperationJournal.run(root, "link", "解除双向关联") {
+            var changed = false
+            for ((id, target) in listOf(artAId to artBId, artBId to artAId)) {
+                val file = artworkFile(root, id)
+                if (java.nio.file.Files.notExists(file.toPath())) continue
+                val (raw, o) = checkNotNull(source(root, id)) { "关联记录无法读取" }
+                val old = readLinksFromJson(o)
+                val next = old.filterNot { it.targetId == target }
+                if (old.size == next.size) continue
+                writeLinksToJson(o, id, next)
+                check(commit(root, id, o, tax, origText = raw)) { "解除关联失败" }
+                changed = true
+            }
+            changed
+        }
     }
 
-    /** 清空某条目与全库其他条目的所有双向关联（同时清除自身的 `links` 与其他条目指向它的反链）。 */
     suspend fun clearAllLinksBidirectional(
-        root: File,
-        artId: String,
-        tax: Taxonomy? = null,
+        root: File, artId: String, tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (artId.isBlank()) return@withContext false
-        var anyChanged = setLinks(root, artId, emptyList(), tax)
-        val live = dir(root)
-        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext anyChanged
-        files.forEach { f ->
-            val selfId = f.nameWithoutExtension
-            if (selfId == artId) return@forEach
-            runCatching {
-                val raw = f.readText()
-                if (!raw.contains(artId)) return@runCatching
-                if (removeLink(root, selfId, artId, tax)) anyChanged = true
+        if (source(root, artId) == null) return@withContext false
+        OperationJournal.run(root, "link", "清空双向关联") {
+            rewriteLive(root) { art, row ->
+                val links = if (art.id == artId) emptyList() else art.links.filterNot { it.targetId == artId }
+                if (links.size == art.links.size) return@rewriteLive false
+                writeLinksToJson(row, art.id, links)
+                true
             }
+            true
         }
-        anyChanged
     }
 
     /** 把普通稿件转为非稿件（归入指定非稿件二级分类，保留世界观/角色/标签/备注/时间/关联，清画师与价格）。 */
@@ -1135,7 +1194,7 @@ object ArtworkCommands {
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         if (nonArtFolderId.isBlank()) return@withContext false
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
             o.put("kind", ArtKind.NonArt.wire)
             o.put("folder_id", nonArtFolderId)
@@ -1143,7 +1202,7 @@ object ArtworkCommands {
             putArtistsToJson(o, emptyList())
             o.remove("self_made")
             o.remove("platform")
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -1154,11 +1213,11 @@ object ArtworkCommands {
         artworkFolderId: String? = null,
         tax: Taxonomy? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val o = read(root, artId) ?: return@withContext false
+        val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
             o.remove("kind")
             o.put("folder_id", artworkFolderId ?: JSONObject.NULL)
-            commit(root, artId, o, tax)
+            commit(root, artId, o, tax, origText = raw)
         }.getOrDefault(false)
     }
 
@@ -1167,34 +1226,14 @@ object ArtworkCommands {
         withContext(Dispatchers.IO) {
             val targets = fromIds.filter { it.isNotBlank() && it != toId }.toSet()
             if (targets.isEmpty() || toId.isBlank()) return@withContext 0
-            val live = dir(root)
-            val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
-            var n = 0
-            files.forEach { f ->
-                runCatching {
-                    val raw = f.readText()
-                    if (!raw.contains("\"links\"") && !raw.contains("\"source_art_id\"")) return@runCatching
-                    val o = JSONObject(raw)
-                    val selfId = o.strOrNull("id") ?: f.nameWithoutExtension
-                    val cur = readLinksFromJson(o)
-                    var changed = false
-                    val next = cur.mapNotNull { l ->
-                        val mapped = if (l.targetId in targets) {
-                            changed = true
-                            toId
-                        } else l.targetId
-                        if (mapped == selfId) {
-                            changed = true
-                            null
-                        } else l.copy(targetId = mapped)
-                    }
-                    if (changed) {
-                        writeLinksToJson(o, selfId, next)
-                        if (commit(root, selfId, o, origText = raw)) n++
-                    }
+            rewriteLive(root) { art, row ->
+                if (art.links.none { it.targetId in targets }) return@rewriteLive false
+                val links = art.links.map { link ->
+                    if (link.targetId in targets) link.copy(targetId = toId) else link
                 }
+                writeLinksToJson(row, art.id, links)
+                true
             }
-            n
         }
 
     internal fun readArtistIdsFromJson(o: JSONObject): List<String> {
@@ -1223,57 +1262,50 @@ object ArtworkCommands {
         return out
     }
 
-    /** 删画师实体时：同步清理 `artist_id` / `artist_ids` / `artist_prices`，合作稿自动递补剩余画师 */
-    suspend fun stripArtistRef(root: File, id: String): Int = withContext(Dispatchers.IO) {
-        if (id.isBlank()) return@withContext 0
-        val live = dir(root)
-        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
-        var n = 0
-        files.forEach { f ->
-            runCatching {
-                val raw = f.readText()
-                if (!raw.contains(id)) return@runCatching
-                val o = JSONObject(raw)
-                val curIds = readArtistIdsFromJson(o)
-                if (id !in curIds) return@runCatching
-                val nextIds = curIds.filter { it != id }
-                val curPrices = readArtistPricesFromJson(o)
-                curPrices.remove(id)
-                putArtistsToJson(o, nextIds, curPrices)
-                if (commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
+    /** 删除前先读完全部正式记录。任一条无法核验时不发布部分改写。 */
+    private suspend fun rewriteLive(root: File, change: (Art, JSONObject) -> Boolean): Int =
+        withContext(Dispatchers.IO) {
+            val edits = dir(root).jsonRecords().mapNotNull { file ->
+                val raw = file.readText()
+                val art = checkedArt(raw, file.nameWithoutExtension)
+                val row = JSONObject(raw)
+                if (change(art, row)) Triple(art.id, raw, row) else null
             }
+            for ((id, raw, row) in edits) {
+                check(commit(root, id, row, origText = raw)) { "稿件 $id 已变化或无法保存，请刷新后重试" }
+            }
+            edits.size
         }
-        n
+
+    suspend fun stripArtistRef(root: File, id: String): Int {
+        if (id.isBlank()) return 0
+        return rewriteLive(root) { art, row ->
+            if (id !in art.allArtistIds) return@rewriteLive false
+            putArtistsToJson(row, art.allArtistIds - id, art.artistPrices - id)
+            true
+        }
     }
 
-    /** 合并画师实体时：同步替换 `artist_id` / `artist_ids`（去重）并累加 `artist_prices` 中的分账份额 */
-    suspend fun remapArtistRef(root: File, fromId: String, toId: String): Int = withContext(Dispatchers.IO) {
-        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return@withContext 0
-        val live = dir(root)
-        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
-        var n = 0
-        files.forEach { f ->
-            runCatching {
-                val raw = f.readText()
-                if (!raw.contains(fromId)) return@runCatching
-                val o = JSONObject(raw)
-                val curIds = readArtistIdsFromJson(o)
-                if (fromId !in curIds) return@runCatching
-                val nextIds = curIds.map { if (it == fromId) toId else it }.distinct()
-                val curPrices = readArtistPricesFromJson(o)
-                if (curPrices.isNotEmpty()) {
-                    if (nextIds.size <= 1) {
-                        curPrices.clear()
-                    } else if (curPrices.containsKey(fromId)) {
-                        val fromShare = curPrices.remove(fromId) ?: 0L
-                        curPrices[toId] = (curPrices[toId] ?: 0L) + fromShare
-                    }
+    /** 两个身份合为一人时，先结算原来的隐式分摊，不能把其中一人的份额转给第三人。 */
+    suspend fun remapArtistRef(root: File, fromId: String, toId: String): Int {
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return 0
+        return rewriteLive(root) { art, row ->
+            val ids = art.allArtistIds
+            if (fromId !in ids) return@rewriteLive false
+            fun mapped(id: String) = if (id == fromId) toId else id
+            val next = ids.map(::mapped).distinct()
+            val prices = if (toId !in ids) art.artistPrices.mapKeys { mapped(it.key) } else {
+                val sums = linkedMapOf<String, Long>()
+                for (id in ids) {
+                    val price = art.artistShareFor(id) ?: continue
+                    val target = mapped(id)
+                    sums[target] = Math.addExact(sums[target] ?: 0L, price)
                 }
-                putArtistsToJson(o, nextIds, curPrices)
-                if (commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
+                sums
             }
+            putArtistsToJson(row, next, prices)
+            true
         }
-        n
     }
 
     // ── 引用完整性（C2）──────────────────────────────────────────
@@ -1301,38 +1333,7 @@ object ArtworkCommands {
      * 这里只扫一遍，命中的文件逐个重写。
      */
     suspend fun stripRefs(root: File, key: String, ids: Set<String>): Int =
-        withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext 0
-        val live = dir(root)
-        val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
-        var n = 0
-        files.forEach { f ->
-            runCatching {
-                val raw = f.readText()
-                // 快速预筛：全文不含目标 key 或任何目标 id 时跳过 JSON 解析
-                if (!raw.contains(key)) return@runCatching
-                val o = JSONObject(raw)
-                var changed = false
-                if (key in SINGLE_REF_KEYS) {
-                    if (o.strOrNull(key) in ids) {
-                        o.put(key, JSONObject.NULL)
-                        changed = true
-                    }
-                } else {
-                    val arr = o.optJSONArray(key) ?: return@runCatching
-                    val next = (0 until arr.length())
-                        .mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-                        .filter { it !in ids }
-                    if (next.size != arr.length()) {
-                        o.put(key, JSONArray().also { a -> next.forEach { a.put(it) } })
-                        changed = true
-                    }
-                }
-                if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
-            }
-        }
-        n
-    }
+        if (ids.isEmpty()) 0 else changeRefs(root, key, ids, null)
 
     /**
      * 把引用 [fromId] 改指向 [toId]（**合并两个实体时用**）。
@@ -1345,40 +1346,24 @@ object ArtworkCommands {
         else remapRefs(root, key, setOf(fromId), toId)
 
     /** 批量版：一次扫库将集合 [fromIds] 内的引用全部改指向 [toId]（合并多件稿件时避免扫库 N 遍） */
-    suspend fun remapRefs(root: File, key: String, fromIds: Set<String>, toId: String): Int =
-        withContext(Dispatchers.IO) {
-            val targets = fromIds.filter { it.isNotBlank() && it != toId }.toSet()
-            if (targets.isEmpty() || toId.isBlank()) return@withContext 0
-            val live = dir(root)
-            val files = live.listFiles { f -> f.isFile && f.extension == "json" } ?: return@withContext 0
-            var n = 0
-            files.forEach { f ->
-                runCatching {
-                    val raw = f.readText()
-                    // 绝大多数稿件不含 source_art_id，快速预筛跳过 JSON 解析，合并速度提升数十倍
-                    if (!raw.contains(key)) return@runCatching
-                    val o = JSONObject(raw)
-                    var changed = false
-                    if (key in SINGLE_REF_KEYS) {
-                        val selfId = o.strOrNull("id") ?: f.nameWithoutExtension
-                        // 自引用防护：合并原稿与它自己的制品时，不能把主槽改成自己指自己
-                        if (selfId != toId && o.strOrNull(key) in targets) {
-                            o.put(key, toId)
-                            changed = true
-                        }
-                    } else {
-                        val arr = o.optJSONArray(key) ?: return@runCatching
-                        val cur = (0 until arr.length())
-                            .mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-                        val next = cur.map { if (it in targets) toId else it }.distinct()
-                        if (next != cur) {
-                            o.put(key, JSONArray().also { a -> next.forEach { a.put(it) } })
-                            changed = true
-                        }
-                    }
-                    if (changed && commit(root, o.strOrNull("id") ?: f.nameWithoutExtension, o, origText = raw)) n++
-                }
+    suspend fun remapRefs(root: File, key: String, fromIds: Set<String>, toId: String): Int {
+        val targets = fromIds.filter { it.isNotBlank() && it != toId }.toSet()
+        if (targets.isEmpty() || toId.isBlank()) return 0
+        return changeRefs(root, key, targets, toId)
+    }
+
+    private suspend fun changeRefs(root: File, key: String, targets: Set<String>, toId: String?): Int =
+        rewriteLive(root) { art, row ->
+            if (key in SINGLE_REF_KEYS) {
+                if (row.strOrNull(key) !in targets) return@rewriteLive false
+                val selfLink = key == "source_art_id" && art.id == toId
+                row.put(key, if (selfLink) JSONObject.NULL else toId ?: JSONObject.NULL)
+            } else {
+                val current = row.strList(key)
+                if (current.none { it in targets }) return@rewriteLive false
+                val next = current.mapNotNull { if (it in targets) toId else it }.distinct()
+                row.put(key, JSONArray().also { arr -> next.forEach { arr.put(it) } })
             }
-            n
+            true
         }
 }

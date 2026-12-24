@@ -1,29 +1,99 @@
 package com.yejing.artvault
 
+import kotlinx.coroutines.asContextElement
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 
+internal val File.isSyncConflict: Boolean get() = name.contains(".sync-conflict-", ignoreCase = true)
+internal val String.validRecordId: Boolean get() = isNotBlank() && all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+/** 容错浏览允许跳过坏记录，但只接受与正式文件名一致的 ID。 */
+fun readArtworkFile(file: File): Art? = runCatching {
+    if (!file.isFile || file.extension != "json" || !file.nameWithoutExtension.validRecordId ||
+        Files.isSymbolicLink(file.toPath())) return null
+    parseArt(file.readText())?.takeIf { it.id == file.nameWithoutExtension }
+}.onFailure { VaultLog.e("GaoCangIO", "读取失败 ${file.name}", it) }.getOrNull()
+
 /** 写入、回放和回收用严格读取。浏览用的容错解析会跳过坏版本，不能用来证明零引用。 */
-internal fun File.jsonRecords(optional: Boolean = false): List<File> {
+internal fun File.jsonRecords(optional: Boolean = false, ignoreConflicts: Boolean = false): List<File> {
     if (optional && Files.notExists(toPath())) return emptyList()
     val files = listFiles() ?: error("无法读取目录 $name")
-    return files.filter { it.extension == "json" }.onEach {
-        check(it.isFile && !Files.isSymbolicLink(it.toPath())) { "无法核验 ${it.name}" }
+    return files.filter { it.extension == "json" && !(ignoreConflicts && it.isSyncConflict) }.onEach {
+        check(!it.isSyncConflict && it.isFile && !Files.isSymbolicLink(it.toPath())) { "无法核验 ${it.name}" }
     }
 }
 
 internal fun String.checkedId(): String {
-    require(isNotBlank() && all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "无效的记录 ID" }
+    require(validRecordId) { "无效的记录 ID" }
     return this
+}
+
+/** 容错解析可以跳过异常行，写入时不能让这些行跟着归一化消失。保留旧库缺少版本 ID 的兼容路径。 */
+internal fun JSONObject.checkArtworkShape() {
+    val versions = getJSONArray("versions")
+    check(versions.length() > 0) { "稿件没有可用版本" }
+    for (i in 0 until versions.length()) {
+        val v = versions.getJSONObject(i)
+        check((v.get("blob") as? String)?.validRecordId == true) { "版本原图标识无效" }
+        if (!v.isNull("ext")) check((v.get("ext") as? String)?.let { it.isEmpty() || it.validRecordId } == true)
+    }
+    for (key in listOf("character_ids", "tag_ids", "artist_ids", "world_ids")) validateStrings(key)
+    for (key in listOf("world_id", "folder_id", "artist_id", "source_art_id")) {
+        check(isNull(key) || get(key) is String) { "$key 引用格式异常" }
+    }
+    if (!isNull("artist_prices")) getJSONObject("artist_prices")
+    if (!isNull("links")) {
+        val rows = getJSONArray("links")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            check((row.get("target_id") as? String)?.isNotBlank() == true) { "关联缺少有效目标" }
+        }
+    }
+}
+
+/** 一次批处理只枚举一次冲突副本。正式文件的原文仍在每次提交前独立核对。 */
+internal class ArtworkChecks(val root: File) {
+    /** 同步导入循环没有协程挂起点。只在本次创建期间共用目录检查，退出后恢复调用方。 */
+    fun <T> run(block: () -> T): T {
+        val prior = writeChecks.get()
+        writeChecks.set(this)
+        return try { block() } finally { writeChecks.set(prior) }
+    }
+
+    val conflicted by lazy {
+        val dir = ArtworkCommands.dir(root)
+        check(!Files.isSymbolicLink(dir.toPath()) && !Files.isSymbolicLink(dir.parentFile.toPath()))
+        if (Files.notExists(dir.toPath())) emptySet() else checkNotNull(dir.list { _, name ->
+            name.contains(".sync-conflict-", true)
+        }) { "无法核验稿件目录" }.mapTo(hashSetOf()) { it.substringBefore('.').lowercase() }
+    }
+}
+
+private val writeChecks = ThreadLocal<ArtworkChecks?>()
+internal fun artworkChecks(root: File): kotlin.coroutines.CoroutineContext =
+    writeChecks.asContextElement(ArtworkChecks(root))
+
+internal fun canWriteArtwork(root: File, id: String): Boolean = runCatching {
+    val scope = writeChecks.get() ?: ArtworkChecks(root)
+    scope.root.absoluteFile == root.absoluteFile && OperationJournal.writable(root) &&
+        id.validRecordId && id.lowercase() !in scope.conflicted
+}.getOrDefault(false)
+
+/** 回放和多步提交前再检查一次。新出现的同名冲突必须交给用户核对。 */
+internal fun checkOperationConflicts(root: File, changes: List<FileChange>) {
+    if (changes.isEmpty()) return
+    val targets = changes.mapTo(hashSetOf()) { it.path.substringBeforeLast('.').lowercase() }
+    val conflict = syncConflicts(root).firstOrNull { it.lowercase().substringBefore(".sync-conflict-") in targets }
+    check(conflict == null) { "存在同步冲突，请先核对 $conflict" }
 }
 
 internal fun checkedArt(raw: String, fileId: String? = null): Art {
     val obj = JSONObject(raw)
+    obj.checkArtworkShape()
     val art = checkNotNull(parseArt(raw)) { "稿件缺少有效版本" }
     check(obj.strOrNull("id") == art.id.checkedId() && (fileId == null || art.id == fileId)) { "稿件 ID 与文件名不符" }
     check(obj.getJSONArray("versions").length() == art.versions.size) { "稿件包含无法读取的版本" }
-    art.versions.forEach { it.blob.checkedId() }
     return art
 }
 
@@ -44,7 +114,7 @@ internal fun visitTrashRecords(
     if (Files.notExists(dir.toPath())) return
     for (file in dir.listFiles() ?: error("单版本回收记录无法读取")) {
         if (file.extension != "pending" && file.extension != "json" || file.absolutePath in skipPaths) continue
-        check(file.isFile && !Files.isSymbolicLink(file.toPath())) { "单版本记录异常" }
+        check(!file.isSyncConflict && file.isFile && !Files.isSymbolicLink(file.toPath())) { "单版本记录异常" }
         val o = JSONObject(file.readText())
         check(o.strOrNull("type") == "version") { "单版本记录无效" }
         val owner = checkNotNull(o.strOrNull("art_id")).checkedId()
@@ -92,6 +162,7 @@ internal fun checkMergeDependencies(root: File, tx: List<FileChange>) {
         if (f.nameWithoutExtension in before) continue
         check(f.nameWithoutExtension !in after) { "原稿 ID 已被占用" }
         val obj = JSONObject(f.readText())
+        obj.checkArtworkShape()
         check(obj.strOrNull("id") == f.nameWithoutExtension) { "有稿件 ID 与文件名不一致" }
         check(ArtworkCommands.readLinksFromJson(obj).none { it.targetId in moved }) {
             "预览后新增了指向来源的关联，请刷新后重试"

@@ -49,8 +49,10 @@ class FolderBook private constructor(
     private val file: File?,
     private val readOnly: Boolean,
     private var list: List<FolderEntity>,
+    internal var document: MetaDocument? = null,
 ) {
-    val writable: Boolean get() = file != null && !readOnly
+    private var persisted = list
+    val writable: Boolean get() = file != null && !readOnly && document?.valid == true
     val all: List<FolderEntity> get() = list
     val artworkFolders: List<FolderEntity> get() = list.filter { !it.isNonArt }
     val nonArtFolders: List<FolderEntity> get() = list.filter { it.isNonArt }
@@ -70,8 +72,14 @@ class FolderBook private constructor(
      * - 补齐 `"non_art:picrew"`（「捏人」）
      * 幂等：都已是最新状态时不写盘。演示库直接返回 false。
      */
-    fun ensureSystem(): Boolean = synchronized(FolderBook) {
+    fun ensureSystem(): Boolean = synchronized(this) {
         if (!writable) return@synchronized false
+        val root = file?.parentFile?.parentFile ?: return@synchronized false
+        if (OperationJournal.isBlocked(root)) return@synchronized false
+        if (document?.text == null && ArtworkCommands.dir(root).exists()) {
+            // 同步时实体表可能比稿件晚到。有未解析的归档引用时不能生成另一套 ID。
+            if (runCatching { verifiedArtworks(root).any { it.folderId != null } }.getOrDefault(true)) return@synchronized false
+        }
         var changed = false
         var cur = list.map { e ->
             when (e.system) {
@@ -186,29 +194,44 @@ class FolderBook private constructor(
     }
 
     private fun persist(): Boolean {
-        val f = file ?: return false
-        if (readOnly) return false
-        val arr = JSONArray()
-        list.forEach {
-            val obj = JSONObject().put("id", it.id).put("name", it.name)
-            if (it.system != null) obj.put("system", it.system)
-            arr.put(obj)
+        val doc = document
+        val ok = if (!writable || doc == null) false else {
+            val body = doc.json()
+            val previous = body.rowsById("folders")
+            val arr = JSONArray()
+            list.forEach { entry ->
+                val row = previous[entry.id] ?: JSONObject()
+                row.put("id", entry.id).put("name", entry.name)
+                if (entry.system != null) row.put("system", entry.system) else row.remove("system")
+                arr.put(row)
+            }
+            doc.write(body.put("version", 1).put("folders", arr))
         }
-        return writeJsonAtomic(f, JSONObject().put("version", 1).put("folders", arr))
+        if (ok) {
+            persisted = list
+            OperationJournal.onRollback(this) {
+                val fresh = load(file?.parentFile?.parentFile, readOnly)
+                list = fresh.all
+                persisted = list
+                document = fresh.document
+            }
+        } else list = persisted
+        return ok
     }
 
     companion object {
         fun load(root: File?, readOnly: Boolean = false): FolderBook {
             val f = root?.let { File(it, "meta/folders.json") } ?: return FolderBook(null, true, emptyList())
+            val doc = MetaDocument.open(f)
             val list = runCatching {
-                val arr = JSONObject(f.readText()).optJSONArray("folders") ?: return@runCatching emptyList()
+                val arr = doc.json().optJSONArray("folders") ?: return@runCatching emptyList()
                 (0 until arr.length()).mapNotNull { i ->
                     val o = arr.optJSONObject(i) ?: return@mapNotNull null
                     val name = o.strOrNull("name") ?: return@mapNotNull null
-                    FolderEntity(o.strOrNull("id") ?: newId(), name, system = o.strOrNull("system"))
+                    FolderEntity(o.getString("id"), name, system = o.strOrNull("system"))
                 }
             }.getOrDefault(emptyList())
-            return FolderBook(f, readOnly, list)
+            return FolderBook(f, readOnly, list, doc)
         }
     }
 }

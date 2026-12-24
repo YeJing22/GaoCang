@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -398,24 +399,19 @@ class CoreDataTest {
     @Test
     fun `operationJournal lastTouchedArtId falls back to previous art after undo`() = runBlocking {
         val vault = tmp.newFolder("undo_last_vault")
-        val f1 = File(vault, "meta/artworks/art1.json").apply {
-            parentFile?.mkdirs()
-            writeText("""{"id":"art1","title":"旧1","versions":[]}""")
-        }
-        val f2 = File(vault, "meta/artworks/art2.json").apply {
-            writeText("""{"id":"art2","title":"旧2","versions":[]}""")
-        }
-        OperationJournal.run(vault, "art", "改1") {
-            writeJsonAtomic(f1, JSONObject("""{"id":"art1","title":"新1","versions":[]}"""))
-        }
-        Thread.sleep(5)
-        OperationJournal.run(vault, "art", "改2") {
-            writeJsonAtomic(f2, JSONObject("""{"id":"art2","title":"新2","versions":[]}"""))
+        // 历史回放和普通写入共用数据核验，样例也要包含实际可恢复的版本。
+        for (i in 1..2) {
+            val id = "art$i"
+            val record = JSONObject("""{"id":"$id","title":"旧$i","versions":[{"id":"v$i","blob":"blob$i","ext":"png"}]}""")
+            assertTrue(ArtworkCommands.commit(vault, id, record, bumpRev = false, createOnly = true))
+            OperationJournal.run(vault, "art", "改$i") {
+                assertTrue(ArtworkCommands.commit(vault, id, record.put("title", "新$i")))
+            }
         }
         val valid = setOf("art1", "art2")
         assertEquals("art2", OperationJournal.lastTouchedArtId(vault, valid))
 
-        OperationJournal.undoLatest(vault)
+        assertNotNull(OperationJournal.undoLatest(vault))
         assertEquals("art1", OperationJournal.lastTouchedArtId(vault, valid))
     }
 
@@ -472,15 +468,15 @@ class CoreDataTest {
     @Test
     fun `similarDetector dual dHash filters degenerate, checks aspect, and avoids chaining`() {
         // 棋盘/条纹混合结构，确保 128-bit 指纹非退化
-        val hBase = SimilarDetector.DualHash(0x0F0F_3333_5555_AAAAuL.toLong(), 0x3333_5555_0F0F_C3C3uL.toLong())
-        val hNear = SimilarDetector.DualHash(hBase.h xor 0b111L, hBase.v xor 0b10L) // dist = 4
-        val hFar = SimilarDetector.DualHash(hBase.h.inv(), hBase.v.inv()) // dist = 128
-        val hFlat = SimilarDetector.DualHash(0L, 0L) // 退化纯色图
+        val hBase = SimilarCore.DualHash(0x0F0F_3333_5555_AAAAuL.toLong(), 0x3333_5555_0F0F_C3C3uL.toLong())
+        val hNear = SimilarCore.DualHash(hBase.h xor 0b111L, hBase.v xor 0b10L) // dist = 4
+        val hFar = SimilarCore.DualHash(hBase.h.inv(), hBase.v.inv()) // dist = 128
+        val hFlat = SimilarCore.DualHash(0L, 0L) // 退化纯色图
 
-        assertEquals(4, SimilarDetector.hamming(hBase, hNear))
-        assertEquals(128, SimilarDetector.hamming(hBase, hFar))
-        assertTrue(SimilarDetector.isDegenerate(hFlat))
-        assertFalse(SimilarDetector.isDegenerate(hBase))
+        assertEquals(4, SimilarCore.hamming(hBase, hNear))
+        assertEquals(128, SimilarCore.hamming(hBase, hFar))
+        assertTrue(SimilarCore.isDegenerate(hFlat))
+        assertFalse(SimilarCore.isDegenerate(hBase))
 
         fun dummy(id: String) = Art(
             id = id,
@@ -498,16 +494,16 @@ class CoreDataTest {
             versions = emptyList(),
         )
 
-        val groups = SimilarDetector.groupByHash(
+        val groups = SimilarCore.groupByHash(
             listOf(
-                SimilarDetector.Entry(dummy("a"), hBase, aspect = 0.75f),
-                SimilarDetector.Entry(dummy("b"), hNear, aspect = 0.76f),
+                SimilarCore.Entry(dummy("a"), hBase, aspect = 0.75f),
+                SimilarCore.Entry(dummy("b"), hNear, aspect = 0.76f),
                 // 同指纹但宽高比差异极大（横图 vs 竖图），应被宽高比守卫拦掉
-                SimilarDetector.Entry(dummy("wide"), hBase, aspect = 1.80f),
+                SimilarCore.Entry(dummy("wide"), hBase, aspect = 1.80f),
                 // 退化纯色图两张，不应被聚成假 100% 组
-                SimilarDetector.Entry(dummy("flat1"), hFlat, aspect = 1.0f),
-                SimilarDetector.Entry(dummy("flat2"), hFlat, aspect = 1.0f),
-                SimilarDetector.Entry(dummy("c"), hFar, aspect = 0.75f),
+                SimilarCore.Entry(dummy("flat1"), hFlat, aspect = 1.0f),
+                SimilarCore.Entry(dummy("flat2"), hFlat, aspect = 1.0f),
+                SimilarCore.Entry(dummy("c"), hFar, aspect = 0.75f),
             ),
             maxDistance = 12,
         )

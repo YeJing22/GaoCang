@@ -28,6 +28,35 @@ class MainRoutingTest {
         versions = emptyList(),
     )
 
+    @Test fun missingChosenVaultDoesNotSilentlySwitchToAnAutomaticallyDiscoveredOne() {
+        val last = temp.newFolder("saved")
+        val candidate = temp.newFolder("found")
+        assertNull(selectedVault(last.absolutePath, true) { error("must not auto-select") })
+        assertNull(selectedVault(null, false) { error("storage permission not granted") })
+        assertEquals(candidate, selectedVault(null, true) { candidate })
+        assertTrue(last.resolve("meta/artworks").mkdirs())
+        assertEquals(last, selectedVault(last.absolutePath, true) { candidate })
+    }
+
+    @Test fun routerGivesTheVisibleLayerPriorityAndLeavesLocalGuardsIntact() {
+        val home = AppRouter(0, null, null, null, reviewing = false, picking = false)
+        assertEquals(AppRouter.Layer.System, home.backLayer())
+        assertEquals(AppRouter.Layer.Pick, home.copy(picking = true).backLayer())
+        val review = home.copy(tab = 2, reviewing = true, picking = true)
+        assertEquals(AppRouter.Layer.Review, review.backLayer())
+        assertEquals(AppRouter.Layer.Home, review.copy(reviewing = false).backLayer())
+        val folder = FolderSnap("folder", false, "opened", GridSession())
+        assertEquals(AppRouter.Layer.FolderDetail, review.copy(folder = folder).backLayer())
+        assertEquals(AppRouter.Layer.Folder, review.copy(folder = folder.copy(openArtId = null)).backLayer())
+        for (screen in listOf(OverlaySnap.Similar, OverlaySnap.Media, OverlaySnap.Detail("a"),
+                OverlaySnap.LinkPicker(listOf("held")), OverlaySnap.Assign(emptyList()), OverlaySnap.Edit("b"))) {
+            val route = review.copy(overlay = screen, folder = folder)
+            assertTrue(route.overlayOpen)
+            assertEquals(AppRouter.Layer.Screen, route.backLayer())
+            assertEquals(AppRouter.Layer.Dialog, route.copy(dialog = AppRouter.Dialog.Delete).backLayer())
+        }
+    }
+
     @Test fun homeScopeRespectsExplicitArtworkOverrideAndKeepsShowcaseDefault() {
         val comm = art("c1", ArtKind.Artwork)
         val starSub = art("s1", ArtKind.NonArt, starred = true)

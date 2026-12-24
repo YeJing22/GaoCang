@@ -119,6 +119,7 @@ private fun RoleTile(role: Role, tax: Taxonomy, f: Filter, click: () -> Unit) {
 @Composable
 fun SearchScreen(
     filter: Filter,
+    galleryScope: GalleryScope,
     onFilter: (Filter) -> Unit,
     onPage: (Int) -> Unit,
     onReset: () -> Unit,
@@ -211,7 +212,7 @@ fun SearchScreen(
                 onOpenFilter()
             }
         }
-        SearchCriteria(filter, tax, artists, folders, scopeLabel, onClearScope, selectedColorId, onSelectColor, onFilter)
+        SearchCriteria(filter, galleryScope, tax, artists, folders, scopeLabel, onClearScope, selectedColorId, onSelectColor, onFilter)
         if (preview) {
             if (query.isNotBlank()) {
                 Row(
@@ -428,6 +429,7 @@ fun SearchScreen(
 @Composable
 private fun SearchCriteria(
     f: Filter,
+    galleryScope: GalleryScope,
     tax: Taxonomy,
     artists: ArtistBook,
     folders: FolderBook,
@@ -437,23 +439,17 @@ private fun SearchCriteria(
     setColor: (String?) -> Unit,
     update: (Filter) -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box {
-            StudioChoice(f.kind.label + " ▾", true) { menu = true }
-            androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Ink) {
-                listOf(KindFilter.Artwork, KindFilter.Showcase, KindFilter.NonArt, KindFilter.All).forEach { kind ->
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = {
-                            Text(if (kind == KindFilter.Showcase) "展厅 · 稿件与星标副库" else kind.label)
-                        },
-                        onClick = {
-                            menu = false
-                            update(f.copy(kind = kind))
-                        },
-                    )
+        val label = if (f.hasExplicitKind) f.kind.label else galleryScope.label
+        RoleSelector(label, Modifier.widthIn(max = 94.dp), active = f.hasExplicitKind,
+            description = "搜索范围，$label", width = 228.dp) {
+            listOf(RoleOption("跟随图库 · ${galleryScope.label}", !f.hasExplicitKind) { update(f.chooseKind(null)) }) +
+                listOf(KindFilter.Artwork, KindFilter.Showcase, KindFilter.NonArt, KindFilter.All).map { kind ->
+                    RoleOption(kind.label, f.hasExplicitKind && f.kind == kind,
+                        detail = if (kind == KindFilter.Showcase) "稿件与星标副库" else null) {
+                        update(f.chooseKind(kind))
+                    }
                 }
-            }
         }
         CriteriaStrip(
             f,
@@ -465,6 +461,7 @@ private fun SearchCriteria(
             update,
             modifier = Modifier.weight(1f).padding(start = 6.dp),
             showQuery = false,
+            showKind = false,
         ) {
             if (scope != null && clearScope != null) StudioChoice("$scope ×", true, onClick = clearScope)
         }

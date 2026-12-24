@@ -84,6 +84,8 @@ internal fun StatsScreen(
     columns: Int,
     hidePrices: Boolean = LocalHidePrices.current,
     asTopTab: Boolean = false,
+    restoreIds: Set<String>? = null,
+    onRestored: () -> Unit = {},
     isTopActive: Boolean = true,
     onToggleHidePrices: () -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -95,7 +97,7 @@ internal fun StatsScreen(
     onExport: ((List<Art>) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
-    val index = remember(arts) { ReviewIndex(arts) }
+    val index = rememberArtworkIndex(arts).review
     val current = state.period ?: index.initialPeriod
     LaunchedEffect(index) { if (state.period == null) state.period = index.initialPeriod }
     val drill = state.drill
@@ -116,6 +118,8 @@ internal fun StatsScreen(
             lib = lib,
             columns = columns,
             hidden = hidePrices,
+            restoreIds = restoreIds,
+            onRestored = onRestored,
             isTopActive = isTopActive,
             back = ::back,
             toggle = onToggleHidePrices,
@@ -483,6 +487,8 @@ private fun ReviewGallery(
     lib: Library,
     columns: Int,
     hidden: Boolean,
+    restoreIds: Set<String>?,
+    onRestored: () -> Unit,
     isTopActive: Boolean,
     back: () -> Unit,
     toggle: () -> Unit,
@@ -505,7 +511,15 @@ private fun ReviewGallery(
 
     LaunchedEffect(drill) { drag.disableSelectionMode() }
     LaunchedEffect(list) { drag.reconcile(list) }
-    LaunchedEffect(drill, list) {
+    LaunchedEffect(drill, restoreIds, isTopActive) {
+        if (!isTopActive) return@LaunchedEffect
+        val ids = restoreIds ?: return@LaunchedEffect
+        val remaining = list.filter { it.id in ids }
+        if (remaining.isEmpty()) drag.disableSelectionMode() else drag.updateSelected(remaining)
+        onRestored()
+    }
+    LaunchedEffect(drill, list, isTopActive) {
+        if (!isTopActive) return@LaunchedEffect
         drill.session.returnPosition(list)?.let { (index, offset) -> gridState.scrollToItem(index, offset) }
         drill.session.finish()
     }
