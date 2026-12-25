@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,6 +36,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -49,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import com.yejing.artvault.checkForbiddenScanSource
 import org.jetbrains.skia.Image
 import java.awt.datatransfer.DataFlavor
 import java.awt.dnd.DnDConstants
@@ -77,24 +79,14 @@ fun main() = application {
         }.getOrNull()
     }
 
-    val hasModalOpen: Boolean =
-        state.pendingImportFiles != null ||
-            state.pendingScanFolder != null ||
-            state.showVersionManagerFor != null ||
-            state.showMergeDialog ||
-            state.showLinkDialogFor != null ||
-            state.showLinkPairFor != null ||
-            state.showDeleteConfirmFor != null ||
-            state.activeRoleDetailId != null ||
-            state.showCommandPalette ||
-            state.showAdvancedFilterDialog ||
-            state.scopingTagGroupId != null ||
-            state.pendingConfirm != null ||
-            state.expandedVersionsArtId != null ||
-            state.posterTarget != null
+    val hasModalOpen = state.hasModalOpen
 
     Window(
         onCloseRequest = {
+            if (state.writing) {
+                state.showToast("正在保存，请稍后再关闭")
+                return@Window
+            }
             prefs.windowWidth = windowState.size.width.value.toInt()
             prefs.windowHeight = windowState.size.height.value.toInt()
             exitApplication()
@@ -103,19 +95,20 @@ fun main() = application {
         title = state.root?.let { "稿仓 GaoCang · ${it.name}" } ?: "稿仓 GaoCang · 桌面版",
         icon = appIcon,
         onPreviewKeyEvent = { ev ->
+            if (state.busyText != null) return@Window true
             if (ev.type != KeyEventType.KeyDown) return@Window false
             val ctrl = ev.isCtrlPressed
             val shift = ev.isShiftPressed
             val typing = DesktopTextFocusTracker.isEditingText
 
             when {
-                // Ctrl+K 快速跳转命令面板（任何状态下可用）
-                ctrl && ev.key == Key.K && state.root != null -> {
+                // 不让全局命令覆盖正在输入的弹窗或灯箱。
+                ctrl && ev.key == Key.K && (state.workspaceReady || state.showCommandPalette) -> {
                     state.showCommandPalette = !state.showCommandPalette
                     true
                 }
                 // Ctrl+T 新建画布工作台标签页
-                ctrl && ev.key == Key.T && state.root != null && !hasModalOpen -> {
+                ctrl && ev.key == Key.T && state.root != null && !hasModalOpen && state.lightboxArtId == null && state.dualComparePair == null -> {
                     state.openNewGalleryTab()
                     true
                 }
@@ -127,16 +120,16 @@ fun main() = application {
                     true
                 }
                 // Ctrl+Tab / Ctrl+Shift+Tab 轮切工作台标签页
-                ctrl && ev.key == Key.Tab && state.root != null && !hasModalOpen -> {
+                ctrl && ev.key == Key.Tab && state.root != null && !hasModalOpen && state.lightboxArtId == null && state.dualComparePair == null -> {
                     state.cycleTab(if (shift) -1 else 1)
                     true
                 }
                 // Ctrl+F 聚焦搜索框
-                ctrl && ev.key == Key.F && state.root != null -> {
+                ctrl && ev.key == Key.F && state.root != null && !hasModalOpen && state.lightboxArtId == null && state.dualComparePair == null -> {
                     if (!state.nav.isGridWorkspace) {
                         state.nav = DesktopNav.Gallery
                     }
-                    runCatching { searchFocusRequester.requestFocus() }
+                    state.activeTab.focusSearch = true
                     true
                 }
                 // 非输入框聚焦时：Ctrl+A 全选当前筛选结果
@@ -145,34 +138,38 @@ fun main() = application {
                     true
                 }
                 // 非输入框聚焦时：Ctrl+C 复制选中稿件带干净文件名的原图到系统剪贴板（微信/QQ/PS/资源管理器可直接粘贴）
-                !typing && ctrl && ev.key == Key.C && state.nav.isGridWorkspace && !hasModalOpen && state.selectedIds.isNotEmpty() -> {
-                    val picked = state.arts.filter { it.id in state.selectedIds }
-                    val n = DesktopOsActions.copyArtsToClipboard(picked, state.lib)
-                    if (n > 0) state.showToast("已复制 $n 个原图文件到剪贴板（可直接 Ctrl+V 发至微信/QQ/PS）")
+                !typing && ctrl && ev.key == Key.C && !hasModalOpen && state.lightboxArt != null -> {
+                    state.lightboxArt?.let { art ->
+                        art.versions.getOrNull(state.lightboxVersionIdx)?.let { state.copyOriginals(listOf(art), it) }
+                    }
+                    true
+                }
+                !typing && ctrl && ev.key == Key.C && state.nav.isGridWorkspace && !hasModalOpen &&
+                    state.dualComparePair == null && state.selectedIds.isNotEmpty() -> {
+                    state.copyOriginals(state.arts.filter { it.id in state.selectedIds })
                     true
                 }
                 // 非输入框聚焦时：Ctrl+V 粘贴剪贴板图片入库
-                !typing && ctrl && ev.key == Key.V && state.root != null && !hasModalOpen -> {
+                !typing && ctrl && ev.key == Key.V && state.workspaceReady -> {
                     val files = DesktopOsActions.readClipboardImportFiles()
                     if (files.isNotEmpty()) {
-                        state.pendingImportFiles = files
+                        state.beginImport(files)
                         true
                     } else false
                 }
                 // 非输入框聚焦时：Ctrl+Z 撤销 / Ctrl+Y 重做
-                !typing && ctrl && !shift && ev.key == Key.Z -> {
+                !typing && !hasModalOpen && !state.writing && ctrl && !shift && ev.key == Key.Z -> {
                     state.undoLatest()
                     true
                 }
-                !typing && ((ctrl && ev.key == Key.Y) || (ctrl && shift && ev.key == Key.Z)) -> {
+                !typing && !hasModalOpen && !state.writing && ((ctrl && ev.key == Key.Y) || (ctrl && shift && ev.key == Key.Z)) -> {
                     state.redoLatest()
                     true
                 }
                 // Ctrl+Shift+R 在资源管理器中定位原图
-                ctrl && shift && ev.key == Key.R -> {
-                    val art = state.focusedArt
-                    val f = art?.primary?.let { state.lib?.image(it) }
-                    if (f != null) DesktopOsActions.revealInExplorer(f)
+                !typing && ctrl && shift && ev.key == Key.R && !hasModalOpen && state.dualComparePair == null -> {
+                    val art = state.lightboxArt
+                    state.revealOriginal(if (art != null) art.versions.getOrNull(state.lightboxVersionIdx) else state.focusedArt?.primary)
                     true
                 }
                 // Esc：优先关闭最上层弹窗 / 面板 / 灯箱；多选模式下绝不误清已选内容
@@ -184,16 +181,20 @@ fun main() = application {
                         state.showMergeDialog -> { state.closeMergeDialog(); true }
                         state.showLinkPairFor != null -> { state.showLinkPairFor = null; true }
                         state.showLinkDialogFor != null -> { state.showLinkDialogFor = null; true }
-                        state.showAdvancedFilterDialog -> { state.showAdvancedFilterDialog = false; true }
+                        state.showAdvancedFilterDialog -> { state.closeAdvancedFilter(); true }
                         state.scopingTagGroupId != null -> { state.scopingTagGroupId = null; true }
+                        state.pendingImportReceipt != null -> { state.pendingImportReceipt = null; true }
                         state.pendingImportFiles != null -> { state.pendingImportFiles = null; true }
                         state.pendingScanFolder != null -> { state.pendingScanFolder = null; true }
                         state.activeRoleDetailId != null -> { state.activeRoleDetailId = null; true }
-                        state.posterTarget != null -> { state.posterTarget = null; true }
                         state.expandedVersionsArtId != null -> { state.expandedVersionsArtId = null; true }
                         state.showCommandPalette -> { state.showCommandPalette = false; true }
                         state.dualComparePair != null -> { state.dualComparePair = null; true }
                         state.lightboxArtId != null -> { state.lightboxArtId = null; true }
+                        state.nav == DesktopNav.Stats && state.activeTab.review.focus != null -> {
+                            state.activeTab.review.focus = null
+                            true
+                        }
                         state.isMultiSelectLocked -> {
                             state.requestExitMultiSelect()
                             true
@@ -203,8 +204,8 @@ fun main() = application {
                     }
                 }
                 // 灯箱内专用快捷键：← → 翻稿，↑ ↓ / 1..9 切版本，Space 关闭，S 星标
-                !typing && state.lightboxArtId != null -> {
-                    val art = state.arts.firstOrNull { it.id == state.lightboxArtId }
+                !typing && !hasModalOpen && state.lightboxArtId != null -> {
+                    val art = state.lightboxArt
                     when (ev.key) {
                         Key.Spacebar -> { state.lightboxArtId = null; true }
                         Key.DirectionLeft -> { state.navigateLightbox(-1); true }
@@ -287,45 +288,31 @@ fun main() = application {
         DisposableEffect(window) {
             val dropTarget = DropTarget(window.contentPane, object : DropTargetAdapter() {
                 override fun drop(dtde: DropTargetDropEvent) {
-                    runCatching {
-                        dtde.acceptDrop(DnDConstants.ACTION_COPY)
-                        val t = dtde.transferable
-                        if (t.isDataFlavorSupported(DataFlavor.javaFileListFlavor) && state.root != null) {
-                            @Suppress("UNCHECKED_CAST")
-                            val raw = (t.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>).orEmpty()
-                            val dirs = raw.filter { it.isDirectory }
-                            val imgs = raw.filter(DesktopOsActions::isSupportedImage)
-                            when {
-                                dirs.size == 1 && imgs.isEmpty() -> {
-                                    val dir = dirs.first()
-                                    val blockMsg = checkForbiddenScanSource(dir, state.root)
-                                    if (blockMsg != null) {
-                                        state.showToast(blockMsg)
-                                    } else {
-                                        state.pendingScanFolder = dir
-                                    }
-                                }
-                                else -> {
-                                    val allImgs = imgs + dirs.flatMap { d ->
-                                        d.walkTopDown().maxDepth(4).filter(DesktopOsActions::isSupportedImage).toList()
-                                    }
-                                    if (allImgs.isNotEmpty()) {
-                                        state.pendingImportFiles = allImgs
-                                    }
-                                }
-                            }
-                        }
-                        dtde.dropComplete(true)
+                    if (!state.workspaceReady || !dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                        dtde.rejectDrop()
+                        return
                     }
+                    dtde.acceptDrop(DnDConstants.ACTION_COPY)
+                    val accepted = runCatching {
+                        val raw = dtde.transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>
+                        val files = raw.orEmpty().filterIsInstance<File>()
+                        state.beginImport(files)
+                        files.isNotEmpty()
+                    }.getOrDefault(false)
+                    dtde.dropComplete(accepted)
                 }
             })
             val dragRecognizers = DesktopOsActions.attachExternalFileDragSource(
                 rootComponent = window.contentPane,
                 shouldStartOsDrag = { isAltDown ->
-                    if ((isAltDown || state.externalDragHandleArmed) && state.root != null && state.selectedIds.isNotEmpty()) {
+                    if ((isAltDown || state.externalDragHandleArmed) && state.root != null && state.dualComparePair == null &&
+                        !state.hasModalOpen && state.busyText == null) {
                         state.externalDragHandleArmed = false
-                        val picked = state.arts.filter { it.id in state.selectedIds }
-                        DesktopOsActions.prepareNamedExportFiles(picked, state.lib)
+                        val art = state.lightboxArt
+                        if (art == null) {
+                            val picked = state.arts.filter { it.id in state.selectedIds }
+                            DesktopOsActions.prepareNamedExportFiles(picked, state.lib)
+                        } else DesktopOsActions.prepareNamedExportFiles(listOf(art), state.lib, art.versions.getOrNull(state.lightboxVersionIdx))
                     } else emptyList()
                 },
                 onDragStarted = { count ->
@@ -372,7 +359,7 @@ fun main() = application {
 }
 
 @Composable
-private fun DesktopRootContent(
+internal fun DesktopRootContent(
     state: DesktopVaultState,
     searchFocusRequester: FocusRequester,
 ) {
@@ -415,14 +402,17 @@ private fun DesktopRootContent(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DesktopWorkspaceTabBar(state)
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        // 检查器叠在完整画布上。只有浮动工具栏需要避让，不能参与网格测量。
+                        val inspectorWidth = state.inspectorWidthDp.dp
+                        val controlsInset = if (showInspector && isGridMode && maxWidth >= inspectorWidth + 360.dp)
+                            inspectorWidth + 24.dp else 0.dp
                         key(state.activeTabId) {
                             when (state.nav) {
                                 DesktopNav.Gallery, DesktopNav.ToClean, DesktopNav.Starred ->
-                                    DesktopGridPane(state, searchFocusRequester)
+                                    DesktopGridPane(state, searchFocusRequester, controlsInset = controlsInset)
                                 DesktopNav.OrderMatcher -> DesktopOrderMatcherView(state)
                                 DesktopNav.Worlds -> DesktopWorldsRolesView(state)
-                                DesktopNav.RoleGraph -> DesktopRoleGraphView(state)
                                 DesktopNav.Artists -> DesktopArtistsView(state)
                                 DesktopNav.Tags -> DesktopTagsView(state)
                                 DesktopNav.Folders -> DesktopFoldersView(state)
@@ -435,7 +425,7 @@ private fun DesktopRootContent(
                             }
                         }
 
-                        // 右侧液态玻璃浮层检查器：悬浮于主画布右侧上方，展开/收起绝不挤压重排中央网格，保留左缘拖拽调宽
+                        // 右侧检查器保留原有左缘拖拽调宽。
                         if (showInspector) {
                             Row(
                                 modifier = Modifier
@@ -449,7 +439,7 @@ private fun DesktopRootContent(
                                     onDeltaDp = { state.updateInspectorWidth(it, persist = false) },
                                     onDragFinished = { state.updateInspectorWidth(0f, persist = true) },
                                 )
-                                DesktopInspectorPane(state, modifier = Modifier.width(state.inspectorWidthDp.dp))
+                                DesktopInspectorPane(state, modifier = Modifier.width(inspectorWidth))
                             }
                         }
                     }
@@ -474,15 +464,6 @@ private fun DesktopRootContent(
                 )
             }
         }
-        state.posterTarget?.let { (pArts, pFilter) ->
-            DesktopPosterOverlay(
-                arts = pArts,
-                filter = pFilter,
-                state = state,
-                onDismiss = { state.posterTarget = null },
-            )
-        }
-
         // Pixcall 风格跨栏拖拽归档悬浮叠卡指示器（L2 玻璃胶囊）
         if (state.draggingArtIds.isNotEmpty()) {
             val target = state.hoveredDropTarget
@@ -511,6 +492,9 @@ private fun DesktopRootContent(
         // 模态弹窗
         state.pendingImportFiles?.let { files ->
             DesktopImportDialog(state, files) { state.pendingImportFiles = null }
+        }
+        state.pendingImportReceipt?.let { receipt ->
+            DesktopReceiptDialog(receipt, state.hidePrices) { state.pendingImportReceipt = null }
         }
         state.pendingScanFolder?.let { srcDir ->
             DesktopFolderScanDialog(state, srcDir) { state.pendingScanFolder = null }
@@ -541,7 +525,7 @@ private fun DesktopRootContent(
             DesktopCommandPaletteDialog(state) { state.showCommandPalette = false }
         }
         if (state.showAdvancedFilterDialog) {
-            DesktopAdvancedFilterDialog(state) { state.showAdvancedFilterDialog = false }
+            DesktopAdvancedFilterDialog(state) { state.closeAdvancedFilter() }
         }
         state.scopingTagGroupId?.let { gid ->
             val grp = state.tags.groupById(gid)
@@ -595,7 +579,7 @@ private fun DesktopRootContent(
         // 批量忙碌遮罩
         state.busyText?.let { msg ->
             Box(
-                modifier = Modifier.fillMaxSize().background(Scrim),
+                modifier = Modifier.fillMaxSize().background(Scrim).pointerInput(Unit) { detectTapGestures {} },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(

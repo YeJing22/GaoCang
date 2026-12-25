@@ -141,9 +141,8 @@ fun EditScreen(
             (if (isArtwork) draft?.price?.toString() else null) ?: (art.priceTotal?.toString() ?: "")
         )
     }
-    // 初值只算一次：快照和 state 必须用同一个字符串，否则 receivedAt 为空时
-    // 两次 Dates.now() 差一秒，一进页面就被判成"已改动"
-    val date0 = remember(art.id) { art.receivedAt ?: Dates.now() }
+    // 缺日期时只在日历中定位到今天。补画师或其他资料不应顺手消除「待矫时」。
+    val date0 = remember(art.id) { art.receivedAt.orEmpty() }
     var date by remember(art.id) { mutableStateOf(draft?.receivedAt ?: date0) }
     var showDatePicker by remember(art.id) { mutableStateOf(initialGap == Gap.NoTime && art.receivedAt.isNullOrBlank()) }
     /** 用户有没有手动改过日期。没改过就继承原来的「推断」标记 */
@@ -195,6 +194,63 @@ fun EditScreen(
         date = date,
         tagStr = tagStr,
     ) != snap0 || (dateTouched && art.dateGuessed))
+    fun saveChanges(convert: Boolean = false, target: FolderEntity? = null) {
+        if (busy) return
+        val saveDraft = !convert || dirty
+        val form = ImportForm(
+            worldId = worldId,
+            folderId = folderId,
+            roleIds = roleIds,
+            title = title,
+            artist = if (!selfMade) artistList.firstOrNull().orEmpty() else "",
+            artists = if (!selfMade) artistList else emptyList(),
+            artistPrices = if (isArtwork && !selfMade) curShareMap else emptyMap(),
+            selfMade = selfMade,
+            platform = if (isArtwork) platform else "",
+            note = note,
+            priceTotal = if (isArtwork) price.trim().toLongOrNull() else null,
+            receivedAt = date.trim(),
+            dateGuessed = if (dateTouched) false else art.dateGuessed,
+            tags = tagList(tagStr).distinct(),
+            kind = art.kind,
+        )
+        busy = true
+        err = null
+        scope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = form.title.ifBlank { art.title.ifBlank { "未命名" } }
+                    val action = when {
+                        !convert -> "编辑"
+                        isArtwork -> "转为非稿件"
+                        else -> "转为普通稿件"
+                    }
+                    OperationJournal.run(root, if (convert) "convert" else "edit", "$action：$name") {
+                        // 编辑与转换共用一步历史。转换失败也必须退回保存前的实体、价格和原稿。
+                        val expected = if (saveDraft) {
+                            val outcome = updateArtworkOutcome(root, art.id, form, artists, tags, tax, expected = baseline)
+                            check(outcome.ok) { outcome.error ?: "未能保存修改" }
+                            checkNotNull(outcome.saved)
+                        } else baseline
+                        if (convert) {
+                            val ok = if (isArtwork) {
+                                ArtworkCommands.convertToNonArt(root, art.id, checkNotNull(target).id, tax, expected, target)
+                            } else {
+                                ArtworkCommands.convertToArtwork(root, art.id, null, tax, expected)
+                            }
+                            check(ok) { "转换未完成，请核对稿件和目标文件夹是否已变化" }
+                        }
+                    }
+                }.exceptionOrNull()
+            }
+            busy = false
+            if (failure == null) {
+                if (convert) toast(ctx, if (isArtwork) "已转为非稿件" else "已转为普通稿件")
+                onSaved()
+            } else err = failure.message?.takeIf { it.isNotBlank() } ?: "未能保存，请检查目录权限"
+        }
+    }
+
     var askDiscard by remember(art.id) { mutableStateOf(false) }
 
     // 有改动才接管返回键。**必须放进 if 重新注册**（AGENTS 铁律）：
@@ -276,15 +332,15 @@ fun EditScreen(
                 Field(title, { title = it }, "留空则显示为「未命名」",
                     modifier = if (initialGap == Gap.NoTitle) Modifier.focusRequester(gapFocus) else Modifier)
 
+                val artistSummary = when {
+                    selfMade -> "自制"
+                    artistList.isEmpty() -> ""
+                    else -> artistList.joinToString(" / ")
+                }
                 if (isArtwork) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
                             Label(if (artistList.size >= 2 && !selfMade) "画师（合作 ${artistList.size} 人）" else "画师")
-                            val artistSummary = when {
-                                selfMade -> "自制"
-                                artistList.isEmpty() -> ""
-                                else -> artistList.joinToString(" / ")
-                            }
                             ArtistField(artistSummary, "选填（可多选合作）") { showArtistPicker = true }
                         }
                         Column(Modifier.weight(1f)) {
@@ -292,6 +348,9 @@ fun EditScreen(
                             Field(platform, { platform = it }, "米画师 / 微博…")
                         }
                     }
+                } else {
+                    Label(if (artistList.size >= 2 && !selfMade) "画师（选填 · 合作 ${artistList.size} 人）" else "画师（选填）")
+                    ArtistField(artistSummary, "留空则详情页自动隐藏") { showArtistPicker = true }
                 }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -301,13 +360,13 @@ fun EditScreen(
                             Field(price, { price = it.filter(Char::isDigit) }, "选填", KeyboardType.Number,
                                 modifier = if (initialGap == Gap.NoPrice) Modifier.focusRequester(gapFocus) else Modifier)
                         } else {
-                            NonArtCategory(nonArtFolders, folderId) { folderId = it }
+                            NonArtCategory(nonArtFolders, folderId, initiallyOpen = initialGap == Gap.NoFolder) { folderId = it }
                         }
                     }
                     Column(Modifier.weight(1f)) {
                         Label("收稿时间")
                         DateField(date) { showDatePicker = true }
-                        if (!dateTouched && art.dateGuessed) {
+                        if (!dateTouched && art.dateGuessed && date.isNotBlank()) {
                             Spacer(Modifier.height(5.dp))
                             // 猜对了也要能确认：以前只有"改一下日期"才算确认，
                             // 于是推断正确的稿永远挂在「待矫时」里（2026-11-22 用户报的）。
@@ -403,76 +462,21 @@ fun EditScreen(
                     Text("›", style = T.titleSm, color = Muted)
                 }
 
-                err?.let {
-                    Spacer(Modifier.height(Space.m))
-                    Text(
-                        it,
-                        style = T.label,
-                        color = Warn,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WarnC)
-                            .padding(13.dp),
-                    )
-                }
                 Spacer(Modifier.height(28.dp))
             }
 
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Ink.copy(alpha = 0.95f), Ink))
-                    )
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Ink.copy(alpha = 0.95f), Ink)))
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                PrimaryButton(
-                    text = "保存修改",
-                    loading = busy,
-                    onClick = {
-                        busy = true
-                        err = null
-                        val form = ImportForm(
-                            worldId = worldId,
-                            folderId = folderId,
-                            roleIds = roleIds,
-                            title = title,
-                            artist = if (isArtwork && !selfMade) artistList.firstOrNull().orEmpty() else "",
-                            artists = if (isArtwork && !selfMade) artistList else emptyList(),
-                            artistPrices = if (isArtwork && !selfMade) curShareMap else emptyMap(),
-                            selfMade = if (isArtwork) selfMade else false,
-                            platform = if (isArtwork) platform else "",
-                            note = note,
-                            priceTotal = if (isArtwork) price.trim().toLongOrNull() else null,
-                            receivedAt = date.trim().ifBlank { Dates.now() },
-                            dateGuessed = if (dateTouched) false else art.dateGuessed,
-                            tags = tagList(tagStr).distinct(),
-                            kind = art.kind,
-                        )
-                        scope.launch {
-                            // 画师/标签名在 updateArtwork 里 ensure 成 id。
-                            // 在这里改画师 = 「这一稿换成另一个人」，真改名去画师页
-                            //（只改实体，旧名进别名）——两种意图从此分开了。
-                            val ok = withContext(Dispatchers.IO) {
-                                // 进操作历史：以前改单条撤不回来，只有批量赋值才记。
-                                // 命令层不用动 —— writeJsonAtomic 的录制已经挂在 journal 上了。
-                                runCatching {
-                                    OperationJournal.run(
-                                        root,
-                                        "edit",
-                                        "编辑：${form.title.ifBlank { art.title.ifBlank { "未命名" } }}",
-                                    ) {
-                                        updateArtwork(root, art.id, form, artists, tags, tax, expected = baseline)
-                                    }
-                                }.getOrElse { false }
-                            }
-                            busy = false
-                            if (ok) onSaved() else err = "未保存。请检查稿件或分类是否已变化，以及目录是否可写。"
-                        }
-                    },
-                )
+                err?.let {
+                    Text(it, style = T.label, color = Warn,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(WarnC).padding(12.dp))
+                }
+                PrimaryButton(text = "保存修改", loading = busy, onClick = { saveChanges() })
             }
         }
     }
@@ -551,11 +555,12 @@ fun EditScreen(
             title = { Text(if (isArtwork) "转为非稿件？" else "转为普通稿件？", style = T.titleSm, color = Paper) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (dirty) Text("同时保存本页修改，归档以转换后的目录为准。", style = T.bodySm, color = OnMid)
                     if (isArtwork) {
                         Text(
                             buildString {
-                                append("选择要归入的非稿件二级分类，保留世界观、角色、标签、备注、时间与关联；不再计入花费统计。")
-                                art.priceTotal?.let { p -> append("\n\n该稿原记有 ¥$p，转换后价格将清空（可在操作历史中撤销恢复）。") }
+                                append("选择要归入的副库分类，保留世界观、角色、画师、标签、备注、时间与关联；不再计入花费统计。")
+                                if (art.priceTotal != null || price.isNotBlank()) append("\n\n转换会清空价格、分账及平台，可在操作历史中整步撤销。")
                             },
                             style = T.bodySm,
                             color = OnMid,
@@ -563,7 +568,7 @@ fun EditScreen(
                         NonArtCategory(nonArtFolders, pickedTarget) { pickedTarget = it }
                     } else {
                         Text(
-                            "会移出非稿件分类（归入普通稿件的「未分类」），保留世界观、角色、标签、备注、时间与关联。",
+                            "会移出非稿件分类（归入普通稿件的「未分类」），保留世界观、角色、画师、标签、备注、时间与关联。",
                             style = T.bodySm,
                             color = OnMid,
                         )
@@ -574,42 +579,12 @@ fun EditScreen(
                 TextButton(
                     onClick = {
                         askConvertKind = false
-                        busy = true
-                        err = null
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    if (isArtwork) {
-                                        val fid = pickedTarget ?: return@runCatching false
-                                        val fname = folders.byId(fid)?.name ?: "非稿件"
-                                        OperationJournal.run(
-                                            root,
-                                            "convert",
-                                            "转为非稿件（$fname）：${art.title.ifBlank { "未命名" }}",
-                                        ) {
-                                            ArtworkCommands.convertToNonArt(root, art.id, fid, tax)
-                                        }
-                                    } else {
-                                        OperationJournal.run(
-                                            root,
-                                            "convert",
-                                            "转为普通稿件：${art.title.ifBlank { "未命名" }}",
-                                        ) {
-                                            ArtworkCommands.convertToArtwork(root, art.id, null, tax)
-                                        }
-                                    }
-                                }.getOrElse { false }
-                            }
-                            busy = false
-                            if (ok) {
-                                toast(ctx, if (isArtwork) "已转为非稿件" else "已转为普通稿件")
-                                onSaved()
-                            } else {
-                                err = "转换失败，请检查库目录是否可写"
-                            }
-                        }
+                        saveChanges(convert = true, target = pickedTarget?.let(folders::byId))
                     },
-                ) { Text(if (isArtwork) "确认转换" else "转为稿件", style = T.body, color = Accent) }
+                    enabled = !busy && (!isArtwork || pickedTarget != null),
+                ) {
+                    Text(if (dirty) "保存并转换" else if (isArtwork) "确认转换" else "转为稿件", style = T.body, color = Accent)
+                }
             },
             dismissButton = {
                 TextButton(onClick = { askConvertKind = false }) {

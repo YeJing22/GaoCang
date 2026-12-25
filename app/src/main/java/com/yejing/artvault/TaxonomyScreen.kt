@@ -340,7 +340,7 @@ fun TaxonomyScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 118.dp + navBottom,
+                    bottom = com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 40.dp + navBottom,
                 ),
                 verticalArrangement = Arrangement.spacedBy(Space.m),
                 modifier = Modifier.fillMaxSize(),
@@ -575,33 +575,32 @@ fun TaxonomyScreen(
                                                     ) {
                                                         GIcon(GI.More, Muted, size = 15.dp)
                                                     }
-                                                    DropdownMenu(
+                                                    AppDropdownMenu(
                                                         expanded = gMenu,
                                                         onDismissRequest = { gMenu = false },
-                                                        containerColor = CHigh,
                                                     ) {
-                                                        DropdownMenuItem(
+                                                        AppDropdownMenuItem(
                                                             text = { Text("管理组内标签", style = T.bodySm, color = Accent) },
                                                             onClick = {
                                                                 gMenu = false
                                                                 managingTagGroup = grp
                                                             },
                                                         )
-                                                        DropdownMenuItem(
+                                                        AppDropdownMenuItem(
                                                             text = { Text("适用角色范围", style = T.bodySm, color = Paper) },
                                                             onClick = {
                                                                 gMenu = false
                                                                 scopingTagGroup = grp
                                                             },
                                                         )
-                                                        DropdownMenuItem(
+                                                        AppDropdownMenuItem(
                                                             text = { Text("重命名分组", style = T.bodySm, color = Paper) },
                                                             onClick = {
                                                                 gMenu = false
                                                                 renamingTagGroup = grp
                                                             },
                                                         )
-                                                        DropdownMenuItem(
+                                                        AppDropdownMenuItem(
                                                             text = { Text("删除分组", style = T.bodySm, color = Warn) },
                                                             onClick = {
                                                                 gMenu = false
@@ -888,10 +887,10 @@ fun TaxonomyScreen(
     }
 
     deletingArtist?.let { a ->
-        val works = artistCounts[a.id] ?: 0
+        val affected = remember(arts, a.id) { arts.filter { a.id in it.allArtistIds } }
         EntityDeleteDialog(
             title = "删除画师「${a.name}」？",
-            detail = "将从 $works 件稿件中移除该画师，保留其他合作画师",
+            detail = EntityCommands.artistDeletionSummary(affected, a.id, LocalHidePrices.current),
             onDismiss = { deletingArtist = null },
             onConfirm = {
                 deletingArtist = null
@@ -904,7 +903,7 @@ fun TaxonomyScreen(
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         try {
                             val n = OperationJournal.run(r, "entity", "删除画师「${a.name}」") {
-                                EntityCommands.deleteArtist(r, artists, a.id)
+                                EntityCommands.deleteArtist(r, artists, a.id, affected)
                             }
                             if (artists.byId(a.id) != null) {
                                 toast(ctx, "删除失败，检查库目录是否可写")
@@ -921,20 +920,19 @@ fun TaxonomyScreen(
         )
     }
 
-    renamingTag?.let { t ->
-        TextPromptDialog(
-            title = "重命名标签",
-            hint = "标签名（不带 #）",
-            initial = t.name,
-            onDismiss = { renamingTag = null },
-            onConfirm = { nm ->
-                if (nm == t.name || tags.rename(t.id, nm)) {
-                    renamingTag = null
-                    if (nm != t.name) onChanged()
-                } else toast(ctx, "改名未保存，请检查名称或同步状态")
-            },
-        )
-    }
+    TextPromptSheet(
+        target = renamingTag,
+        title = { "重命名标签" },
+        hint = "标签名（不带 #）",
+        initial = { it.name },
+        onDismiss = { renamingTag = null },
+        onConfirm = { t, nm ->
+            if (nm == t.name || tags.rename(t.id, nm)) {
+                renamingTag = null
+                if (nm != t.name) onChanged()
+            } else toast(ctx, "改名未保存，请检查名称或同步状态")
+        },
+    )
 
     mergingTag?.let { t ->
         val targets = remember(tagRows, tagWorks, t.id) {
@@ -973,10 +971,11 @@ fun TaxonomyScreen(
     }
 
     deletingTag?.let { t ->
-        val works = tagWorks[t.id] ?: 0
+        val affected = arts.filter { t.id in it.tagIds }
+        val works = affected.count { it.counted }
         EntityDeleteDialog(
             title = "删除标签「#${t.name}」？",
-            detail = "$works 件稿的标签「#${t.name}」会被移除（没有其他标签的会变成未填）",
+            detail = "将从 $works 件稿件和 ${affected.size - works} 件副库作品中移除标签「#${t.name}」。",
             onDismiss = { deletingTag = null },
             onConfirm = {
                 deletingTag = null
@@ -1006,39 +1005,37 @@ fun TaxonomyScreen(
         )
     }
 
-    if (addingTagGroup) {
-        TextPromptDialog(
-            title = "新建标签分组",
-            hint = "如 风格 / 构图 / 用途",
-            initial = "",
-            onDismiss = { addingTagGroup = false },
-            onConfirm = { nm ->
-                val g = tags.addGroup(nm)
-                if (g != null) {
-                    addingTagGroup = false
-                    toast(ctx, "已创建分组「${g.name}」")
-                    onChanged()
-                } else {
-                    toast(ctx, "创建失败：分组名已存在或目录不可写")
-                }
-            },
-        )
-    }
+    TextPromptDialog(
+        visible = addingTagGroup,
+        title = "新建标签分组",
+        hint = "如 风格 / 构图 / 用途",
+        initial = "",
+        onDismiss = { addingTagGroup = false },
+        onConfirm = { nm ->
+            val g = tags.addGroup(nm)
+            if (g != null) {
+                addingTagGroup = false
+                toast(ctx, "已创建分组「${g.name}」")
+                onChanged()
+            } else {
+                toast(ctx, "创建失败：分组名已存在或目录不可写")
+            }
+        },
+    )
 
-    renamingTagGroup?.let { g ->
-        TextPromptDialog(
-            title = "重命名分组",
-            hint = "分组名",
-            initial = g.name,
-            onDismiss = { renamingTagGroup = null },
-            onConfirm = { nm ->
-                if (nm == g.name || tags.renameGroup(g.id, nm)) {
-                    renamingTagGroup = null
-                    if (nm != g.name) onChanged()
-                } else toast(ctx, "改名未保存，请检查名称或同步状态")
-            },
-        )
-    }
+    TextPromptSheet(
+        target = renamingTagGroup,
+        title = { "重命名分组" },
+        hint = "分组名",
+        initial = { it.name },
+        onDismiss = { renamingTagGroup = null },
+        onConfirm = { g, nm ->
+            if (nm == g.name || tags.renameGroup(g.id, nm)) {
+                renamingTagGroup = null
+                if (nm != g.name) onChanged()
+            } else toast(ctx, "改名未保存，请检查名称或同步状态")
+        },
+    )
 
     deletingTagGroup?.let { g ->
         val cnt = tags.all.count { it.groupId == g.id }
@@ -1253,49 +1250,46 @@ fun TaxonomyScreen(
         )
     }
 
-    if (addWorld) {
-        TextPromptDialog(
-            title = "新建世界观",
-            hint = "奇幻世界 / 星海纪元 / 现代都市…",
-            onDismiss = { addWorld = false },
-            onConfirm = { name ->
-                if (runCatching { tax.addWorld(name) }.isFailure) {
-                    toast(ctx, "世界观未保存，请先刷新稿库并核对分类")
-                    return@TextPromptDialog
-                }
-                addWorld = false
+    TextPromptDialog(
+        visible = addWorld,
+        title = "新建世界观",
+        hint = "奇幻世界 / 星海纪元 / 现代都市…",
+        onDismiss = { addWorld = false },
+        onConfirm = { name ->
+            if (runCatching { tax.addWorld(name) }.isFailure) {
+                toast(ctx, "世界观未保存，请先刷新稿库并核对分类")
+                return@TextPromptDialog
+            }
+            addWorld = false
+            onChanged()
+        },
+    )
+
+    TextPromptDialog(
+        visible = addFolder,
+        title = "新建文件夹",
+        hint = "分类名（就是导出时的文件夹名）",
+        onDismiss = { addFolder = false },
+        onConfirm = { name ->
+            if (folders.ensure(name) != null) {
+                addFolder = false
                 onChanged()
-            },
-        )
-    }
+            } else toast(ctx, "新建失败，请检查名称或同步状态")
+        },
+    )
 
-    if (addFolder) {
-        TextPromptDialog(
-            title = "新建文件夹",
-            hint = "分类名（就是导出时的文件夹名）",
-            onDismiss = { addFolder = false },
-            onConfirm = { name ->
-                if (folders.ensure(name) != null) {
-                    addFolder = false
-                    onChanged()
-                } else toast(ctx, "新建失败，请检查名称或同步状态")
-            },
-        )
-    }
-
-    if (addNonArtFolder) {
-        TextPromptDialog(
-            title = "新建非稿件分类",
-            hint = "例如：周边 / 表情包 / 参考图（导出时按此建文件夹）",
-            onDismiss = { addNonArtFolder = false },
-            onConfirm = { name ->
-                if (folders.ensureNonArt(name) != null) {
-                    addNonArtFolder = false
-                    onChanged()
-                } else toast(ctx, "新建失败，请检查名称或同步状态")
-            },
-        )
-    }
+    TextPromptDialog(
+        visible = addNonArtFolder,
+        title = "新建非稿件分类",
+        hint = "例如：周边 / 表情包 / 参考图（导出时按此建文件夹）",
+        onDismiss = { addNonArtFolder = false },
+        onConfirm = { name ->
+            if (folders.ensureNonArt(name) != null) {
+                addNonArtFolder = false
+                onChanged()
+            } else toast(ctx, "新建失败，请检查名称或同步状态")
+        },
+    )
 
 
 }

@@ -43,14 +43,18 @@ internal fun RoleMenu(
     onDismiss: () -> Unit,
     options: List<RoleOption>,
     width: Dp = 204.dp,
+    expanded: Boolean = true,
 ) {
-    DropdownMenu(
-        expanded = true, onDismissRequest = onDismiss,
-        modifier = Modifier.width(width).heightIn(max = 356.dp),
-        shape = RoundedCornerShape(15.dp), containerColor = CardBg,
-        border = BorderStroke(0.8.dp, OutlineSoft), shadowElevation = 7.dp, tonalElevation = 0.dp,
+    var shownOptions by remember { mutableStateOf(options) }
+    if (expanded && options.isNotEmpty()) shownOptions = options
+    AppDropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.width(width),
+        maxHeight = 356.dp,
+        shape = RoundedCornerShape(15.dp),
     ) {
-        options.forEachIndexed { index, item ->
+        shownOptions.forEachIndexed { index, item ->
             if (index != 0) HairLine(Modifier.padding(horizontal = 15.dp), color = OutlineSoft)
             item.section?.let {
                 Text(it, style = T.label, color = Muted, modifier = Modifier.padding(start = 15.dp, top = 9.dp, bottom = 2.dp))
@@ -61,9 +65,9 @@ internal fun RoleMenu(
                 item.selected -> Accent
                 else -> OnMid
             }
-            DropdownMenuItem(
+            AppDropdownMenuItem(
                 text = {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         item.line?.let {
                             RelationLine(it, Modifier.size(34.dp, 16.dp))
                             Spacer(Modifier.width(12.dp))
@@ -80,7 +84,7 @@ internal fun RoleMenu(
                     }
                 },
                 enabled = item.enabled,
-                contentPadding = PaddingValues(horizontal = 15.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 onClick = { onDismiss(); item.onClick() },
             )
         }
@@ -125,6 +129,11 @@ internal fun RoleSelector(
             Spacer(Modifier.width(4.dp))
             GIcon(GI.ChevronDown, tint, size = 15.dp)
         }
-        if (open && enabled) RoleMenu({ open = false }, options(), width)
+        RoleMenu(
+            onDismiss = { open = false },
+            options = if (open && enabled) options() else emptyList(),
+            width = width,
+            expanded = open && enabled,
+        )
     }
 }

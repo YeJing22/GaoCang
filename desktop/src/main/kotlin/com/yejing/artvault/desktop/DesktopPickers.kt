@@ -56,8 +56,6 @@ import com.yejing.artvault.TagGroup
 import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.buildMonthCalendarCells
 import com.yejing.artvault.groupByInitialJvm
-import com.yejing.artvault.matchesGap
-import com.yejing.artvault.splitMoneyEvenly
 import java.text.Collator
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -674,6 +672,7 @@ fun DesktopArtistPickerDialog(
     current: String,
     selfMade: Boolean,
     clearLabel: String = "未填画师",
+    allowCreate: Boolean = true,
     onDismiss: () -> Unit,
     onSelectArtist: (String) -> Unit,
     onSelectSelfMade: () -> Unit,
@@ -713,7 +712,7 @@ fun DesktopArtistPickerDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("选择或新建画师", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(if (allowCreate) "选择或新建画师" else "筛选画师", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 DChip("自制", selected = selfMade) { onSelectSelfMade() }
                 Spacer(Modifier.width(6.dp))
                 DChip(clearLabel, selected = !selfMade && current.isBlank()) { onClear() }
@@ -724,17 +723,17 @@ fun DesktopArtistPickerDialog(
             DTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "搜索画师名（含别名）或输入新画师名回车…",
+                placeholder = if (allowCreate) "搜索画师名（含别名）或输入新画师名回车…" else "搜索画师名或别名",
                 modifier = Modifier.fillMaxWidth().focusRequester(focusReq),
                 onCommit = {
                     if (q.isNotEmpty()) {
                         val target = allSorted.firstOrNull { it.first.equals(q, ignoreCase = true) }?.first ?: q
-                        onSelectArtist(target)
+                        if (allowCreate || artists.byName(target) != null) onSelectArtist(target)
                     }
                 },
             )
 
-            if (q.isNotEmpty() && !hasExact) {
+            if (allowCreate && q.isNotEmpty() && !hasExact) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1204,37 +1203,10 @@ fun DesktopTagGroupRoleScopeDialog(
                 if (state.tax.roles.isEmpty()) {
                     Text("库内暂无角色，请先创建角色。", color = Amber, fontSize = 12.sp)
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        state.tax.worlds.forEach { w ->
-                            val rs = state.tax.rolesOf(w.id)
-                            if (rs.isNotEmpty()) {
-                                Text(w.name, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    rs.forEach { r ->
-                                        val on = r.id in pickedRoleIds
-                                        DChip(r.name, selected = on) {
-                                            pickedRoleIds = if (on) pickedRoleIds - r.id else pickedRoleIds + r.id
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val loose = state.tax.roles.filter { it.worldId == null }
-                        if (loose.isNotEmpty()) {
-                            Text("未归入世界观", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                loose.forEach { r ->
-                                    val on = r.id in pickedRoleIds
-                                    DChip(r.name, selected = on) {
-                                        pickedRoleIds = if (on) pickedRoleIds - r.id else pickedRoleIds + r.id
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    DesktopWorldRolePicker(
+                        state.tax, activeWorldId = null, selectedRoleIds = pickedRoleIds,
+                        onConfirm = { pickedRoleIds = it.included },
+                    )
                 }
             }
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
@@ -1252,134 +1224,6 @@ fun DesktopTagGroupRoleScopeDialog(
                         onDismiss()
                     },
                 )
-            }
-        }
-    }
-}
-
-private data class WorldRoleSection(
-    val key: String,
-    val title: String,
-    val isCurrentWorld: Boolean,
-    val roles: List<com.yejing.artvault.Role>,
-)
-
-/**
- * 按世界观分组折叠的角色选择器（支持跨世界观选人）：
- * - 指定 activeWorldId 时：当前世界观置顶并默认展开，含已选/排除角色的跨世界观组同步展开，其余世界观默认折叠（点击标题即可展开）。
- * - 未指定 activeWorldId 时：默认全部展开，可按世界观折叠整理。
- * - 仅 1 个有效分组时直接平铺芯片，不额外占用标题行。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun DesktopWorldRolePicker(
-    tax: Taxonomy,
-    activeWorldId: String?,
-    selectedRoleIds: Set<String>,
-    excludedRoleIds: Set<String> = emptySet(),
-    allowedRoleIds: Set<String>? = null,
-    contextKey: Any? = null,
-    chipLabel: (com.yejing.artvault.Role, Boolean, Boolean) -> String = { r, _, exc -> if (exc) "不含 ${r.name}" else r.name },
-    onToggleRole: (com.yejing.artvault.Role) -> Unit,
-) {
-    val sections = remember(tax.worlds, tax.roles, activeWorldId, allowedRoleIds) {
-        val knownWorldIds = tax.worlds.mapTo(HashSet()) { it.id }
-        val built = ArrayList<WorldRoleSection>()
-        tax.worlds.forEach { w ->
-            val rs = tax.rolesOf(w.id).let { list ->
-                if (allowedRoleIds == null) list else list.filter { it.id in allowedRoleIds }
-            }
-            if (rs.isNotEmpty()) {
-                built += WorldRoleSection(
-                    key = w.id,
-                    title = w.name,
-                    isCurrentWorld = activeWorldId != null && w.id == activeWorldId,
-                    roles = rs,
-                )
-            }
-        }
-        val orphan = tax.roles.filter { r ->
-            (r.worldId == null || r.worldId !in knownWorldIds) &&
-                (allowedRoleIds == null || r.id in allowedRoleIds)
-        }
-        if (orphan.isNotEmpty()) {
-            built += WorldRoleSection(
-                key = "__UNASSIGNED_WORLD__",
-                title = "未归入世界观",
-                isCurrentWorld = false,
-                roles = orphan,
-            )
-        }
-        if (activeWorldId != null) {
-            built.sortedByDescending { it.isCurrentWorld }
-        } else {
-            built
-        }
-    }
-
-    if (sections.isEmpty()) return
-
-    if (sections.size == 1) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            sections.first().roles.forEach { r ->
-                val inc = r.id in selectedRoleIds
-                val exc = r.id in excludedRoleIds
-                DChip(chipLabel(r, inc, exc), selected = inc, excluded = exc) { onToggleRole(r) }
-            }
-        }
-        return
-    }
-
-    var manualOverrides by remember(activeWorldId, contextKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        sections.forEach { sec ->
-            val activeCount = sec.roles.count { it.id in selectedRoleIds || it.id in excludedRoleIds }
-            val defaultExpanded = when {
-                activeWorldId == null -> true
-                sec.isCurrentWorld -> true
-                activeCount > 0 -> true
-                else -> false
-            }
-            val expanded = manualOverrides[sec.key] ?: defaultExpanded
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { manualOverrides = manualOverrides + (sec.key to !expanded) }
-                    .padding(vertical = 2.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(if (expanded) "▾" else "▸", color = if (sec.isCurrentWorld) Accent else Muted, fontSize = 10.5.sp)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = sec.title,
-                    color = if (sec.isCurrentWorld) Accent else if (activeCount > 0) Paper else OnMid,
-                    fontSize = 11.sp,
-                    fontWeight = if (sec.isCurrentWorld || activeCount > 0) FontWeight.SemiBold else FontWeight.Medium,
-                )
-                if (sec.isCurrentWorld) {
-                    Spacer(Modifier.width(5.dp))
-                    Text("当前", color = Accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
-                }
-                Spacer(Modifier.width(5.dp))
-                Text("${sec.roles.size}", color = Muted, fontSize = 10.5.sp)
-                if (activeCount > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("已选 $activeCount", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            if (expanded) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
-                ) {
-                    sec.roles.forEach { r ->
-                        val inc = r.id in selectedRoleIds
-                        val exc = r.id in excludedRoleIds
-                        DChip(chipLabel(r, inc, exc), selected = inc, excluded = exc) { onToggleRole(r) }
-                    }
-                }
             }
         }
     }

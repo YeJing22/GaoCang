@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,14 +47,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yejing.artvault.ui.component.ChipPill
-import com.yejing.artvault.ui.component.BottomBarControlsHeight
+import com.yejing.artvault.ui.component.bottomBarClearance
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
 import com.yejing.artvault.ui.component.RoundIconButton
@@ -204,10 +208,10 @@ fun ProfileScreen(
         Column(
             Modifier
                 .weight(1f)
-                .padding(bottom = BottomBarControlsHeight + navBottom)
+                // 先扣除底栏点击区，自动滚到焦点时也不会把设置行停在悬浮按钮下面。
+                .padding(bottom = bottomBarClearance(navBottom) + navBottom)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 118.dp - BottomBarControlsHeight)
+                .padding(start = 16.dp, end = 16.dp, bottom = 40.dp)
         ) {
             Spacer(Modifier.height(14.dp))
 
@@ -281,7 +285,7 @@ fun ProfileScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "小贴士：可定期备份库内 meta/ 目录（仅几 MB），换机或误删时能保住全部账单、角色与标签。",
+                    "定期备份 meta/ 目录即可保留全部账单、角色与标签。",
                     style = T.micro,
                     color = Muted,
                 )
@@ -543,58 +547,20 @@ fun ProfileScreen(
     }
     }
 
-    if (showPetLabel) {
-        var input by remember(petLabel) { mutableStateOf(petLabel) }
-        AlertDialog(
-            onDismissRequest = { showPetLabel = false },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("附属角色标签文字", style = T.titleSm, color = Paper) },
-            text = {
-                Column {
-                    Text(
-                        "在角色页用于标识「不计入多人稿件的价格人均分摊」的角色（例如：宠物、坐骑、宝可梦）。留空将恢复默认「附属」。",
-                        style = T.micro,
-                        color = Muted,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                    ) {
-                        if (input.isBlank()) {
-                            Text("附属", style = T.bodySm, color = Muted)
-                        }
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = input,
-                            onValueChange = { input = it.take(12) },
-                            singleLine = true,
-                            textStyle = T.bodySm.copy(color = Paper),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showPetLabel = false
-                    onPetLabel(input.trim().ifBlank { "附属" })
-                }) {
-                    Text("确定", style = T.body, color = Accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPetLabel = false }) {
-                    Text("取消", style = T.body, color = Muted)
-                }
-            },
-        )
-    }
+    TextPromptDialog(
+        visible = showPetLabel,
+        title = "附属角色标签文字",
+        hint = "附属",
+        initial = petLabel,
+        allowBlank = true,
+        maxLength = 12,
+        supportingText = "用于标识不计入多人稿件人均分摊的角色（如宠物、坐骑、宝可梦）；留空恢复默认「附属」。",
+        onDismiss = { showPetLabel = false },
+        onConfirm = { input ->
+            showPetLabel = false
+            onPetLabel(input.ifBlank { "附属" })
+        },
+    )
 
     editingScopeGroup?.let { grp ->
         if (tags != null && tax != null) {
@@ -1076,20 +1042,25 @@ internal fun VerifyIssueListBlock(title: String, paths: List<String>, titleColor
 
 @Composable
 internal fun CompactSwitch(checked: Boolean) {
-    val trackColor = if (checked) Accent else CHigh
-    val thumbColor = if (checked) OnAccent else Muted
+    val progress by rememberAppFloatAsState(if (checked) 1f else 0f, MotionSpring)
+    val trackColor by rememberAppColorAsState(if (checked) Accent else CHigh, 160)
+    val borderColor by rememberAppColorAsState(if (checked) Accent else Outline, 160)
+    val thumbColor by rememberAppColorAsState(if (checked) OnAccent else Muted, 160)
+    val density = LocalDensity.current
+    val travelPx = with(density) { 18.dp.toPx() }
     Box(
         Modifier
             .width(40.dp)
             .height(22.dp)
             .clip(CircleShape)
             .background(trackColor)
-            .border(1.dp, if (checked) Accent else Outline, CircleShape)
+            .border(1.dp, borderColor, CircleShape)
             .padding(2.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier
+                .offset { IntOffset((travelPx * progress.coerceIn(0f, 1f)).roundToInt(), 0) }
                 .size(16.dp)
                 .clip(CircleShape)
                 .background(thumbColor),

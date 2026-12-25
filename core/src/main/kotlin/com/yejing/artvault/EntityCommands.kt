@@ -17,6 +17,23 @@ import kotlinx.coroutines.withContext
  * 先核验和改写正式稿件，再移除实体。任一操作不完整时，外层日志负责整批回滚。
  */
 object EntityCommands {
+    /** 列表的显示范围不限制删除。只统计普通合作稿中将扣除的实际份额。 */
+    fun artistDeletionSummary(affected: List<Art>, artistId: String, hidePrices: Boolean): String {
+        val counted = affected.count { it.counted }
+        val shared = affected.filter { it.counted && it.allArtistIds.size > 1 }
+        return buildString {
+            append("将从 $counted 件稿件和 ${affected.size - counted} 件副库作品中移除该画师。")
+            if (shared.isNotEmpty()) {
+                append("\n其中 ${shared.size} 件合作稿保留其余画师的原份额，总价按剩余份额重算")
+                if (!hidePrices && shared.any { it.priceTotal != null }) {
+                    append("，合计扣除 ¥${shared.sumOf { it.artistShareFor(artistId) ?: 0L }}")
+                }
+                append("。")
+            }
+            append("单人稿保留原价，原图不变。")
+        }
+    }
+
     private suspend fun mutate(root: File, label: String, block: suspend () -> Int): Int =
         OperationJournal.run(root, "entity", label) {
             withContext(Dispatchers.IO) {
@@ -61,9 +78,9 @@ object EntityCommands {
         }
     }
 
-    suspend fun deleteArtist(root: File, artists: ArtistBook, id: String): Int =
+    suspend fun deleteArtist(root: File, artists: ArtistBook, id: String, expected: List<Art>? = null): Int =
         mutate(root, "删除画师") {
-            val n = ArtworkCommands.stripArtistRef(root, id)
+            val n = ArtworkCommands.stripArtistRef(root, id, expected)
             check(artists.delete(id)) { "未能移除画师档案" }
             n
         }

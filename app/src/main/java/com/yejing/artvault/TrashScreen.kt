@@ -54,9 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.yejing.artvault.browse.RuleSheet
 import com.yejing.artvault.ui.component.EmptyState
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.GridScrollBar
+import com.yejing.artvault.ui.component.PrimaryButton
 import com.yejing.artvault.ui.component.RoundIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -154,19 +156,37 @@ fun TrashScreen(
         }
     }
 
-    pendingRestore?.let { plan ->
-        AlertDialog(
-            onDismissRequest = { pendingRestore = null },
-            containerColor = CardBg,
-            title = { Text("部分资料已不存在", style = T.titleSm, color = Paper) },
-            text = { Text("缺少${plan.missing.joinToString("、")}。继续恢复会移除这些引用，保留其他资料。也可以取消，等同步完成再试。",
-                style = T.bodySm, color = OnMid) },
-            confirmButton = { TextButton(onClick = {
-                pendingRestore = null
-                restoreSlot(plan.entry, plan)
-            }) { Text("移除失效引用并恢复", style = T.bodySm, color = Accent) } },
-            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("取消", color = OnMid) } },
-        )
+    AppModalSheetHost(target = pendingRestore, onDismiss = { pendingRestore = null }) { plan ->
+        RuleSheet(
+            title = "部分资料已不存在",
+            close = { pendingRestore = null },
+            footer = {
+                Column(
+                    Modifier.padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrimaryButton(
+                        text = "移除失效引用并恢复",
+                        onClick = {
+                            pendingRestore = null
+                            restoreSlot(plan.entry, plan)
+                        },
+                    )
+                    TextButton(
+                        onClick = { pendingRestore = null },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("暂不恢复", style = T.bodySm, color = OnMid)
+                    }
+                }
+            },
+        ) {
+            Text(
+                "缺少${plan.missing.joinToString("、")}。继续恢复会移除这些失效引用，并保留其余资料；也可以先取消，等同步完成后再试。",
+                style = T.bodySm,
+                color = OnMid,
+            )
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Ink)) {

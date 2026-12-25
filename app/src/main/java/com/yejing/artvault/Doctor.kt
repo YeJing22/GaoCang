@@ -51,8 +51,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yejing.artvault.browse.RuleSheet
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
+import com.yejing.artvault.ui.component.PrimaryButton
 import com.yejing.artvault.ui.component.RoundIconButton
 import com.yejing.artvault.ui.component.SectionLabel
 import kotlinx.coroutines.Dispatchers
@@ -551,37 +553,48 @@ fun DoctorScreen(
         }
     }
 
-    confirmPurge?.let { approved ->
-        AlertDialog(
-            onDismissRequest = { confirmPurge = null },
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("核对 ${approved.count} 项引用清理", style = T.titleSm, color = Paper) },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("只清除下列找不到目标的引用。保留稿件、原图、标题、金额和备注。", style = T.bodySm, color = OnMid)
-                    approved.details.forEach { Text(it, style = T.bodySm, color = Paper) }
+    AppModalSheetHost(target = confirmPurge, onDismiss = { confirmPurge = null }) { approved ->
+        RuleSheet(
+            title = "核对 ${approved.count} 项引用清理",
+            close = { confirmPurge = null },
+            footer = {
+                Column(
+                    Modifier.padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrimaryButton(
+                        text = "确认清理 ${approved.count} 项失效引用",
+                        container = Warn,
+                        onClick = {
+                            confirmPurge = null
+                            purging = true
+                            scope.launch {
+                                runCatching { applyReferenceRepair(root, approved) }
+                                    .onSuccess { toast(ctx, "已清理 $it 项") }
+                                    .onFailure { toast(ctx, it.message ?: "资料已变化，请重新核对") }
+                                purging = false
+                                onChanged()
+                                scanTrigger++
+                            }
+                        },
+                    )
+                    TextButton(
+                        onClick = { confirmPurge = null },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("取消", style = T.bodySm, color = Muted)
+                    }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmPurge = null
-                    purging = true
-                    scope.launch {
-                        runCatching { applyReferenceRepair(root, approved) }
-                            .onSuccess { toast(ctx, "已清理 $it 项") }
-                            .onFailure { toast(ctx, it.message ?: "资料已变化，请重新核对") }
-                        purging = false
-                        onChanged()
-                        scanTrigger++
-                    }
-                }) { Text("确认清理", style = T.label, color = Warn) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmPurge = null }) { Text("取消", style = T.label, color = Muted) }
-            },
-        )
+        ) {
+            Column(
+                Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("仅清除下列找不到目标的引用，稿件、原图、标题、金额和备注均保留。", style = T.bodySm, color = OnMid)
+                approved.details.forEach { Text(it, style = T.bodySm, color = Paper) }
+            }
+        }
     }
 }
 

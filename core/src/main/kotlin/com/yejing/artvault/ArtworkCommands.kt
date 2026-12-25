@@ -109,14 +109,15 @@ object ArtworkCommands {
             }
         }
 
-        // 画师与分账归一：自制或非稿件一律清画师；单画师只留 artist_id；多画师保持 artist_id == artist_ids[0] 并剔除悬空/负值分账
-        if (o.optBoolean("self_made") || isNonArtRaw(o.strOrNull("kind"))) {
+        // 画师与分账归一：自制一律清画师；非稿件保留可选画师但清合作分账；单画师只留 artist_id；多画师保持 artist_id == artist_ids[0] 并剔除悬空/负值分账
+        val nonArt = isNonArtRaw(o.strOrNull("kind"))
+        if (o.optBoolean("self_made")) {
             o.put("artist_id", JSONObject.NULL)
             o.remove("artist_ids")
             o.remove("artist_prices")
         } else {
             val curIds = readArtistIdsFromJson(o)
-            val curPrices = readArtistPricesFromJson(o)
+            val curPrices = if (nonArt) emptyMap() else readArtistPricesFromJson(o)
             putArtistsToJson(o, curIds, curPrices)
         }
 
@@ -272,6 +273,8 @@ object ArtworkCommands {
         okCount.get()
     }
 
+    data class EditOutcome(val ok: Boolean, val error: String? = null, val saved: Art? = null)
+
     suspend fun edit(
         root: File,
         artId: String,
@@ -280,20 +283,43 @@ object ArtworkCommands {
         tags: TagBook,
         tax: Taxonomy? = null,
         expected: Art? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val (raw, o) = source(root, artId) ?: return@withContext false
+    ): Boolean = editWithOutcome(root, artId, form, artists, tags, tax, expected).ok
+
+    suspend fun editWithOutcome(
+        root: File,
+        artId: String,
+        form: ImportForm,
+        artists: ArtistBook,
+        tags: TagBook,
+        tax: Taxonomy? = null,
+        expected: Art? = null,
+    ): EditOutcome = OperationJournal.run(root, "art", "编辑稿件") {
+        val result = editFields(root, artId, form, artists, tags, tax, expected)
+        if (!result.ok) OperationJournal.requestRollback()
+        result
+    }
+
+    private suspend fun editFields(
+        root: File, artId: String, form: ImportForm, artists: ArtistBook, tags: TagBook,
+        tax: Taxonomy?, expected: Art?,
+    ): EditOutcome = withContext(Dispatchers.IO) {
+        val (raw, o) = source(root, artId)
+            ?: return@withContext EditOutcome(false, "找不到这条稿件文件，可能已被移动或删除")
         runCatching {
             if (expected != null) {
                 val actual = checkedArt(raw, artId)
                 // 关联/星标/版本由别处独立维护，表单不修改它们。核对所有可能覆盖的业务字段。
                 check(actual == expected.copy(links = actual.links, starred = actual.starred,
-                    reference = actual.reference, versions = actual.versions, updatedAt = actual.updatedAt, revision = actual.revision))
+                    reference = actual.reference, versions = actual.versions, updatedAt = actual.updatedAt, revision = actual.revision)) {
+                    "稿件在编辑期间已被外部修改，请返回刷新后再试"
+                }
             }
             // 全量表单把实体 ID 转成名字。解析失败的名字在界面上是空的，不能当成用户主动清空。
             val previous = expected ?: checkedArt(raw, artId)
             check(previous.tagIds.all { tags.byId(it) != null } && previous.allArtistIds.all { artists.byId(it) != null }) {
-                "存在未能解析的标签或画师，请先核对稿库"
+                "此稿件存在失效的标签或画师引用，请先前往「我的 → 维护与清理 → 一致性检查」清理后再编辑"
             }
+            val isArtwork = !isNonArtRaw(o.strOrNull("kind"))
             val (artistIds, artistPrices, tagIds) = resolveFormEntities(form, artists, tags)
             o.put("title", form.title.trim())
             o.put("note", form.note.trim())
@@ -301,7 +327,7 @@ object ArtworkCommands {
             o.put("folder_id", form.folderId ?: JSONObject.NULL)
             o.put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
             o.put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
-            putArtistsToJson(o, artistIds, artistPrices)
+            putArtistsToJson(o, artistIds, if (isArtwork) artistPrices else emptyMap())
             // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制
             if (form.selfMade) o.put("self_made", true) else o.remove("self_made")
 
@@ -312,14 +338,22 @@ object ArtworkCommands {
             // 标记被 OR 回 true —— 待整理里的「待矫时」就永远消不掉（2026-11-22 用户报的）。
             // 现在「确认」由界面显式表达（`dateTouched = true`），数据层不再猜。
             // 旧键 received_inferred 必须删掉：留着会和 received_at_guessed 自相矛盾。
-            o.put("received_at", form.receivedAt)
-            o.put("received_at_guessed", form.dateGuessed)
-            o.remove("received_inferred")
-            if (form.priceTotal != null) o.put("price_total", form.priceTotal)
-            else o.put("price_total", JSONObject.NULL)
-            o.put("platform", form.platform.trim())
-            commit(root, artId, o, tax, origText = raw)
-        }.getOrDefault(false)
+            // 未收录日期的旧记录只改其他字段时，维持原来的缺省值（缺键或 JSON null）。
+            if (form.receivedAt.isNotBlank() || previous.receivedAt != null || form.dateGuessed != previous.dateGuessed) {
+                o.put("received_at", form.receivedAt.ifBlank { JSONObject.NULL })
+                o.put("received_at_guessed", form.dateGuessed)
+                o.remove("received_inferred")
+            }
+            o.put("price_total", if (isArtwork) form.priceTotal ?: JSONObject.NULL else JSONObject.NULL)
+            o.put("platform", if (isArtwork) form.platform.trim() else "")
+            if (commit(root, artId, o, tax, origText = raw)) {
+                EditOutcome(true, saved = checkNotNull(parseArt(o.toString())))
+            } else {
+                EditOutcome(false, "稿件写入失败，请检查目录权限或是否发生同步变更")
+            }
+        }.getOrElse { err ->
+            EditOutcome(false, err.message?.takeIf { it.isNotBlank() } ?: "未保存，请检查稿件或分类状态")
+        }
     }
 
     // ── 批量赋值 ───────────────────────────────────────────────────────
@@ -331,7 +365,7 @@ object ArtworkCommands {
         val isNonArt = isNonArtRaw(o.strOrNull("kind"))
         val isArtwork = !isNonArt
 
-        // 非稿件拥有独立的世界观 / 角色 / 标签 / 时间 / 二级分类；不记价格、无画师与平台。
+        // 非稿件拥有独立的世界观 / 角色 / 标签 / 可选画师 / 时间 / 二级分类；不记价格与平台。
         patch.worldId?.let { w ->
             o.put("world_id", if (w.isNotBlank()) w else JSONObject.NULL)
         }
@@ -392,26 +426,27 @@ object ArtworkCommands {
             }
         }
 
+        if (patch.artists != null || patch.artist != null) {
+            val oldIds = readArtistIdsFromJson(o)
+            if (oldIds != artistIds) {
+                val shares = if (isArtwork && oldIds.toSet() == artistIds.toSet()) readArtistPricesFromJson(o) else emptyMap()
+                putArtistsToJson(o, artistIds, shares)
+                o.remove("artist")
+            }
+        }
+        // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制。
+        // 批量赋值里点「自制」= artist_id 置空 + self_made=true（见 AssignPatch.selfMade）；
+        // 赋成具体画师时要显式清掉它，否则会留下「有画师又自称自制」的矛盾状态。
+        patch.selfMade?.let { sm ->
+            if (sm) {
+                o.put("self_made", true)
+                putArtistsToJson(o, emptyList())
+            } else {
+                o.remove("self_made")
+            }
+        }
+
         if (isArtwork) {
-            if (patch.artists != null || patch.artist != null) {
-                val oldIds = readArtistIdsFromJson(o)
-                if (oldIds != artistIds) {
-                    val shares = if (oldIds.toSet() == artistIds.toSet()) readArtistPricesFromJson(o) else emptyMap()
-                    putArtistsToJson(o, artistIds, shares)
-                    o.remove("artist")
-                }
-            }
-            // 自制与「没填」必须分开存：没有这个键 = 没填，有且为 true = 自制。
-            // 批量赋值里点「自制」= artist_id 置空 + self_made=true（见 AssignPatch.selfMade）；
-            // 赋成具体画师时要显式清掉它，否则会留下「有画师又自称自制」的矛盾状态。
-            patch.selfMade?.let { sm ->
-                if (sm) {
-                    o.put("self_made", true)
-                    putArtistsToJson(o, emptyList())
-                } else {
-                    o.remove("self_made")
-                }
-            }
             patch.platform?.let { o.put("platform", it.trim()) }
         }
 
@@ -452,8 +487,18 @@ object ArtworkCommands {
         onSuccess: (String) -> Unit,
         onEntityFailure: (String) -> Unit = {},
         onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): Int = OperationJournal.run(root, "assign", "批量赋值 ${ids.size} 件") {
+        if (patch.isEmpty || ids.isEmpty()) return@run 0
+        val saved = assignRows(root, ids, patch, artists, tags, tax, expectedRevisions, onSuccess, onEntityFailure, onProgress)
+        if (saved == 0) OperationJournal.requestRollback()
+        saved
+    }
+
+    private suspend fun assignRows(
+        root: File, ids: List<String>, patch: AssignPatch, artists: ArtistBook, tags: TagBook,
+        tax: Taxonomy?, expectedRevisions: Map<String, Long>?, onSuccess: (String) -> Unit,
+        onEntityFailure: (String) -> Unit, onProgress: (Int, Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        if (patch.isEmpty) return@withContext 0
         // 一次解析整批引用。创建失败时原稿件一律不动，移除只查询已有 ID。
         val tagNames = patch.tags.map(String::trim).filter(String::isNotEmpty).distinct()
         val tagIds = when (patch.tagMode) {
@@ -1186,38 +1231,54 @@ object ArtworkCommands {
         }
     }
 
-    /** 把普通稿件转为非稿件（归入指定非稿件二级分类，保留世界观/角色/标签/备注/时间/关联，清画师与价格）。 */
+    /** 把普通稿件转为非稿件（归入指定非稿件二级分类，保留世界观/角色/画师/标签/备注/时间/关联，清价格与平台）。 */
     suspend fun convertToNonArt(
-        root: File,
-        artId: String,
-        nonArtFolderId: String,
-        tax: Taxonomy? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (nonArtFolderId.isBlank()) return@withContext false
-        val (raw, o) = source(root, artId) ?: return@withContext false
-        runCatching {
-            o.put("kind", ArtKind.NonArt.wire)
-            o.put("folder_id", nonArtFolderId)
-            o.put("price_total", JSONObject.NULL)
-            putArtistsToJson(o, emptyList())
-            o.remove("self_made")
-            o.remove("platform")
-            commit(root, artId, o, tax, origText = raw)
-        }.getOrDefault(false)
-    }
+        root: File, artId: String, nonArtFolderId: String, tax: Taxonomy? = null,
+        expected: Art? = null, expectedFolder: FolderEntity? = null,
+    ): Boolean = convertKind(root, artId, nonArtFolderId, true, tax, expected, expectedFolder)
 
-    /** 把非稿件转回普通稿件（移出非稿件分类，保留世界观/角色/标签/备注/时间/关联）。 */
     suspend fun convertToArtwork(
-        root: File,
-        artId: String,
-        artworkFolderId: String? = null,
-        tax: Taxonomy? = null,
+        root: File, artId: String, artworkFolderId: String? = null, tax: Taxonomy? = null,
+        expected: Art? = null, expectedFolder: FolderEntity? = null,
+    ): Boolean = convertKind(root, artId, artworkFolderId, false, tax, expected, expectedFolder)
+
+    /** 一批可同时含普通稿件和副库条目。仅明确拖放归档时允许普通稿件在同类目录间移动。 */
+    suspend fun moveToFolder(root: File, expected: Art, folder: FolderEntity?, tax: Taxonomy?): Boolean =
+        convertKind(root, expected.id, folder?.id, folder?.isNonArt == true, tax, expected, folder, folderMove = true)
+
+    /** 先核对用户确认时看到的稿件和目标分类，再由 commit 检查读取到提交之间的变化。 */
+    private suspend fun convertKind(
+        root: File, artId: String, folderId: String?, toNonArt: Boolean,
+        tax: Taxonomy?, expected: Art?, expectedFolder: FolderEntity?, folderMove: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         val (raw, o) = source(root, artId) ?: return@withContext false
         runCatching {
-            o.remove("kind")
-            o.put("folder_id", artworkFolderId ?: JSONObject.NULL)
-            commit(root, artId, o, tax, origText = raw)
+            val actual = checkedArt(raw, artId)
+            // 桌面拖拽允许副库作品在分类间移动，必须仍是原来确认的那一件。
+            val movingWithinSubLibrary = toNonArt && expected?.kind == ArtKind.NonArt
+            if ((!folderMove && !movingWithinSubLibrary && actual.counted != toNonArt) || (expected != null && actual != expected)) {
+                VaultChanges.mark(root, artId)
+                return@runCatching false
+            }
+            val folders = FolderBook.load(root, readOnly = true)
+            val doc = checkNotNull(folders.document)
+            val target = folders.byId(folderId)
+            if (folderId != null) check(target != null && target.isNonArt == toNonArt)
+            else check(!toNonArt)
+            if (expectedFolder != null) check(target == expectedFolder)
+            if (folderMove && actual.counted != toNonArt && actual.folderId == folderId) return@runCatching true
+            if (toNonArt) {
+                o.put("kind", ArtKind.NonArt.wire)
+                o.put("price_total", JSONObject.NULL)
+                o.remove("artist_prices")
+                o.remove("platform")
+            } else {
+                o.remove("kind")
+            }
+            o.put("folder_id", folderId ?: JSONObject.NULL)
+            synchronized(mutationLock) {
+                doc.current() && doc.file.canUpdateMetadata() && commit(root, artId, o, tax, origText = raw)
+            }
         }.getOrDefault(false)
     }
 
@@ -1277,13 +1338,25 @@ object ArtworkCommands {
             edits.size
         }
 
-    suspend fun stripArtistRef(root: File, id: String): Int {
+    suspend fun stripArtistRef(root: File, id: String, expected: List<Art>? = null): Int {
         if (id.isBlank()) return 0
-        return rewriteLive(root) { art, row ->
+        val confirmed = expected?.associateBy { it.id }
+        val changed = rewriteLive(root) { art, row ->
             if (id !in art.allArtistIds) return@rewriteLive false
-            putArtistsToJson(row, art.allArtistIds - id, art.artistPrices - id)
+            check(confirmed == null || confirmed[art.id] == art) { "画师引用或分账已变化，请刷新后重新确认" }
+            val kept = art.allArtistIds - id
+            // 按删除前每人的实际份额重算。先算再删才能保留自动均分时的整数余数。
+            if (art.counted && kept.isNotEmpty() && art.priceTotal != null) {
+                val shares = kept.associateWith { checkNotNull(art.artistShareFor(it)) }
+                row.put("price_total", shares.values.fold(0L, Math::addExact))
+                putArtistsToJson(row, kept, shares)
+            } else {
+                putArtistsToJson(row, kept, art.artistPrices - id)
+            }
             true
         }
+        check(confirmed == null || changed == confirmed.size) { "画师引用已变化，请刷新后重新确认" }
+        return changed
     }
 
     /** 两个身份合为一人时，先结算原来的隐式分摊，不能把其中一人的份额转给第三人。 */

@@ -47,8 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.yejing.artvault.Art
-import com.yejing.artvault.CsvExport
 import com.yejing.artvault.Dates
 import com.yejing.artvault.HealthReport
 import com.yejing.artvault.OperationJournal
@@ -58,11 +56,6 @@ import com.yejing.artvault.QuarantineItem
 import com.yejing.artvault.SimilarCore
 import com.yejing.artvault.Trash
 import com.yejing.artvault.TrashEntry
-import com.yejing.artvault.ReviewBook
-import com.yejing.artvault.ReviewIndex
-import com.yejing.artvault.ReviewSort
-import com.yejing.artvault.ranked
-import com.yejing.artvault.countedOnly
 import com.yejing.artvault.fixVersionDimensionsCore
 import com.yejing.artvault.formatFileSize
 import com.yejing.artvault.inspectVaultCore
@@ -71,7 +64,6 @@ import com.yejing.artvault.ArtistBook
 import com.yejing.artvault.FolderBook
 import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.TagBook
-import com.yejing.artvault.RestoreResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,186 +72,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
-
-// ── 回顾统计 ──────────────────────────────────────────────────────────
-
-@Composable
-fun DesktopStatsView(state: DesktopVaultState) {
-    val counted = remember(state.arts) { state.arts.countedOnly() }
-    val nonArtCount = state.arts.size - counted.size
-    val priced = remember(counted) { counted.mapNotNull { it.priceTotal } }
-    val hide = state.hidePrices
-    val book = remember(counted, state.tax, state.artists) { ReviewBook(counted, state.tax, state.artists) }
-    val avgPrice = if (priced.isEmpty()) null else priced.sum() / priced.size
-    val monthly = remember(counted) { ReviewIndex(counted).recentMonths(12) }
-    val values = remember(monthly, hide) {
-        monthly.map { if (hide) it.slice.count.toLong().takeIf { n -> n != 0L } else it.slice.spend }
-    }
-    val topArtists = remember(book, hide) { book.painters.ranked("", ReviewSort.Count, hide).take(12) }
-    val roleSpends = remember(book, hide) { book.roles.ranked("", ReviewSort.Spend, hide).take(12) }
-    fun price(amount: Long?) = if (hide) "¥****" else amount?.let { "¥$it" } ?: "未记价"
-    val statsScroll = rememberScrollState()
-    Box(Modifier.fillMaxSize().background(Ink)) {
-    Column(Modifier.fillMaxSize().padding(start = 20.dp, top = 20.dp, bottom = 20.dp, end = 24.dp).verticalScroll(statsScroll)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("回顾与分摊统计", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            DButton(
-                text = if (hide) "金额已隐藏" else "隐藏金额",
-                icon = if (hide) DI.EyeOff else DI.Eye,
-                onClick = { state.toggleHidePrices() },
-            )
-            DButton("导出账单 CSV", icon = DI.External, primary = true, onClick = {
-                val root = state.root ?: return@DButton
-                runCatching { CsvExport.exportLedger(root, state.arts, state.tax, state.names, state.folders) }
-                    .onSuccess { out ->
-                        state.showToast("已导出账单 ${out.name}")
-                        DesktopOsActions.revealInExplorer(out)
-                    }
-                    .onFailure { state.showToast(it.message ?: "账单导出失败") }
-            })
-        }
-        Spacer(Modifier.height(14.dp))
-
-        // KPI 卡片行
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            KpiCard("累计支出", price(book.total.spend), "已记价 ${priced.size}/${counted.size} 件", Accent, Modifier.weight(1f))
-            KpiCard("件均花费", price(avgPrice), "含 0 元免费稿", Amber, Modifier.weight(1f))
-            KpiCard("普通稿件", "${counted.size}", "非稿件 $nonArtCount 件", Mint, Modifier.weight(1f))
-            KpiCard("画师 / 角色", "${state.artists.all.size} / ${state.tax.roles.size}", "标签 ${state.tags.all.size} 个", Paper, Modifier.weight(1f))
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        // 近 12 月柱状图
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardBg)
-                .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                .padding(16.dp),
-        ) {
-            Text(if (hide) "近 12 个月收稿件数" else "近 12 个月约稿支出趋势", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
-            val maxVal = values.filterNotNull().maxOrNull()?.coerceAtLeast(1L) ?: 1L
-            Row(
-                modifier = Modifier.fillMaxWidth().height(150.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                if (monthly.isEmpty()) Text("暂无带收稿日期的稿件", color = Muted, fontSize = 12.sp)
-                monthly.forEachIndexed { i, row ->
-                    val amount = values[i]
-                    val ratio = ((amount ?: 0L).toFloat() / maxVal).coerceIn(0.03f, 1f)
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Bottom,
-                    ) {
-                        if (amount != null) {
-                            Text(if (hide) "$amount 件" else "¥$amount", color = Muted, fontSize = 9.5.sp, maxLines = 1)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.62f)
-                                .fillMaxHeight(ratio * 0.78f)
-                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                                .background(if (amount != null) Accent else CHigh),
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Text(row.period.stamp.orEmpty().takeLast(5), color = OnMid, fontSize = 10.sp)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // 画师榜 + 角色分摊榜并排
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("画师约稿排行 (Top 12)", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                val maxA = topArtists.maxOfOrNull { it.spend ?: 0L }?.coerceAtLeast(1L) ?: 1L
-                val maxACnt = topArtists.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
-                topArtists.forEachIndexed { idx, st ->
-                    RankBarRow(
-                        label = if (hide) st.name else "${st.name} (${st.count}件)",
-                        valueText = if (hide) "${st.count} 件" else price(st.spend),
-                        fraction = if (hide) st.count.toFloat() / maxACnt.toFloat() else (st.spend ?: 0L).toFloat() / maxA,
-                        color = ChartColors[idx % ChartColors.size],
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(if (hide) "主角色收稿件数" else "主角色分摊排行", color = Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                if (book.unassigned.count != 0) {
-                    Text("未归入主角色 · ${book.unassigned.count} 件" + if (hide) "" else " · ${price(book.unassigned.spend)}",
-                        color = OnMid, fontSize = 12.sp)
-                }
-                val maxR = roleSpends.maxOfOrNull { it.spend ?: 0L }?.coerceAtLeast(1L) ?: 1L
-                val maxRCnt = roleSpends.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
-                roleSpends.forEachIndexed { idx, row ->
-                    RankBarRow(
-                        label = if (hide) row.name else "${row.name} (${row.count} 件)",
-                        valueText = if (hide) "${row.count} 件" else price(row.spend),
-                        fraction = if (hide) row.count.toFloat() / maxRCnt else (row.spend ?: 0L).toFloat() / maxR,
-                        color = ChartColors[(idx + 1) % ChartColors.size],
-                    )
-                }
-            }
-        }
-    }
-    DVerticalScrollbar(statsScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 4.dp, top = 8.dp, bottom = 8.dp))
-    }
-}
-
-@Composable
-private fun KpiCard(title: String, value: String, sub: String, tint: androidx.compose.ui.graphics.Color, modifier: Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(CardBg)
-            .border(1.dp, OutlineSoft, RoundedCornerShape(12.dp))
-            .padding(14.dp),
-    ) {
-        Text(title, color = Muted, fontSize = 11.5.sp)
-        Spacer(Modifier.height(4.dp))
-        Text(value, color = tint, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(2.dp))
-        Text(sub, color = OnMid, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun RankBarRow(label: String, valueText: String, fraction: Float, color: androidx.compose.ui.graphics.Color) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(Modifier.fillMaxWidth()) {
-            Text(label, color = Paper, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(valueText, color = OnMid, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(CHigh)) {
-            Box(Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).fillMaxHeight().background(color))
-        }
-    }
-}
 
 // ── 128-bit 相似图 / 重复图查重 ───────────────────────────────────────
 
@@ -1191,19 +1003,13 @@ private fun DesktopQuarantinePreviewDialog(
 fun DesktopTrashView(state: DesktopVaultState) {
     val root = state.root ?: return
     val trash = remember(root) { Trash(root) }
-    val scope = rememberCoroutineScope()
     var legacy by remember(root) { mutableStateOf(false) }
-    var entries by remember(root) { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    var entries by remember(root, legacy) { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    var loading by remember(root, legacy) { mutableStateOf(true) }
     LaunchedEffect(root, state.dataRevision, legacy) {
+        loading = true
         entries = withContext(Dispatchers.IO) { if (legacy) trash.mergeSources() else trash.deleted() }
-    }
-    fun restore(action: () -> RestoreResult) {
-        scope.launch {
-            VaultWatcher.markLocalWrite()
-            val result = withContext(Dispatchers.IO) { action() }
-            state.showToast(result.message)
-            state.reloadAfterLocalWrite()
-        }
+        loading = false
     }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
@@ -1211,13 +1017,19 @@ fun DesktopTrashView(state: DesktopVaultState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text((if (legacy) "旧版合并来源" else "回收站") + " (${entries.size})", color = Paper, fontSize = 18.sp,
                 fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (!legacy && entries.isNotEmpty()) {
+                DButton("清空回收站", { state.requestTrashPurge(entries) }, danger = true, enabled = !loading)
+                Spacer(Modifier.width(8.dp))
+            }
             DButton(if (legacy) "查看主动删除" else "查看旧版合并来源", onClick = { legacy = !legacy })
         }
         Text(if (legacy) "恢复来源会新增一个独立槽，合并目标中的版本保持不变。" else "仅显示主动删除的稿件和版本。",
             color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
 
-        if (entries.isEmpty()) {
+        if (loading && entries.isEmpty()) {
+            DEmptyState("正在核对回收记录…")
+        } else if (entries.isEmpty()) {
             DEmptyState(if (legacy) "没有旧版合并来源" else "回收站是空的")
         } else {
             val trashListState = rememberLazyListState()
@@ -1238,6 +1050,15 @@ fun DesktopTrashView(state: DesktopVaultState) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val version = when (entry) {
+                            is TrashEntry.Slot -> entry.t.art?.primary
+                            is TrashEntry.Version -> entry.v.ver
+                        }
+                        val image = rememberThumbBitmap(version?.let { state.lib?.thumb(it) })
+                        Box(Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)).background(CHigh), contentAlignment = Alignment.Center) {
+                            if (image != null) Image(image, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            else DIcon(DI.Layers, Muted, size = 20.dp)
+                        }
                         Column(Modifier.weight(1f)) {
                             when (entry) {
                                 is TrashEntry.Slot -> {
@@ -1262,37 +1083,16 @@ fun DesktopTrashView(state: DesktopVaultState) {
                             }
                             Text("删除时间：${fmt.format(Date(entry.deletedAt))}", color = Muted, fontSize = 11.sp)
                         }
-                        DButton("恢复", primary = true, onClick = {
-                            when (entry) {
-                                is TrashEntry.Version -> restore { trash.restoreVersion(entry.v) }
-                                is TrashEntry.Slot -> scope.launch {
-                                    runCatching { withContext(Dispatchers.IO) { trash.previewRestore(entry.t) } }
-                                        .onSuccess { plan ->
-                                            if (plan.missing.isEmpty() && !entry.t.viaMerge) restore { trash.restore(plan) }
-                                            else state.requestConfirm("核对恢复内容", buildString {
-                                                if (entry.t.viaMerge) append("将创建独立稿件，合并目标中的版本保持不变。")
-                                                if (plan.missing.isNotEmpty()) append("将移除失效引用 ${plan.missing.joinToString("、")}。")
-                                            }, confirmLabel = "继续恢复") { restore { trash.restore(plan) } }
-                                        }.onFailure { state.showToast(it.message ?: "记录无法核验") }
-                                }
-                            }
-                        })
+                        val canRestore = entry !is TrashEntry.Version || entry.v.artExists
+                        DButton(if (canRestore) "恢复" else "须先恢复整件", primary = true, enabled = canRestore && !loading,
+                            onClick = { state.restoreFromTrash(entry) })
                         if (!legacy && (entry !is TrashEntry.Slot || !entry.t.viaMerge)) {
-                            DButton("彻底删除", danger = true, onClick = {
-                                state.requestConfirm("彻底删除这条回收记录？", "删除后不能从回收站恢复。原图仍由空间清理单独核验。",
-                                    confirmLabel = "彻底删除", danger = true) {
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) { trash.purge(entry) }
-                                        if (!ok) state.showToast("记录已变化，请重新核对")
-                                        state.reloadAfterLocalWrite()
-                                    }
-                                }
-                            })
+                            DButton("彻底删除", danger = true, enabled = !loading, onClick = { state.requestTrashPurge(listOf(entry)) })
                         }
                     }
                 }
             }
-                DVerticalScrollbar(trashListState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            DVerticalScrollbar(trashListState, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
         }
     }

@@ -289,23 +289,27 @@ internal fun RoleScreen(
                         onClick = { menuOpen = true },
                         background = Color.Transparent,
                     )
-                    if (menuOpen) RoleMenu({ menuOpen = false }, buildList {
-                        if (outfitSheets.isNotEmpty()) {
-                            add(RoleOption("参考与设定", detail = "${outfitSheets.size} 张") { outfitsDialogOpen = true })
-                        }
-                        add(RoleOption("重命名") { renaming = true })
-                        add(RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true })
-                        add(RoleOption("更换原头像", enabled = canChangeAvatar) {
-                            cropAsCandidate = false
-                            picking = true
-                        })
-                        add(RoleOption("移动到世界观", enabled = canMove) { moving = true })
-                        add(RoleOption("附属（不计分摊）", selected = role.pet) {
-                            if (!tax.setPet(role.id, !role.pet)) toast(ctx, "保存失败，检查库目录是否可写")
-                            onChanged()
-                        })
-                        add(RoleOption("删除角色", destructive = true) { confirmDelete = true })
-                    })
+                    RoleMenu(
+                        onDismiss = { menuOpen = false },
+                        options = if (menuOpen) buildList {
+                            if (outfitSheets.isNotEmpty()) {
+                                add(RoleOption("参考与设定", detail = "${outfitSheets.size} 张") { outfitsDialogOpen = true })
+                            }
+                            add(RoleOption("重命名") { renaming = true })
+                            add(RoleOption("头像轮换", enabled = portraits != null) { portraitStudioOpen = true })
+                            add(RoleOption("更换原头像", enabled = canChangeAvatar) {
+                                cropAsCandidate = false
+                                picking = true
+                            })
+                            add(RoleOption("移动到世界观", enabled = canMove) { moving = true })
+                            add(RoleOption("附属（不计分摊）", selected = role.pet) {
+                                if (!tax.setPet(role.id, !role.pet)) toast(ctx, "保存失败，检查库目录是否可写")
+                                onChanged()
+                            })
+                            add(RoleOption("删除角色", destructive = true) { confirmDelete = true })
+                        } else emptyList(),
+                        expanded = menuOpen,
+                    )
                 }
             }
         }
@@ -435,11 +439,16 @@ internal fun RoleScreen(
                                             modifier = Modifier.weight(1f, fill = false))
                                         GIcon(GI.ChevronDown, OnMid, size = 16.dp)
                                     }
-                                    if (peersOpen) RoleMenu({ peersOpen = false }, groupedRelations.map { (other, link) ->
-                                        RoleOption(link.summary(role, other, compact = true)) {
-                                            pairRequest = RoleOverlay.Pair(roleId, other.id)
-                                        }
-                                    }, width = 254.dp)
+                                    RoleMenu(
+                                        onDismiss = { peersOpen = false },
+                                        options = if (peersOpen) groupedRelations.map { (other, link) ->
+                                            RoleOption(link.summary(role, other, compact = true)) {
+                                                pairRequest = RoleOverlay.Pair(roleId, other.id)
+                                            }
+                                        } else emptyList(),
+                                        width = 254.dp,
+                                        expanded = peersOpen,
+                                    )
                                 }
                             }
                             else -> Text("暂无关系", color = Muted, style = T.bodySm, modifier = Modifier.weight(1f))
@@ -905,24 +914,23 @@ internal fun RoleScreen(
         onOpenCoArts = { a, b -> onFilterCoRoles(setOf(a.id, b.id), coKind) },
     )
 
-    if (renaming) {
-        TextPromptDialog(
-            title = "重命名角色",
-            hint = "角色名",
-            initial = role.name,
-            onDismiss = { renaming = false },
-            onConfirm = { name ->
-                if (name.isNotBlank()) {
-                    if (!tax.renameRole(role.id, name)) {
-                        toast(ctx, "未能改名，请刷新后重试")
-                        return@TextPromptDialog
-                    }
-                    onChanged()
+    TextPromptDialog(
+        visible = renaming,
+        title = "重命名角色",
+        hint = "角色名",
+        initial = role.name,
+        onDismiss = { renaming = false },
+        onConfirm = { name ->
+            if (name.isNotBlank()) {
+                if (!tax.renameRole(role.id, name)) {
+                    toast(ctx, "未能改名，请刷新后重试")
+                    return@TextPromptDialog
                 }
-                renaming = false
-            },
-        )
-    }
+                onChanged()
+            }
+            renaming = false
+        },
+    )
 
     if (confirmDelete) {
         AlertDialog(

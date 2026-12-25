@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -47,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,19 +80,16 @@ import com.yejing.artvault.tagPool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @Composable
-private fun DModalCard(
+internal fun DModalCard(
     title: String,
     subtitle: String? = null,
     onDismiss: () -> Unit,
     widthDp: Int = 620,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
                 .width(widthDp.dp)
@@ -116,312 +111,221 @@ private fun DModalCard(
     }
 }
 
-// ── 1. 拖拽 / Ctrl+V / 选图入库工作台（全面接入日历时间、分组选签与画师选择弹窗） ──
+// ── 1. 拖拽 / Ctrl+V / 选图入库 ──
+
+@Composable
+fun DesktopImportDialog(state: DesktopVaultState, files: List<File>, onDismiss: () -> Unit) {
+    if (files.isEmpty()) return
+    val plan = remember(files) { DesktopImportPlan(files) }
+    val target = remember(files) { state.focusedArt }
+    DModalCard(
+        title = if (plan.arranging) "划分作品与版本" else "图片入库",
+        subtitle = when {
+            plan.arranging -> "${files.size} 张图片 · ${plan.grouping.works} 件作品 · 每件首张为主图，表单跟随首张保留"
+            plan.grouped -> "逐件填写 · 共 ${plan.grouping.works} 件 · 重复图片跳过，金额仍归原件"
+            else -> "已选 ${files.size} 张 · 入库时自动跳过重复图片"
+        },
+        onDismiss = onDismiss,
+        widthDp = 720,
+    ) {
+        DesktopImportBody(state, plan, target, onDismiss)
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DesktopImportDialog(
-    state: DesktopVaultState,
-    files: List<File>,
-    onDismiss: () -> Unit,
-) {
-    val canAppend = state.focusedArt != null
-    var mode by remember {
-        mutableStateOf(
-            if (files.size > 1) DesktopImportMode.MultiVersion else DesktopImportMode.Separate
-        )
-    }
-    var kind by remember { mutableStateOf(ArtKind.Artwork) }
-    var title by remember { mutableStateOf("") }
-    var artistList by remember { mutableStateOf<List<String>>(emptyList()) }
-    var shareTexts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var selfMade by remember { mutableStateOf(false) }
-    var priceStr by remember { mutableStateOf("") }
-    var platform by remember { mutableStateOf("") }
-    var worldId by remember { mutableStateOf<String?>(null) }
-    var folderId by remember { mutableStateOf<String?>(null) }
-    var roleIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var chosenTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var note by remember { mutableStateOf("") }
-    val guessedDate = remember(files) {
-        val ms = files.firstOrNull()?.lastModified()?.takeIf { it > 0 }
-        if (ms != null) {
-            Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-        } else Dates.now()
-    }
-    var receivedAt by remember { mutableStateOf(guessedDate) }
-    var dateTouched by remember { mutableStateOf(false) }
+internal fun DesktopImportFields(state: DesktopVaultState, plan: DesktopImportPlan) {
+    with(plan.current) {
+        var showDatePicker by remember { mutableStateOf(false) }
+        var showArtistPicker by remember { mutableStateOf(false) }
+        var showTagPicker by remember { mutableStateOf(false) }
 
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showArtistPicker by remember { mutableStateOf(false) }
-    var showTagPicker by remember { mutableStateOf(false) }
+        val artistPoolList = remember(state.arts, state.artists.all) { artistPool(state.arts, state.artists) }
+        val tagPoolList = remember(state.arts, state.tags.all) { tagPool(state.arts, state.tags) }
 
-    val artistPoolList = remember(state.arts, state.artists.all) { artistPool(state.arts, state.artists) }
-    val tagPoolList = remember(state.arts, state.tags.all) { tagPool(state.arts, state.tags) }
-
-    DModalCard(
-        title = "图片入库工作台 (${files.size} 张)",
-        subtitle = "自动流式计算 SHA-256 去重并生成 .w640.webp 缩略图",
-        onDismiss = onDismiss,
-        widthDp = 680,
-    ) {
-        Column(
-            modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(files) { f ->
-                    val bmp = rememberThumbBitmap(f)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(74.dp)) {
-                        Box(
-                            Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).background(CHigh),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (bmp != null) {
-                                Image(bmp, f.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        Text(f.name, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DChip("普通稿件", kind == ArtKind.Artwork) {
+                if (kind != ArtKind.Artwork) {
+                    kind = ArtKind.Artwork
+                    folderId = null
                 }
             }
-
-            DSectionLabel("入库方式")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DChip(DesktopImportMode.Separate.label, mode == DesktopImportMode.Separate) { mode = DesktopImportMode.Separate }
-                if (files.size > 1) {
-                    DChip(DesktopImportMode.MultiVersion.label, mode == DesktopImportMode.MultiVersion) { mode = DesktopImportMode.MultiVersion }
+            DChip("副库（制品、捏人、表格）", kind == ArtKind.NonArt) {
+                if (kind != ArtKind.NonArt) {
+                    kind = ArtKind.NonArt
+                    folderId = state.folders.defaultNonArtFolder()?.id
                 }
-                if (canAppend) {
-                    DChip("追加到「${state.focusedArt!!.title.ifBlank { "当前稿件" }}」", mode == DesktopImportMode.AppendToSelected) {
-                        mode = DesktopImportMode.AppendToSelected
-                    }
-                }
-            }
-
-            if (mode != DesktopImportMode.AppendToSelected) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DChip("普通稿件", kind == ArtKind.Artwork) {
-                        kind = ArtKind.Artwork
-                        folderId = null
-                    }
-                    DChip("非稿件（制品/捏人/表格）", kind == ArtKind.NonArt) {
-                        kind = ArtKind.NonArt
-                        folderId = state.folders.defaultNonArtFolder()?.id
-                    }
-                }
-
-                DTextField(title, { title = it }, "标题（选填）")
-
-                if (kind == ArtKind.Artwork) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DTextField(
-                            value = priceStr,
-                            onValueChange = { priceStr = it.filter(Char::isDigit) },
-                            placeholder = if (mode == DesktopImportMode.Separate && files.size > 1) "本批总价（元，自动均摊）" else "价格（元，0=免费）",
-                            modifier = Modifier.weight(1f),
-                        )
-                        DTextField(platform, { platform = it }, "平台（如 米画师）", modifier = Modifier.weight(1f))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(8.dp))
-                            .clickable { showArtistPicker = true }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val disp = when {
-                            selfMade -> "画师：自制"
-                            artistList.isNotEmpty() -> "画师：${artistList.joinToString(" / ")}"
-                            else -> "点击选择或新建画师（支持多人合作）…"
-                        }
-                        Text(disp, color = if (!selfMade && artistList.isEmpty()) Muted else Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-                        DIcon(DI.ChevronDown, Muted, size = 14.dp)
-                    }
-                    if (!selfMade && artistList.size >= 2) {
-                        DesktopArtistSharesCard(
-                            artists = artistList,
-                            shareTexts = shareTexts,
-                            totalPriceText = priceStr,
-                            onShareChange = { nm, digits ->
-                                val next = if (digits.isEmpty()) shareTexts - nm else shareTexts + (nm to digits)
-                                shareTexts = next
-                                val filled = artistList.mapNotNull { n -> next[n]?.toLongOrNull() }
-                                if (filled.size == artistList.size && priceStr.isBlank()) {
-                                    priceStr = filled.sum().toString()
-                                }
-                            },
-                            onSplitEvenly = {
-                                val t = priceStr.trim().toLongOrNull() ?: return@DesktopArtistSharesCard
-                                shareTexts = com.yejing.artvault.splitMoneyEvenly(t, artistList).mapValues { it.value.toString() }
-                            },
-                            onSyncTotalFromSum = { sum -> priceStr = sum.toString() },
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(CHigh)
-                            .border(1.dp, Outline, RoundedCornerShape(8.dp))
-                            .clickable { showDatePicker = true }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DIcon(DI.Calendar, Accent, size = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("收稿时间：$receivedAt", color = Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-                        Text(if (dateTouched) "已确认" else "文件推断", color = if (dateTouched) Mint else Amber, fontSize = 11.sp)
-                    }
-                    if (!dateTouched) {
-                        DChip("就是这个", selected = true, accentColor = Amber) { dateTouched = true }
-                    }
-                }
-
-                if (state.tax.worlds.isNotEmpty()) {
-                    DSectionLabel("世界观")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        DChip("未分", worldId == null) { worldId = null }
-                        state.tax.worlds.forEach { w -> DChip(w.name, worldId == w.id) { worldId = w.id } }
-                    }
-                }
-
-                val availFolders = if (kind == ArtKind.NonArt) state.folders.nonArtFolders else state.folders.artworkFolders
-                if (availFolders.isNotEmpty()) {
-                    DSectionLabel(if (kind == ArtKind.NonArt) "非稿件分类" else "归档文件夹")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (kind == ArtKind.Artwork) DChip("未分类", folderId == null) { folderId = null }
-                        availFolders.forEach { f -> DChip(f.name, folderId == f.id) { folderId = f.id } }
-                    }
-                }
-
-                if (state.tax.roles.isNotEmpty()) {
-                    DSectionLabel("角色")
-                    DesktopWorldRolePicker(
-                        tax = state.tax,
-                        activeWorldId = worldId,
-                        selectedRoleIds = roleIds.toSet(),
-                        onToggleRole = { r ->
-                            roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                        },
-                    )
-                }
-
-                DSectionLabel("标签")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CHigh)
-                        .border(1.dp, Outline, RoundedCornerShape(8.dp))
-                        .clickable { showTagPicker = true }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (chosenTags.isEmpty()) "点击打开分组折叠选签器（选填）…" else chosenTags.joinToString("、") { "#$it" },
-                        color = if (chosenTags.isEmpty()) Muted else Accent,
-                        fontSize = 12.5.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DIcon(DI.ChevronDown, Muted, size = 14.dp)
-                }
-
-                DTextField(note, { note = it }, "备注（选填）")
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            DButton("取消", onClick = onDismiss)
-            Spacer(Modifier.width(8.dp))
-            DButton("开始入库", primary = true, onClick = {
-                val curShareMap = if (!selfMade && artistList.size >= 2) {
-                    artistList.mapNotNull { nm -> shareTexts[nm]?.trim()?.toLongOrNull()?.let { nm to it } }.toMap()
-                } else emptyMap()
-                val form = ImportForm(
-                    worldId = worldId,
-                    folderId = folderId,
-                    roleIds = roleIds,
-                    title = title,
-                    artist = if (selfMade) "" else artistList.firstOrNull().orEmpty(),
-                    artists = if (selfMade) emptyList() else artistList,
-                    artistPrices = curShareMap,
-                    selfMade = selfMade,
-                    platform = platform,
-                    note = note,
-                    priceTotal = priceStr.trim().takeIf { it.isNotEmpty() }?.toLongOrNull(),
-                    receivedAt = receivedAt.ifBlank { Dates.now() },
-                    dateGuessed = !dateTouched,
-                    tags = chosenTags,
-                    kind = kind,
+        DTextField(title, { title = it }, "标题（选填）")
+
+        if (kind == ArtKind.Artwork) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DTextField(
+                    value = priceStr,
+                    onValueChange = { priceStr = it.filter(Char::isDigit) },
+                    placeholder = if (!plan.grouped && plan.mode == DesktopImportMode.Separate && plan.files.size > 1) "本批总价（元，自动均摊）" else "价格（元，0=免费）",
+                    modifier = Modifier.weight(1f),
                 )
-                state.importLocalFiles(files, mode, form, state.focusedArt?.id) { res ->
-                    val msg = buildString {
-                        if (mode == DesktopImportMode.MultiVersion && res.done > 0) append("已入库 1 件（${res.versions} 个版本）")
-                        else if (res.done > 0) append("已入库 ${res.done} 项")
-                        if (res.skipped > 0) append(" · 跳过重复 ${res.skipped} 张")
-                        if (res.failed > 0) append(" · 失败 ${res.failed} 张(${res.firstError.orEmpty()})")
-                    }.ifBlank { "没有新图片需要入库" }
-                    state.showToast(msg)
-                }
-                onDismiss()
-            })
+                DTextField(platform, { platform = it }, "平台（如 米画师）", modifier = Modifier.weight(1f))
+            }
         }
-    }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(CHigh)
+                .border(1.dp, Outline, RoundedCornerShape(8.dp))
+                .clickable { showArtistPicker = true }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val disp = when {
+                selfMade -> "画师：自制"
+                artistList.isNotEmpty() -> "画师：${artistList.joinToString(" / ")}"
+                else -> "点击选择或新建画师（支持多人合作）…"
+            }
+            Text(disp, color = if (!selfMade && artistList.isEmpty()) Muted else Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+            DIcon(DI.ChevronRight, Muted, size = 14.dp)
+        }
+        if (kind == ArtKind.Artwork && !selfMade && artistList.size >= 2) {
+            DesktopArtistSharesCard(
+                artists = artistList,
+                shareTexts = shareTexts,
+                totalPriceText = priceStr,
+                onShareChange = { nm, digits ->
+                    val next = if (digits.isEmpty()) shareTexts - nm else shareTexts + (nm to digits)
+                    shareTexts = next
+                    val filled = artistList.mapNotNull { n -> next[n]?.toLongOrNull() }
+                    if (filled.size == artistList.size && priceStr.isBlank()) {
+                        priceStr = filled.sum().toString()
+                    }
+                },
+                onSplitEvenly = {
+                    val t = priceStr.trim().toLongOrNull() ?: return@DesktopArtistSharesCard
+                    shareTexts = com.yejing.artvault.splitMoneyEvenly(t, artistList).mapValues { it.value.toString() }
+                },
+                onSyncTotalFromSum = { sum -> priceStr = sum.toString() },
+            )
+        }
 
-    if (showDatePicker) {
-        DesktopDateTimeDialog(
-            initial = receivedAt,
-            onDismiss = { showDatePicker = false },
-            onConfirm = {
-                receivedAt = it
-                dateTouched = true
-                showDatePicker = false
-            },
-        )
-    }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CHigh)
+                    .border(1.dp, Outline, RoundedCornerShape(8.dp))
+                    .clickable { showDatePicker = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DIcon(DI.Calendar, Accent, size = 14.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("收稿时间：$receivedAt", color = Paper, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                Text(if (dateTouched) "已确认" else "文件推断", color = if (dateTouched) Mint else Amber, fontSize = 11.sp)
+            }
+            if (!dateTouched) {
+                DChip("就是这个", selected = true, accentColor = Amber) { dateTouched = true }
+            }
+        }
 
-    if (showArtistPicker) {
-        DesktopMultiArtistPickerDialog(
-            pool = artistPoolList,
-            artists = state.artists,
-            current = if (selfMade) emptyList() else artistList,
-            selfMade = selfMade,
-            onDismiss = { showArtistPicker = false },
-            onConfirm = { picked ->
-                artistList = picked
-                shareTexts = shareTexts.filterKeys { it in picked }
-                selfMade = false
-                showArtistPicker = false
-            },
-            onSelectSelfMade = {
-                artistList = emptyList()
-                shareTexts = emptyMap()
-                selfMade = true
-                showArtistPicker = false
-            },
-        )
-    }
+        if (state.tax.worlds.isNotEmpty()) {
+            DSectionLabel("世界观")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                DChip("未分", worldId == null) { worldId = null }
+                state.tax.worlds.forEach { w -> DChip(w.name, worldId == w.id) { worldId = w.id } }
+            }
+        }
 
-    if (showTagPicker) {
-        DesktopTagPickerDialog(
-            pool = tagPoolList,
-            tags = state.tags,
-            current = chosenTags,
-            tax = state.tax,
-            activeRoleIds = roleIds.toSet(),
-            autoFoldIrrelevantRoles = state.autoFoldRoleTagGroups,
-            onDismiss = { showTagPicker = false },
-            onConfirm = { chosenTags = it; showTagPicker = false },
-        )
+        val availFolders = if (kind == ArtKind.NonArt) state.folders.nonArtFolders else state.folders.artworkFolders
+        if (availFolders.isNotEmpty()) {
+            DSectionLabel(if (kind == ArtKind.NonArt) "副库文件夹" else "归档文件夹")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (kind == ArtKind.Artwork) DChip("未分类", folderId == null) { folderId = null }
+                availFolders.forEach { f -> DChip(f.name, folderId == f.id) { folderId = f.id } }
+            }
+        }
+
+        if (state.tax.roles.isNotEmpty()) {
+            DSectionLabel("角色")
+            DesktopWorldRolePicker(
+                tax = state.tax,
+                activeWorldId = worldId,
+                selectedRoleIds = roleIds.toSet(),
+                onConfirm = { roleIds = it.included.toList() },
+            )
+        }
+
+        DSectionLabel("标签")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(CHigh)
+                .border(1.dp, Outline, RoundedCornerShape(8.dp))
+                .clickable { showTagPicker = true }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (chosenTags.isEmpty()) "点击打开分组折叠选签器（选填）…" else chosenTags.joinToString("、") { "#$it" },
+                color = if (chosenTags.isEmpty()) Muted else Accent,
+                fontSize = 12.5.sp,
+                modifier = Modifier.weight(1f),
+            )
+            DIcon(DI.ChevronRight, Muted, size = 14.dp)
+        }
+
+        DTextField(note, { note = it }, "备注（选填）")
+
+        if (showDatePicker) {
+            DesktopDateTimeDialog(
+                initial = receivedAt,
+                onDismiss = { showDatePicker = false },
+                onConfirm = {
+                    receivedAt = it
+                    dateTouched = true
+                    showDatePicker = false
+                },
+            )
+        }
+
+        if (showArtistPicker) {
+            DesktopMultiArtistPickerDialog(
+                pool = artistPoolList,
+                artists = state.artists,
+                current = if (selfMade) emptyList() else artistList,
+                selfMade = selfMade,
+                onDismiss = { showArtistPicker = false },
+                onConfirm = { picked ->
+                    artistList = picked
+                    shareTexts = shareTexts.filterKeys { it in picked }
+                    selfMade = false
+                    showArtistPicker = false
+                },
+                onSelectSelfMade = {
+                    artistList = emptyList()
+                    shareTexts = emptyMap()
+                    selfMade = true
+                    showArtistPicker = false
+                },
+            )
+        }
+
+        if (showTagPicker) {
+            DesktopTagPickerDialog(
+                pool = tagPoolList,
+                tags = state.tags,
+                current = chosenTags,
+                tax = state.tax,
+                activeRoleIds = roleIds.toSet(),
+                autoFoldIrrelevantRoles = state.autoFoldRoleTagGroups,
+                onDismiss = { showTagPicker = false },
+                onConfirm = { chosenTags = it; showTagPicker = false },
+            )
+        }
     }
 }
 
@@ -692,18 +596,33 @@ fun DesktopVersionManagerDialog(
     artId: String,
     onDismiss: () -> Unit,
 ) {
-    val art = state.arts.firstOrNull { it.id == artId } ?: return
-    val edits = remember(art.id, art.versions) {
-        mutableStateListOf<VerEdit>().apply {
-            art.versions.sortedByDescending { it.isPrimary }.forEachIndexed { idx, v ->
-                add(VerEdit(blob = v.blob, label = v.label, uid = v.id.ifBlank { "${v.blob}_$idx" }, id = v.id))
-            }
+    val latest = state.byId[artId]
+    if (latest == null) {
+        LaunchedEffect(artId) { onDismiss() }
+        return
+    }
+    var art by remember(artId) { mutableStateOf(latest) }
+    val initial = remember(art) {
+        art.versions.sortedByDescending { it.isPrimary }.mapIndexed { index, v ->
+            VerEdit(blob = v.blob, label = v.label, uid = "${v.id}:$index", id = v.id)
         }
     }
-    var splitPicks by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pickingMoveTarget by remember { mutableStateOf(false) }
+    val edits = remember(art) { mutableStateListOf<VerEdit>().apply { addAll(initial) } }
+    val legacy = initial.any { it.id.isBlank() } || initial.distinctBy { it.id }.size != initial.size
+    val stale = art.versions != latest.versions || art.revision != latest.revision
+    val changed = edits.toList() != initial
+    val removed = initial.size - edits.size
+    val ready = !changed && !stale && !state.writing
+    var splitPicks by remember(art) { mutableStateOf<Set<String>>(emptySet()) }
+    var pickingMoveTarget by remember(art) { mutableStateOf(false) }
 
-    if (pickingMoveTarget && splitPicks.isNotEmpty() && splitPicks.size < art.versions.size) {
+    fun leave() {
+        if (state.writing) return
+        if (!changed) onDismiss()
+        else state.requestConfirm("放弃本次版本修改？", "未保存的改名、排序和移除操作将丢失。", "放弃修改", danger = true, onConfirm = onDismiss)
+    }
+
+    if (ready && pickingMoveTarget && splitPicks.isNotEmpty() && splitPicks.size < art.versions.size) {
         DesktopMoveVersionsTargetModal(
             state = state,
             srcArt = art,
@@ -719,16 +638,16 @@ fun DesktopVersionManagerDialog(
 
     DModalCard(
         title = "版本管理 · ${art.title.ifBlank { "未命名" }}",
-        subtitle = "调整版本名称、排序、主图，或勾选部分版本拆出为新稿 / 并入其他已有稿件",
-        onDismiss = onDismiss,
+        subtitle = "首行为主图。勾选部分版本可拆出为新稿或并入其他已有稿件。",
+        onDismiss = ::leave,
         widthDp = 680,
     ) {
         LazyColumn(
-            modifier = Modifier.heightIn(max = 390.dp),
+            modifier = Modifier.heightIn(max = 390.dp).weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(edits, key = { _, e -> e.uid }) { idx, e ->
-                val ver = art.versions.firstOrNull { it.id == e.id || it.blob == e.blob }
+                val ver = art.versions.firstOrNull { it.id == e.id && it.blob == e.blob }
                 val blobFile = ver?.let { state.lib?.blob(it) }
                 val thumb = ver?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: blobFile }
                 val bmp = rememberThumbBitmap(thumb)
@@ -780,7 +699,7 @@ fun DesktopVersionManagerDialog(
                         val item = edits.removeAt(idx)
                         edits.add(idx + 1, item)
                     })
-                    if (edits.size > 1 && e.id.isNotBlank()) {
+                    if (edits.size > 1 && !legacy) {
                         val picked = e.id in splitPicks
                         DChip(if (picked) "已勾选" else "勾选", picked) {
                             splitPicks = if (picked) splitPicks - e.id else splitPicks + e.id
@@ -788,9 +707,9 @@ fun DesktopVersionManagerDialog(
                     }
                     DIconButton(
                         icon = DI.Trash,
-                        tint = if (edits.size > 1) Warn else Muted,
+                        tint = if (edits.size > 1 && !legacy) Warn else Muted,
                         onClick = {
-                            if (edits.size > 1) {
+                            if (edits.size > 1 && !legacy) {
                                 splitPicks = splitPicks - e.id
                                 edits.removeAt(idx)
                             }
@@ -801,13 +720,27 @@ fun DesktopVersionManagerDialog(
         }
 
         Spacer(Modifier.height(14.dp))
-        val canMoveOrSplit = splitPicks.isNotEmpty() && splitPicks.size < art.versions.size && splitPicks.size < edits.size
+        val hint = when {
+            stale -> "同步后版本或稿件已变化，请重新载入后再修改。"
+            legacy -> "旧版数据的版本编号不完整，先保存补全后即可移除或拆分。"
+            removed > 0 -> "保存后 $removed 个版本会移入回收站，本次修改不进撤销历史。"
+            changed -> "有未保存的版本修改，保存后再追加、拆分或并入。"
+            splitPicks.size == edits.size -> "至少要给当前作品保留一个版本。"
+            else -> null
+        }
+        if (hint != null) Text(hint, color = if (stale || removed > 0) Warn else OnMid, fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 10.dp))
+        val canMoveOrSplit = ready && splitPicks.isNotEmpty() && splitPicks.size < edits.size
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DButton("+ 追加新版本", onClick = {
+            DButton("+ 追加新版本", enabled = ready, onClick = {
                 val picked = DesktopOsActions.pickImageFiles("选择要追加的版本图片")
                 if (picked.isNotEmpty()) {
                     state.importLocalFiles(picked, DesktopImportMode.AppendToSelected, ImportForm(), art.id) { res ->
-                        state.showToast("已追加 ${res.done} 个版本" + if (res.skipped > 0) "（跳过重复 ${res.skipped}）" else "")
+                        state.showToast(buildString {
+                            append("已追加 ${res.done} 个版本")
+                            if (res.skipped > 0) append(" · 跳过重复 ${res.skipped} 张")
+                            if (res.failed > 0) append(" · 失败 ${res.failed} 张，${res.firstError.orEmpty()}")
+                        })
                     }
                     onDismiss()
                 }
@@ -822,12 +755,20 @@ fun DesktopVersionManagerDialog(
                 })
             }
             Spacer(Modifier.weight(1f))
-            DButton("取消", onClick = onDismiss)
-            DButton("保存", primary = true, onClick = {
-                val hasDeletion = edits.size < art.versions.size
-                state.saveVersions(art, edits.toList(), 0, hasDeletion)
-                onDismiss()
-            })
+            DButton(if (changed) "取消" else "关闭", onClick = ::leave)
+            if (stale) {
+                DButton("重新载入", primary = true, onClick = {
+                    if (!changed) art = latest else state.requestConfirm(
+                        "重新载入版本？", "将放弃未保存的版本修改。", "重新载入", danger = true,
+                    ) { art = latest }
+                })
+            } else {
+                DButton(
+                    text = if (legacy) "补全编号" else if (removed > 0) "保存并移除 $removed 版" else "保存",
+                    enabled = (changed || legacy) && !state.writing, primary = true, danger = removed > 0,
+                    onClick = { state.saveVersions(art, edits.toList(), 0, removed > 0, onDismiss) },
+                )
+            }
         }
     }
 }
@@ -851,18 +792,15 @@ private fun DesktopMoveVersionsTargetModal(
         if (srcRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in srcRoles } }
     }
 
-    val candidates = remember(poolWithoutSelf, query, kindFilter, sameRoleOnly, srcRoles) {
+    val candidates = remember(poolWithoutSelf, state.names, state.tax, query, kindFilter, sameRoleOnly, srcRoles) {
         val q = query.trim().lowercase()
         poolWithoutSelf.asSequence()
             .filter { a ->
-                (kindFilter == KindFilter.All ||
-                    (kindFilter == KindFilter.Artwork && a.kind == ArtKind.Artwork) ||
-                    (kindFilter == KindFilter.NonArt && a.kind == ArtKind.NonArt)) &&
+                kindFilter.accepts(a) &&
                     (!sameRoleOnly || srcRoles.isEmpty() || a.roleIds.any { it in srcRoles }) &&
                     (q.isEmpty() || state.names.searchText(a, state.tax).contains(q))
             }
             .sortedByDescending { Dates.sortKey(it.receivedAt) }
-            .take(160)
             .toList()
     }
 
@@ -1208,33 +1146,23 @@ fun DesktopLinkPickerDialog(
         } else emptySet()
     }
 
-    val refSheetIds = remember(state.arts) {
-        val refLabels = setOf("设定图", "公式立绘", "服设")
-        val set = HashSet<String>()
-        state.arts.forEach { a ->
-            a.links.forEach { l -> if (l.label in refLabels) set.add(l.targetId) }
-        }
-        set
-    }
-
+    val refSheetIds = state.references.keys
     val poolWithoutSelf = remember(state.arts, srcSet) { state.arts.filter { it.id !in srcSet } }
+    val referenceCount = remember(poolWithoutSelf, refSheetIds) { poolWithoutSelf.count { it.isReference(refSheetIds) } }
     val sameRoleCount = remember(poolWithoutSelf, srcRoles) {
         if (srcRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in srcRoles } }
     }
 
-    val candidates = remember(poolWithoutSelf, query, kindFilter, sameRoleOnly, refOnly, srcRoles, refSheetIds) {
+    val candidates = remember(poolWithoutSelf, state.names, state.tax, query, kindFilter, sameRoleOnly, refOnly, srcRoles, refSheetIds) {
         val q = query.trim().lowercase()
         poolWithoutSelf.asSequence()
             .filter { a ->
-                (kindFilter == KindFilter.All ||
-                    (kindFilter == KindFilter.Artwork && a.kind == ArtKind.Artwork) ||
-                    (kindFilter == KindFilter.NonArt && a.kind == ArtKind.NonArt)) &&
+                kindFilter.accepts(a) &&
                     (!sameRoleOnly || srcRoles.isEmpty() || a.roleIds.any { it in srcRoles }) &&
-                    (!refOnly || a.id in refSheetIds) &&
+                    (!refOnly || a.isReference(refSheetIds)) &&
                     (q.isEmpty() || state.names.searchText(a, state.tax).contains(q))
             }
             .sortedByDescending { Dates.sortKey(it.receivedAt) }
-            .take(160)
             .toList()
     }
 
@@ -1283,7 +1211,7 @@ fun DesktopLinkPickerDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             DTextField(query, { query = it }, "搜索目标标题、角色、画师、标签…", modifier = Modifier.weight(1f))
             if (candidates.isNotEmpty()) {
-                DChip(if (allVisiblePicked) "取消全选" else "全选当前", allVisiblePicked) {
+                DChip(if (allVisiblePicked) "取消全选" else "全选当前 (${candidates.size})", allVisiblePicked) {
                     val visIds = candidates.mapTo(HashSet()) { it.id }
                     pickedTargetIds = if (allVisiblePicked) pickedTargetIds - visIds else pickedTargetIds + visIds
                 }
@@ -1297,8 +1225,8 @@ fun DesktopLinkPickerDialog(
             if (sameRoleCount > 0) {
                 DChip("同角色 ($sameRoleCount)", sameRoleOnly) { sameRoleOnly = !sameRoleOnly }
             }
-            if (refSheetIds.isNotEmpty()) {
-                DChip("设定图", refOnly) { refOnly = !refOnly }
+            if (referenceCount > 0 || refOnly) {
+                DChip("常用参考与设定 ($referenceCount)", refOnly) { refOnly = !refOnly }
             }
         }
 
@@ -1713,7 +1641,7 @@ fun DesktopDeleteConfirmDialog(
 ) {
     DModalCard(
         title = "移入回收站",
-        subtitle = "即将把 $count 件条目移入库内回收站（blobs/ 原图文件永不删除，随时可在回收站无损恢复）",
+        subtitle = "将 $count 件作品移入回收站。原图会保留，可在彻底删除前恢复。",
         onDismiss = onDismiss,
         widthDp = 430,
     ) {

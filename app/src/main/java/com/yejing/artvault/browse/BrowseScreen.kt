@@ -77,6 +77,8 @@ import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
+import com.yejing.artvault.AppDropdownMenu
+import com.yejing.artvault.AppDropdownMenuItem
 import com.yejing.artvault.CheckerBoard
 import com.yejing.artvault.Dates
 import com.yejing.artvault.KindFilter
@@ -88,7 +90,6 @@ import com.yejing.artvault.GalleryScope
 import com.yejing.artvault.Gap
 import com.yejing.artvault.GlideSpring
 import com.yejing.artvault.ReferenceLinkStat
-import com.yejing.artvault.gapCount
 import com.yejing.artvault.rememberAppColorAsState
 import com.yejing.artvault.rememberAppFloatAsState
 import com.yejing.artvault.Ink
@@ -123,7 +124,6 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BrowseScreen(
-    gapSource: List<Art>,
     finishedQueue: Boolean,
     searchAnchor: String?,
     onAnchored: () -> Unit,
@@ -200,12 +200,7 @@ fun BrowseScreen(
     // 稿库用 LazyColumn：月标头要冻结，而官方 stickyHeader 只支持列表不支持网格。
     // 选择态见下方 Selection（拖动连选由 listDragSelect 提供）。
     val sel = remember(lib.artworksDir) { SelectionState() }
-    var showGaps by remember { mutableStateOf(false) }
     val color = com.yejing.artvault.VisionColor.swatchById(colorId)
-    if (showGaps) GapPicker(gapSource, filter.gaps, { showGaps = false }) { gaps ->
-        showGaps = false
-        onFilter(filter.copy(gaps = gaps))
-    }
     // 三个视角各自持有独立的 LazyListState：
     // 1) 彻底避免从长列表（稿件/展厅）切到短列表（参考）时第一帧越界、第二帧才回顶导致的闪屏；
     // 2) 切去「参考」拿完设定图再切回「稿件」，停留在刚才翻到的位置不丢失。
@@ -246,8 +241,6 @@ fun BrowseScreen(
             }
         }
     }
-    // 「待整理」胶囊上的数字：当前类型范围的口径（制品/制图天然为 0）
-    val gapTotal = remember(gapSource, filter.gaps) { if (filter.gaps.isEmpty()) gapSource.gapCount() else shown.size }
     // 版本总数与世界观数：筛选开启时实时反映筛选结果（shown），未筛选时保持全库口径
     val versionTotal = remember(shown) { shown.sumOf { it.versions.size } }
     val worldCount = remember(shown, filter.isEmpty, tax.worlds) {
@@ -485,13 +478,12 @@ fun BrowseScreen(
                         size = 36.dp,
                         iconSize = 18.dp,
                     )
-                    DropdownMenu(
+                    AppDropdownMenu(
                         expanded = moreMenuOpen,
                         onDismissRequest = { moreMenuOpen = false },
-                        containerColor = CHigh,
                     ) {
                         if (pickHint == null && shown.isNotEmpty()) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("多选整理", style = T.bodySm, color = Paper) },
                                 onClick = {
                                     moreMenuOpen = false
@@ -500,7 +492,7 @@ fun BrowseScreen(
                             )
                         }
                         if (galleryScope == GalleryScope.SubLibrary && onOpenSubLibFolders != null) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("按副库分类查看", style = T.bodySm, color = Accent) },
                                 onClick = {
                                     moreMenuOpen = false
@@ -509,7 +501,7 @@ fun BrowseScreen(
                             )
                         }
                         if (galleryScope != GalleryScope.Reference || filter.starredOnly) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
@@ -517,12 +509,7 @@ fun BrowseScreen(
                                             style = T.bodySm,
                                             color = if (filter.starredOnly) Accent else Paper,
                                         )
-                                        if (filter.hasExplicitKind) {
-                    ChipPill("${filter.kind.label} ×", selected = true) {
-                        onFilter(filter.copy(kind = KindFilter.Artwork, explicitKind = false))
-                    }
-                }
-                if (filter.starredOnly) {
+                                        if (filter.starredOnly) {
                                             Spacer(Modifier.width(Space.s))
                                             GIcon(GI.Check, Accent, size = 14.dp)
                                         }
@@ -536,7 +523,7 @@ fun BrowseScreen(
                         }
                         SortKey.entries.forEach { k ->
                             val active = filter.sort.key == k
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
@@ -557,7 +544,7 @@ fun BrowseScreen(
                             )
                         }
                         if (jumpLastCleaned != null) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("跳到上次修改", style = T.bodySm, color = OnMid) },
                                 onClick = {
                                     moreMenuOpen = false
@@ -566,7 +553,7 @@ fun BrowseScreen(
                             )
                         }
                         if (jumpLastStarred != null) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("跳到最近星标", style = T.bodySm, color = OnMid) },
                                 onClick = {
                                     moreMenuOpen = false
@@ -722,7 +709,7 @@ fun BrowseScreen(
                         start = 16.dp,
                         end = 16.dp,
                         top = 0.dp,
-                        bottom = 118.dp + navBottom,
+                        bottom = com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 40.dp + navBottom,
                     ),
                     modifier = Modifier
                         .fillMaxSize()
@@ -832,7 +819,7 @@ fun BrowseScreen(
                     state = listState,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(bottom = 96.dp + navBottom),
+                        .padding(bottom = com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 20.dp + navBottom),
                     bubbleText = { idx -> rowMonth.getOrNull(idx)?.label.orEmpty() },
                     enabledState = scrollBarEnabled,
                 )
@@ -843,7 +830,7 @@ fun BrowseScreen(
                     onClick = { scope.launch { listState.scrollToItem(0) } },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 20.dp, bottom = 84.dp + navBottom),
+                        .padding(end = 20.dp, bottom = com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 10.dp + navBottom),
                 )
                 }
             }
@@ -891,10 +878,17 @@ internal fun SelectionActions(
     val batchFlag = com.yejing.artvault.LocalBatchFlag.current
     val allStarred = targets.isNotEmpty() && targets.all { it.starred }
     val allReference = targets.isNotEmpty() && targets.all { it.reference }
+    val artworkTargets = targets.filter { it.kind == ArtKind.Artwork }
+    val nonArtTargets = targets.filter { it.kind == ArtKind.NonArt }
     GaoActionBar(
         count = targets.size,
         onAssign = onAssign,
-        onConvert = if (convert != null && targets.any { it.kind == ArtKind.Artwork }) ({ convert(targets) }) else null,
+        onConvert = if (convert != null && artworkTargets.isNotEmpty()) {
+            { convert(com.yejing.artvault.ConvertRequest(artworkTargets, toArtwork = false)) }
+        } else null,
+        onConvertToArtwork = if (convert != null && nonArtTargets.isNotEmpty()) {
+            { convert(com.yejing.artvault.ConvertRequest(nonArtTargets, toArtwork = true)) }
+        } else null,
         onMerge = onMerge,
         onExport = onExport,
         onDelete = onDelete,
@@ -1362,10 +1356,10 @@ internal fun SortPill(f: Filter, onChange: (Filter) -> Unit) {
         ) {
             GIcon(GI.Sort, if (custom) Accent else OnMid, size = 17.dp)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        AppDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             SortKey.entries.forEach { k ->
                 val active = f.sort.key == k
-                DropdownMenuItem(
+                AppDropdownMenuItem(
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(

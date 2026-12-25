@@ -9,8 +9,13 @@ val LocalHidePrices = compositionLocalOf { false }
 val LocalShowCardTitle = compositionLocalOf { true }
 val LocalShowFilmstrip = compositionLocalOf { true }
 val LocalExpandVersions = compositionLocalOf<((Art) -> Unit)?> { null }
+internal data class ConvertRequest(
+    val targets: List<Art>,
+    val toArtwork: Boolean,
+)
+
 val LocalOpenPoster = compositionLocalOf<((List<Art>, Filter) -> Unit)?> { null }
-internal val LocalConvertSelection = compositionLocalOf<((List<Art>) -> Unit)?> { null }
+internal val LocalConvertSelection = compositionLocalOf<((ConvertRequest) -> Unit)?> { null }
 internal val LocalBatchFlag = compositionLocalOf<((List<Art>, BatchFlag, Boolean) -> Unit)?> { null }
 
 internal data class UndoState(val opId: String, val label: String)
@@ -193,5 +198,8 @@ internal fun resolveHomeSourceAndFilter(
 ): Pair<List<Art>, Filter> = if (filter.hasExplicitKind) {
     source to filter
 } else {
-    source.filterByGalleryScope(galleryScope, allArts, referenceIds) to filter.copy(kind = KindFilter.All, explicitKind = false)
+    source.filterByGalleryScope(galleryScope, allArts, referenceIds) to filter.copy(
+        kind = if (galleryScope == GalleryScope.SubLibrary) KindFilter.NonArt else KindFilter.All,
+        explicitKind = false,
+    )
 }

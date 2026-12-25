@@ -58,8 +58,10 @@ fun DesktopAdvancedFilterDialog(
     state: DesktopVaultState,
     onDismiss: () -> Unit,
 ) {
-    var groups by remember(state.filter.ruleGroups) {
-        val init = state.filter.ruleGroups.filter { it.rules.isNotEmpty() }
+    val repair = state.repairingPreset
+    val baseFilter = repair?.filter ?: state.filter
+    var groups by remember(baseFilter.ruleGroups) {
+        val init = baseFilter.activeRuleGroups
         mutableStateOf(if (init.isNotEmpty()) init else listOf(FilterRuleGroup()))
     }
     var pickingTagFor by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -68,21 +70,23 @@ fun DesktopAdvancedFilterDialog(
     val templates = remember(state.tax.roles, state.tags.all, state.tags.groups) {
         FilterRuleEngine.defaultTemplates(state.tax, state.tags)
     }
+    val sections = remember(groups) { groups.sections() }
+    var showLogic by remember { mutableStateOf(false) }
     val hasAnyRule = remember(groups) { groups.any { it.rules.isNotEmpty() } }
     val naturalSummary = remember(groups, state.tax.roles, state.tags.all, state.tags.groups) {
         FilterRuleEngine.summarizeGroupsNatural(groups, state.tax, state.tags)
     }
 
     val tagPool0 = remember(state.arts, state.tags.all) { tagPool(state.arts, state.tags) }
-    val baseArts = remember(state.arts, state.filter, state.names, state.tax, state.tags) {
-        state.filter.copy(ruleGroups = emptyList()).apply(state.arts, state.names, state.tax, tagBook = state.tags)
+    val baseArts = remember(state.arts, baseFilter, state.activeTab.scope, state.nav, state.names, state.tax, state.tags) {
+        state.queryGallery(baseFilter.copy(ruleGroups = emptyList()))
     }
-    val evalCtx = remember(state.tax, state.names, state.tags, groups) {
-        FilterRuleEngine.EvalContext(state.tax, state.names, state.tags, groups)
+    val issue = remember(groups, state.tax, state.tags) { groups.firstProblem(state.tax, state.tags) }
+    val preview = remember(baseArts, groups, state.tax, state.tags, state.names) {
+        if (issue == null) previewDesktopRules(baseArts, groups, FilterRuleEngine.EvalContext(state.tax, state.names, state.tags, groups))
+        else null
     }
-    val totalHits = remember(baseArts, groups, evalCtx) {
-        baseArts.count { FilterRuleEngine.matchesGroups(it, groups, evalCtx) }
-    }
+    val totalHits = preview?.total ?: 0
 
     fun updateGroup(gIdx: Int, transform: (FilterRuleGroup) -> FilterRuleGroup) {
         groups = groups.mapIndexed { i, g -> if (i == gIdx) transform(g) else g }
@@ -113,7 +117,7 @@ fun DesktopAdvancedFilterDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
                 .width(700.dp)
@@ -123,8 +127,8 @@ fun DesktopAdvancedFilterDialog(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("高级筛选条件", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("组内全部满足 (AND) · 蓝组或者 (OR) · 红组但排除 (NOT)", color = Muted, fontSize = 11.5.sp)
+                    Text(repair?.let { "补全预设 · ${it.name}" } ?: "高级筛选条件", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("组内全部满足，条件组之间取并集，最后剔除排除组。", color = Muted, fontSize = 11.5.sp)
                 }
                 if (hasAnyRule) {
                     DChip("常用模板…", selected = false) { showTemplatePicker = true }
@@ -145,12 +149,15 @@ fun DesktopAdvancedFilterDialog(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(naturalSummary, color = Paper, fontSize = 12.sp)
+                    Text(naturalSummary, color = Paper, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(10.dp))
+                    DButton("查看逻辑", { showLogic = true }, compact = true)
                 }
             }
 
             val scroll = rememberScrollState()
-            Box(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 470.dp)) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 470.dp).weight(1f, fill = false)) {
                 Column(
                     modifier = Modifier.fillMaxWidth().verticalScroll(scroll).padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -184,16 +191,15 @@ fun DesktopAdvancedFilterDialog(
                         }
                     }
 
-                    var posSeq = 0
-                    var excSeq = 0
-                    groups.forEachIndexed { gIdx, grp ->
+                    sections.forEachIndexed { displayIndex, section ->
+                        val gIdx = section.index
+                        val grp = section.group
                         val isExc = grp.exclude
-                        val seqNum = if (isExc) ++excSeq else ++posSeq
-                        if (gIdx > 0) {
+                        if (displayIndex > 0) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f).height(1.dp).background(OutlineSoft))
                                 Text(
-                                    if (isExc) "但排除 (NOT)" else "或者 (OR)",
+                                    when { !isExc -> "或"; section.ordinal == 1 -> "从以上结果排除"; else -> "再排除" },
                                     color = if (isExc) Warn else Accent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -207,10 +213,7 @@ fun DesktopAdvancedFilterDialog(
                             }
                         }
 
-                        val grpHits = remember(baseArts, grp, evalCtx) {
-                            if (grp.rules.isEmpty()) if (isExc) 0 else baseArts.size
-                            else baseArts.count { FilterRuleEngine.matchesGroup(it, grp, evalCtx) }
-                        }
+                    val grpHits = preview?.hits?.get(gIdx) ?: 0
 
                         Column(
                             modifier = Modifier
@@ -223,14 +226,14 @@ fun DesktopAdvancedFilterDialog(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    if (isExc) "排除组 $seqNum · 但排除同时满足以下全部" else "条件组 $seqNum · 满足以下全部条件",
+                                    "${section.title} · 同时满足以下条件",
                                     color = if (isExc) Warn else Paper,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    if (isExc) "排除 $grpHits 件" else "命中 $grpHits 件",
+                                    if (grp.rules.isEmpty()) "空组不生效" else if (issue != null) "待补全" else if (isExc) "排除 $grpHits 件" else "命中 $grpHits 件",
                                     color = if (isExc) Warn else Accent,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
@@ -250,8 +253,8 @@ fun DesktopAdvancedFilterDialog(
 
                             if (grp.rules.isEmpty()) {
                                 Text(
-                                    if (isExc) "添加同时满足时要从结果中剔除的条件（如：含角色B 且 含#公式服）。"
-                                    else "点击下方积木按钮添加条件，支持标签含/不含、分组计数、排除附属的角色数、价格区间等。",
+                                    if (isExc) "同时符合这组条件的作品会从候选中移除。"
+                                    else "选择下方条件开始筛选，同一组内的条件需全部满足。",
                                     color = Muted,
                                     fontSize = 11.5.sp,
                                 )
@@ -293,7 +296,7 @@ fun DesktopAdvancedFilterDialog(
                         ) {
                             DIcon(DI.Plus, Accent, size = 14.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text("添加「或者 (OR)」条件组", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("添加满足组", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Row(
                             modifier = Modifier
@@ -308,18 +311,19 @@ fun DesktopAdvancedFilterDialog(
                         ) {
                             DIcon(DI.Plus, Warn, size = 14.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text("添加「但排除 (NOT)」条件组", color = Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("添加排除组", color = Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                DVerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+                Box(Modifier.matchParentSize()) { DVerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 val activeCount = groups.sumOf { it.rules.size }
                 Text(
-                    if (activeCount == 0) "当前未添加高级条件" else "共 $activeCount 条条件 · 实时命中 $totalHits / ${baseArts.size} 件",
-                    color = Accent,
+                    issue ?: if (activeCount == 0) "当前未添加高级条件" else
+                        "候选 ${preview?.included} 件 · 去重排除 ${(preview?.included ?: 0) - totalHits} 件 · 保留 $totalHits / ${baseArts.size} 件",
+                    color = if (issue == null) Accent else Warn,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
@@ -327,15 +331,39 @@ fun DesktopAdvancedFilterDialog(
                 DButton("取消", onClick = onDismiss)
                 Spacer(Modifier.width(8.dp))
                 DButton(
-                    text = if (activeCount == 0) "清空并关闭" else "应用筛选 ($totalHits 件)",
+                    enabled = issue == null,
+                    text = if (issue != null) "待补全" else if (activeCount == 0) "清空并关闭" else "应用筛选 ($totalHits 件)",
                     primary = true,
                     onClick = {
-                        val cleaned = groups.filter { it.rules.isNotEmpty() }
-                        state.focusGalleryWithFilter { it.copy(ruleGroups = cleaned) }
+                        val cleaned = groups.filter { it.rules.isNotEmpty() }.map { g -> g.copy(rules = g.rules.map { it.forApply() }) }
+                        state.filter = baseFilter.copy(ruleGroups = cleaned)
                         onDismiss()
                     },
                 )
             }
+        }
+    }
+
+    if (showLogic) {
+        DModalCard("筛选逻辑", "满足组取并集，排除组只统计候选中的作品。同一件作品只扣一次。", { showLogic = false }) {
+            val scrolling = rememberScrollState()
+            Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).weight(1f, fill = false)) {
+                Column(Modifier.padding(end = 12.dp).verticalScroll(scrolling), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (sections.none { !it.group.exclude && it.group.rules.isNotEmpty() }) {
+                        Text("没有满足组，当前范围内的 ${baseArts.size} 件作品全部作为候选。", color = OnMid, fontSize = 12.sp)
+                    }
+                    for (section in sections.filter { it.group.rules.isNotEmpty() }) {
+                        val hits = preview?.hits?.get(section.index)
+                        val color = if (section.group.exclude) Warn else Accent
+                        Text(section.title + (hits?.let { " · $it 件" } ?: ""), color = color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(FilterRuleEngine.summarizeGroup(section.group, state.tax, state.tags), color = Paper, fontSize = 13.sp)
+                    }
+                }
+                Box(Modifier.matchParentSize()) { DVerticalScrollbar(scrolling, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(issue ?: "去重后共 ${preview?.included} 件候选，排除 ${(preview?.included ?: 0) - totalHits} 件，保留 $totalHits 件。",
+                color = if (issue == null) Accent else Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 
@@ -486,14 +514,14 @@ private fun DesktopRuleCard(
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    DIcon(DI.ChevronDown, Muted, size = 14.dp)
+                    DIcon(DI.ChevronRight, Muted, size = 14.dp)
                 }
             }
 
             is FilterRule.TagCount -> {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     TagScopeKind.entries.forEach { sk ->
-                        DChip(sk.label, selected = rule.scope == sk) { onChange(rule.copy(scope = sk)) }
+                        DChip(sk.label, selected = rule.scope == sk) { onChange(rule.copy(scope = sk, targetKind = if (sk == TagScopeKind.All) TagCountTarget.Number else rule.targetKind)) }
                     }
                 }
                 when (rule.scope) {
@@ -545,7 +573,7 @@ private fun DesktopRuleCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            DIcon(DI.ChevronDown, Muted, size = 14.dp)
+                            DIcon(DI.ChevronRight, Muted, size = 14.dp)
                         }
                     }
                     TagScopeKind.All -> Unit
@@ -558,16 +586,16 @@ private fun DesktopRuleCard(
                     if (rule.targetKind == TagCountTarget.Number) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             DTextField(
-                                value = rule.value.toString(),
-                                onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(4).toIntOrNull() ?: 0)) },
+                                value = rule.value.takeUnless { it < 0 }?.toString().orEmpty(),
+                                onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(4).toIntOrNull() ?: -1)) },
                                 placeholder = "数量",
                                 modifier = Modifier.width(68.dp),
                             )
                             if (rule.op == NumOp.Between) {
                                 Text("~", color = Muted, fontSize = 12.sp)
                                 DTextField(
-                                    value = (rule.maxValue ?: rule.value).toString(),
-                                    onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(4).toIntOrNull() ?: 0)) },
+                                    value = (rule.maxValue ?: rule.value).takeUnless { it < 0 }?.toString().orEmpty(),
+                                    onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(4).toIntOrNull() ?: -1)) },
                                     placeholder = "上限",
                                     modifier = Modifier.width(68.dp),
                                 )
@@ -577,14 +605,17 @@ private fun DesktopRuleCard(
                         }
                     }
                     val cmpRoles = rule.targetKind == TagCountTarget.ActiveRoles
-                    DChip(
-                        if (cmpRoles) "✓ 对比：出场角色数(不含附属)" else "改为对比：出场角色数(不含附属)",
+                    if (rule.scope != TagScopeKind.All || cmpRoles) DChip(
+                        if (cmpRoles) "出场人数 · 切回固定数字" else "与出场人数比较（不含附属）",
                         selected = cmpRoles,
                     ) {
                         val nextTarget = if (cmpRoles) TagCountTarget.Number else TagCountTarget.ActiveRoles
                         val nextOp = if (nextTarget == TagCountTarget.ActiveRoles && rule.op == NumOp.Between) NumOp.Lt else rule.op
                         onChange(rule.copy(targetKind = nextTarget, op = nextOp))
                     }
+                }
+                if (rule.inputProblem(state.tax, state.tags) == null) {
+                    Text(FilterRuleEngine.summarizeRule(rule, state.tax, state.tags), color = OnMid, fontSize = 11.5.sp)
                 }
             }
 
@@ -601,16 +632,16 @@ private fun DesktopRuleCard(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             DTextField(
-                                value = rule.value.toString(),
-                                onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(3).toIntOrNull() ?: 0)) },
+                                value = rule.value.takeUnless { it < 0 }?.toString().orEmpty(),
+                                onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(3).toIntOrNull() ?: -1)) },
                                 placeholder = "数量",
                                 modifier = Modifier.width(68.dp),
                             )
                             if (rule.op == NumOp.Between) {
                                 Text("~", color = Muted, fontSize = 12.sp)
                                 DTextField(
-                                    value = (rule.maxValue ?: rule.value).toString(),
-                                    onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(3).toIntOrNull() ?: 0)) },
+                                    value = (rule.maxValue ?: rule.value).takeUnless { it < 0 }?.toString().orEmpty(),
+                                    onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(3).toIntOrNull() ?: -1)) },
                                     placeholder = "上限",
                                     modifier = Modifier.width(68.dp),
                                 )
@@ -618,14 +649,11 @@ private fun DesktopRuleCard(
                         }
                     }
                     RoleRuleKind.IncludeAny, RoleRuleKind.IncludeAll, RoleRuleKind.ExcludeAny -> {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            state.tax.roles.forEach { r ->
-                                val on = r.id in rule.roleIds
-                                DChip(r.name, selected = on) {
-                                    onChange(rule.copy(roleIds = if (on) rule.roleIds - r.id else rule.roleIds + r.id))
-                                }
-                            }
-                        }
+                        DesktopWorldRolePicker(
+                            tax = state.tax, activeWorldId = state.filter.worldId,
+                            selectedRoleIds = rule.roleIds.toSet(),
+                            onConfirm = { onChange(rule.copy(roleIds = it.included.toList())) },
+                        )
                     }
                 }
             }
@@ -642,16 +670,16 @@ private fun DesktopRuleCard(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DTextField(
-                            value = rule.value.toString(),
-                            onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(8).toLongOrNull() ?: 0L)) },
+                            value = rule.value.takeUnless { it < 0 }?.toString().orEmpty(),
+                            onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(8).toLongOrNull() ?: -1L)) },
                             placeholder = "金额 ¥",
                             modifier = Modifier.width(100.dp),
                         )
                         if (rule.op == NumOp.Between) {
                             Text("~", color = Muted, fontSize = 12.sp)
                             DTextField(
-                                value = (rule.maxValue ?: rule.value).toString(),
-                                onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(8).toLongOrNull() ?: 0L)) },
+                                value = (rule.maxValue ?: rule.value).takeUnless { it < 0 }?.toString().orEmpty(),
+                                onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(8).toLongOrNull() ?: -1L)) },
                                 placeholder = "上限 ¥",
                                 modifier = Modifier.width(100.dp),
                             )
@@ -700,16 +728,16 @@ private fun DesktopRuleCard(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DTextField(
-                            value = rule.value.toString(),
-                            onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(3).toIntOrNull() ?: 0)) },
+                            value = rule.value.takeUnless { it < 0 }?.toString().orEmpty(),
+                            onValueChange = { s -> onChange(rule.copy(value = s.filter(Char::isDigit).take(3).toIntOrNull() ?: -1)) },
                             placeholder = "数量",
                             modifier = Modifier.width(68.dp),
                         )
                         if (rule.op == NumOp.Between) {
                             Text("~", color = Muted, fontSize = 12.sp)
                             DTextField(
-                                value = (rule.maxValue ?: rule.value).toString(),
-                                onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(3).toIntOrNull() ?: 0)) },
+                                value = (rule.maxValue ?: rule.value).takeUnless { it < 0 }?.toString().orEmpty(),
+                                onValueChange = { s -> onChange(rule.copy(maxValue = s.filter(Char::isDigit).take(3).toIntOrNull() ?: -1)) },
                                 placeholder = "上限",
                                 modifier = Modifier.width(68.dp),
                             )

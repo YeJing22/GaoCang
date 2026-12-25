@@ -302,18 +302,16 @@ private fun AddStatementMenu(left: Role, right: Role, tab: RelationKind, onAdd: 
         ) {
             GIcon(GI.Plus, Accent, size = 20.dp)
         }
-        if (open) {
-            val actions = buildList {
-                if (tab == RelationKind.Identity) {
-                    add(RoleOption("两人是…") { onAdd(blankStatement(left, right, tab, shared = true)) })
-                }
-                for ((a, b) in listOf(left to right, right to left)) {
-                    val title = if (tab == RelationKind.Thought) "${a.name}对${b.name}的想法" else "${a.name}是${b.name}的…"
-                    add(RoleOption(title) { onAdd(blankStatement(a, b, tab)) })
-                }
+        val actions = if (open) buildList {
+            if (tab == RelationKind.Identity) {
+                add(RoleOption("两人是…") { onAdd(blankStatement(left, right, tab, shared = true)) })
             }
-            RoleMenu({ open = false }, actions, width = 238.dp)
-        }
+            for ((a, b) in listOf(left to right, right to left)) {
+                val title = if (tab == RelationKind.Thought) "${a.name}对${b.name}的想法" else "${a.name}是${b.name}的…"
+                add(RoleOption(title) { onAdd(blankStatement(a, b, tab)) })
+            }
+        } else emptyList()
+        RoleMenu({ open = false }, actions, width = 238.dp, expanded = open)
     }
 }
 
@@ -344,31 +342,29 @@ private fun StatementMore(
             Spacer(Modifier.width(5.dp))
             Text("更多", style = T.bodySm, color = OnMid)
         }
-        if (open) {
-            val options = if (chooseLine) {
-                lineChoices.map { (value, label) ->
-                    RoleOption(label, selected = item.lineStyle == value, line = value) { onStyle(value) }
-                }
-            } else buildList {
-                val noteLabel = if (noteVisible) "收起备注" else if (item.note.isBlank()) "添加备注" else "编辑备注"
-                add(RoleOption(noteLabel, onClick = onNote))
-                val style = lineChoices.first { it.first == item.lineStyle }.second
-                add(RoleOption("连线样式", detail = "$style  ›") {
-                    chooseLine = true
-                    open = true
-                })
-                if (item.id.isNotEmpty()) {
-                    if (item.directed) {
-                        val target = if (item.category == RelationKind.Thought) RelationKind.Identity else RelationKind.Thought
-                        add(RoleOption("移到${target.title}", enabled = item.label.isNotBlank()) {
-                            onConfirm(draft.normalized.copy(kind = target))
-                        })
-                    }
-                    add(RoleOption("删除本条", destructive = true) { onConfirm(null) })
-                }
+        val options = if (!open) emptyList() else if (chooseLine) {
+            lineChoices.map { (value, label) ->
+                RoleOption(label, selected = item.lineStyle == value, line = value) { onStyle(value) }
             }
-            RoleMenu({ open = false }, options)
+        } else buildList {
+            val noteLabel = if (noteVisible) "收起备注" else if (item.note.isBlank()) "添加备注" else "编辑备注"
+            add(RoleOption(noteLabel, onClick = onNote))
+            val style = lineChoices.first { it.first == item.lineStyle }.second
+            add(RoleOption("连线样式", detail = "$style  ›") {
+                chooseLine = true
+                open = true
+            })
+            if (item.id.isNotEmpty()) {
+                if (item.directed) {
+                    val target = if (item.category == RelationKind.Thought) RelationKind.Identity else RelationKind.Thought
+                    add(RoleOption("移到${target.title}", enabled = item.label.isNotBlank()) {
+                        onConfirm(draft.normalized.copy(kind = target))
+                    })
+                }
+                add(RoleOption("删除本条", destructive = true) { onConfirm(null) })
+            }
         }
+        RoleMenu({ open = false }, options, expanded = open)
     }
 }
 

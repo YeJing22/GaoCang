@@ -124,10 +124,11 @@ class ImportGroupingTest {
         val gift = commit(
             single,
             listOf(first),
-            listOf(ImportForm(kind = ArtKind.NonArt, priceTotal = 55L, artist = "不应登记", platform = "不应登记")),
+            listOf(ImportForm(kind = ArtKind.NonArt, priceTotal = 55L, artist = "赠图画师", platform = "不应登记")),
         ).second.single()
         assertFalse(gift.counted)
-        assertNull(gift.artistId)
+        assertNotNull(gift.artistId)
+        assertTrue(gift.artistPrices.isEmpty())
         assertNull(gift.priceTotal)
         assertNull(gift.folderId)
         assertTrue(gift.platform.isBlank())

@@ -1,6 +1,10 @@
 package com.yejing.artvault.desktop
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.HorizontalScrollbar
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenu
@@ -44,6 +47,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -97,7 +101,7 @@ fun DesktopTableView(
     visibleArts: List<Art>,
     bottomPad: Dp,
 ) {
-    val listState = rememberLazyListState()
+    val listState = state.activeTab.scroll().table
     val scope = rememberCoroutineScope()
     val focusMap = remember { HashMap<String, FocusRequester>() }
 
@@ -110,7 +114,8 @@ fun DesktopTableView(
 
     fun focusCell(rowIdx: Int, colIdx: Int) {
         if (rowIdx !in visibleArts.indices) return
-        val targetCol = colIdx.coerceIn(0, 2)
+        val target = visibleArts[rowIdx]
+        val targetCol = if (target.kind != ArtKind.Artwork) 0 else if (colIdx == 1 && state.hidePrices) 2 else colIdx.coerceIn(0, 2)
         scope.launch {
             val firstVis = listState.firstVisibleItemIndex
             val visCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
@@ -118,7 +123,7 @@ fun DesktopTableView(
                 listState.scrollToItem((rowIdx - 2).coerceAtLeast(0))
                 delay(24)
             }
-            runCatching { focusMap["$rowIdx:$targetCol"]?.requestFocus() }
+            runCatching { focusMap["${target.id}:$targetCol"]?.requestFocus() }
         }
     }
 
@@ -129,7 +134,7 @@ fun DesktopTableView(
         newPlatform: String = art.platform,
         newArtists: List<String> = state.names.artistNamesOf(art.allArtistIds),
         newSelfMade: Boolean = art.selfMade,
-        newReceivedAt: String = art.receivedAt ?: Dates.now(),
+        newReceivedAt: String = art.receivedAt.orEmpty(),
         newDateGuessed: Boolean = art.dateGuessed,
         newWorldId: String? = art.worldId,
         newFolderId: String? = art.folderId,
@@ -155,7 +160,7 @@ fun DesktopTableView(
             platform = newPlatform,
             note = art.note,
             priceTotal = if (art.kind == ArtKind.Artwork) newPrice else null,
-            receivedAt = newReceivedAt.ifBlank { Dates.now() },
+            receivedAt = newReceivedAt,
             dateGuessed = newDateGuessed,
             tags = newTags,
             kind = art.kind,
@@ -164,7 +169,7 @@ fun DesktopTableView(
         state.editArtAutoSave(art, form, label)
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp)) {
+    DesktopTableViewport(state.activeTab.scroll().tableHorizontal) {
         // ── 冻结表头行（支持点击列头排序） ──
         Row(
             modifier = Modifier
@@ -175,7 +180,7 @@ fun DesktopTableView(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val allSelected = visibleArts.isNotEmpty() && state.selectedIds.size >= visibleArts.size
+            val allSelected = visibleArts.isNotEmpty() && visibleArts.all { it.id in state.selectedIds }
             DCheckCircle(
                 checked = allSelected,
                 onClick = { if (allSelected) state.requestExitMultiSelect() else state.selectAllVisible() },
@@ -211,7 +216,6 @@ fun DesktopTableView(
                 var rowOriginInWindow by remember { mutableStateOf(Offset.Zero) }
 
                 val artistTxt = when {
-                    !isArtwork -> "—"
                     art.selfMade -> "自制"
                     art.allArtistIds.isNotEmpty() -> state.names.artistsText(art)
                     else -> ""
@@ -229,7 +233,7 @@ fun DesktopTableView(
                         .onGloballyPositioned { rowOriginInWindow = it.positionInWindow() }
                         .background(
                             when {
-                                selected -> AccentC.copy(alpha = 0.65f)
+                                selected -> AccentC.compositeOver(CardBg)
                                 rowIdx % 2 == 1 -> CardBg.copy(alpha = 0.55f)
                                 else -> CardBg
                             }
@@ -310,7 +314,7 @@ fun DesktopTableView(
 
                     // 列 0：标题内联编辑
                     TableEditableCell(
-                        cellKey = "$rowIdx:0",
+                        cellKey = "${art.id}:0",
                         focusMap = focusMap,
                         initialValue = art.title,
                         placeholder = "未命名",
@@ -335,7 +339,7 @@ fun DesktopTableView(
                             .weight(1.0f)
                             .padding(end = 6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .then(if (isArtwork) Modifier.clickable { editingArtistArt = art } else Modifier)
+                            .clickable { editingArtistArt = art }
                             .padding(horizontal = 6.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -347,11 +351,11 @@ fun DesktopTableView(
                         )
                     }
 
-                    // 列 1：价格 ¥ 内联编辑（0 是合法免费稿；隐藏金额时未聚焦显示 ¥****）
-                    if (isArtwork) {
+                    // 列 1：价格 ¥ 内联编辑（0 是合法免费稿；隐藏金额时不挂载价格编辑框）
+                    if (isArtwork && !state.hidePrices) {
                         val origPriceStr = art.priceTotal?.toString().orEmpty()
                         TableEditableCell(
-                            cellKey = "$rowIdx:1",
+                            cellKey = "${art.id}:1",
                             focusMap = focusMap,
                             initialValue = origPriceStr,
                             unfocusedDisplay = if (art.priceTotal != null) formatDisplayMoney(art.priceTotal, state.hidePrices) else null,
@@ -378,14 +382,14 @@ fun DesktopTableView(
                         )
                     } else {
                         Box(Modifier.width(88.dp).padding(horizontal = 6.dp)) {
-                            Text("非稿件", color = Mint, fontSize = 11.sp)
+                            Text(if (isArtwork) formatDisplayMoney(art.priceTotal, true) else "副库", color = if (isArtwork) Muted else Mint, fontSize = 11.sp)
                         }
                     }
 
                     // 列 2：平台内联编辑
                     if (isArtwork) {
                         TableEditableCell(
-                            cellKey = "$rowIdx:2",
+                            cellKey = "${art.id}:2",
                             focusMap = focusMap,
                             initialValue = art.platform,
                             placeholder = "平台…",
@@ -397,7 +401,7 @@ fun DesktopTableView(
                             },
                             onMoveRow = { d -> focusCell(rowIdx + d, 2) },
                             onMoveCol = { d ->
-                                val nc = 2 + d
+                                val nc = if (d < 0 && state.hidePrices) 0 else 2 + d
                                 if (nc in 0..2) focusCell(rowIdx, nc)
                                 else if (d > 0) focusCell(rowIdx + 1, 0)
                                 else focusCell(rowIdx - 1, 1)
@@ -635,6 +639,21 @@ private fun RowScope.SortableHeaderCell(
     )
 }
 
+// 表头与数据行共享横向滚动，检查器打开后仍可操作右侧列。
+@Composable
+private fun DesktopTableViewport(
+    horizontal: androidx.compose.foundation.ScrollState,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tableWidth = maxOf(maxWidth, 990.dp)
+        Box(Modifier.fillMaxSize().padding(bottom = if (maxWidth < tableWidth) 12.dp else 0.dp).horizontalScroll(horizontal)) {
+            Column(Modifier.width(tableWidth).fillMaxHeight().padding(horizontal = 12.dp, vertical = 4.dp), content = content)
+        }
+        HorizontalScrollbar(rememberScrollbarAdapter(horizontal), Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+    }
+}
+
 @Composable
 private fun TableEditableCell(
     cellKey: String,
@@ -660,7 +679,7 @@ private fun TableEditableCell(
     DisposableEffect(cellKey) {
         focusMap[cellKey] = requester
         onDispose {
-            focusMap.remove(cellKey)
+            focusMap.remove(cellKey, requester)
             if (focused) {
                 DesktopTextFocusTracker.activeCount = (DesktopTextFocusTracker.activeCount - 1).coerceAtLeast(0)
                 latestCommit(latestDraft)
@@ -692,7 +711,10 @@ private fun TableEditableCell(
         }
         BasicTextField(
             value = if (!focused && unfocusedDisplay != null) "" else draft,
-            onValueChange = { v -> draft = if (digitsOnly) v.filter(Char::isDigit) else v },
+            onValueChange = { v ->
+                val next = if (digitsOnly) v.filter(Char::isDigit) else v
+                if (!digitsOnly || next.isBlank() || next.toLongOrNull() != null) draft = next
+            },
             singleLine = true,
             textStyle = TextStyle(color = if (focused) Paper else textColor, fontSize = 12.sp),
             cursorBrush = SolidColor(Accent),
@@ -714,17 +736,17 @@ private fun TableEditableCell(
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (ev.key) {
                         Key.Enter, Key.NumPadEnter, Key.DirectionDown -> {
-                            onCommit(draft)
+                            focusManager.clearFocus()
                             onMoveRow(1)
                             true
                         }
                         Key.DirectionUp -> {
-                            onCommit(draft)
+                            focusManager.clearFocus()
                             onMoveRow(-1)
                             true
                         }
                         Key.Tab -> {
-                            onCommit(draft)
+                            focusManager.clearFocus()
                             onMoveCol(if (ev.isShiftPressed) -1 else 1)
                             true
                         }

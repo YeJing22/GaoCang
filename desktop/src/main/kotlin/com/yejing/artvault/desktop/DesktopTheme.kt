@@ -267,7 +267,7 @@ fun CheckerBoard(modifier: Modifier = Modifier, tileDp: Dp = 12.dp) {
 
 /** 轻量矢量图标（沿用 Android 24 网格手绘风格） */
 enum class DI {
-    Grid, Star, Tag, Stats, Folder, Person, Graph, Similar, Doctor, Trash, History,
+    Grid, Star, Tag, Stats, Folder, Person, Similar, Doctor, Trash, History,
     Search, Plus, Close, Check, Back, Forward, FolderOpen, External, Refresh, Undo, Redo, Merge, Link, Layers,
     Calendar, MultiSelect, FitBox, Masonry, ChevronDown, ChevronRight, Edit, Filter, Command,
     Table, Eye, EyeOff, Pin, Split, Columns, Receipt,
@@ -344,10 +344,6 @@ fun DIcon(
                     cubicTo(5.5f * s, 14.5f * s, 18.5f * s, 14.5f * s, 19.5f * s, 20f * s)
                 }
                 drawPath(p, tint, style = st)
-            }
-            DI.Graph -> {
-                circle(6f, 7f, 2.5f); circle(18f, 7f, 2.5f); circle(12f, 18f, 2.5f)
-                line(8.5f, 7f, 15.5f, 7f); line(7.2f, 9.2f, 10.8f, 15.8f); line(16.8f, 9.2f, 13.2f, 15.8f)
             }
             DI.Similar -> {
                 rrect(3.5f, 5f, 11f, 11f, 2f)

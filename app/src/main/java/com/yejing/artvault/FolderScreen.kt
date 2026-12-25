@@ -82,6 +82,8 @@ internal fun FolderScreen(
     arts: List<Art>,
     lib: Library,
     tax: Taxonomy,
+    tags: TagBook,
+    demo: Boolean,
     names: VaultNames,
     columns: Int,
     /** 这页自己的筛选条件；归档维度由本页强制锁成 [folderId] */
@@ -100,6 +102,7 @@ internal fun FolderScreen(
     onExport: (List<Art>) -> Unit,
     onAddVersion: (String) -> Unit,
     onEdit: (Art) -> Unit,
+    onFillGap: (Art, Gap) -> Unit,
     onOpenArt: (String) -> Unit = {},
     onAddDerived: (String) -> Unit = {},
     onUnlink: (String) -> Unit = {},
@@ -144,9 +147,14 @@ internal fun FolderScreen(
         else -> null
     }
 
-    val mine = remember(arts, folderId) { arts.filter { it.folderId == folderId } }
+    val mine = remember(arts, folderId, lockedKind) {
+        arts.filter { it.folderId == folderId && lockedKind?.accepts(it) != false }
+    }
     // 筛选 + 排序：和稿库同一条路径（Filter.apply）
-    val shown = remember(mine, filter) { filter.apply(mine, names, tax) }
+    val gapScope = filter.gapKind(folders)
+    val shown = remember(mine, filter, names, tax, tags, gapScope) {
+        filter.apply(mine, names, tax, tagBook = tags, gapScope = gapScope)
+    }
     val priced = remember(shown) { shown.mapNotNull { it.priceTotal } }
 
     // 排序/筛选一变，LazyGrid 会锚定旧 key 飞到末尾——和稿库一样强制回顶，顺带清掉选择
@@ -217,19 +225,18 @@ internal fun FolderScreen(
                                 onClick = { menuOpen = true },
                                 background = Color.Transparent,
                             )
-                            DropdownMenu(
+                            AppDropdownMenu(
                                 expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
-                                containerColor = CHigh,
                             ) {
-                                DropdownMenuItem(
+                                AppDropdownMenuItem(
                                     text = { Text("重命名", style = T.bodySm, color = Paper) },
                                     onClick = {
                                         menuOpen = false
                                         renaming = true
                                     },
                                 )
-                                DropdownMenuItem(
+                                AppDropdownMenuItem(
                                     text = { Text("删除文件夹", style = T.bodySm, color = Warn) },
                                     onClick = {
                                         menuOpen = false
@@ -298,17 +305,18 @@ internal fun FolderScreen(
 
         if (shown.isEmpty()) {
             EmptyState(
-                title = if (mine.isEmpty()) {
+                title = if (filter.gaps.isNotEmpty()) "当前范围没有待补项" else if (mine.isEmpty()) {
                     if (folderId == null) "没有未分类的稿件" else "这个文件夹还是空的"
                 } else "没有符合条件的稿件",
-                sub = if (mine.isEmpty()) {
+                sub = if (filter.gaps.isNotEmpty()) "可返回文件夹继续浏览" else if (mine.isEmpty()) {
                     if (folderId == null) "所有稿件都分好归档了"
                     else "长按稿库里的稿件 → 赋值 → 归档，选这个文件夹"
                 } else "放宽筛选条件试试",
-                action = if (mine.isNotEmpty()) "清空筛选" else null,
+                action = if (filter.gaps.isNotEmpty()) "返回原范围" else if (mine.isNotEmpty()) "清空筛选" else null,
                 onAction = {
                     // 清筛选但保住归档锁、系统归档的 kind 锁和排序
-                    onFilter(Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork, sort = filter.sort))
+                    onFilter(if (filter.gaps.isNotEmpty()) filter.copy(gaps = emptySet())
+                        else Filter(folderId = locked, kind = lockedKind ?: KindFilter.Artwork, sort = filter.sort))
                 },
             )
         } else if (!gridReady) {
@@ -403,14 +411,21 @@ internal fun FolderScreen(
         )
     }
 
-    val detailItems = gridSession.detailItems(shown, openId, gridState) { onOpenId(null) }
-    val folderDetailSnap = if (openId != null && detailItems.any { it.id == openId }) openId else null
+    val queueActive = filter.gaps.isNotEmpty() && !demo && root != null
+    val currentId = remember(gridSession, queueActive, openId, shown) {
+        if (queueActive && openId != null) gridSession.nextPending(openId, shown) else openId
+    }
+    LaunchedEffect(openId, currentId) {
+        if (openId != currentId) onOpenId(currentId)
+    }
+    val detailItems = gridSession.detailItems(shown, currentId, gridState) { onOpenId(null) }
+    val folderDetailSnap = currentId?.takeIf { id -> detailItems.any { it.id == id } }
     AppSlidePageHost(
         target = folderDetailSnap,
         keyOf = { "folderDetail" },
         modifier = Modifier.fillMaxSize(),
     ) { snapArtId ->
-        val did = openId ?: snapArtId
+        val did = currentId ?: snapArtId
         val openPos = detailItems.indexOfFirst { it.id == did }
         if (openPos >= 0 && detailItems.isNotEmpty()) {
             DetailScreen(
@@ -426,7 +441,7 @@ internal fun FolderScreen(
                 onEdit = onEdit,
                 onDelete = { a -> onDelete(listOf(a)) },
                 onChanged = onChanged,
-                onPageChanged = { if (openId != null) onOpenId(it) },
+                onPageChanged = { if (currentId != null && it != currentId) onOpenId(it) },
                 onClose = { onOpenId(null) },
                 allArts = arts,
                 onOpenArt = onOpenArt,
@@ -441,6 +456,8 @@ internal fun FolderScreen(
                 onFilterTag = onFilterTag,
                 onFilterWorld = onFilterWorld,
                 session = gridSession.detail,
+                queueGaps = if (queueActive) filter.gaps else emptySet(),
+                onFillGap = onFillGap,
                 onMoveVersionsToArt = onMoveVersionsToArt,
             )
         } else if (openId != null) {
@@ -449,19 +466,19 @@ internal fun FolderScreen(
     }
     }
 
-    if (renaming && folderId != null) {
-        TextPromptDialog(
-            title = "重命名文件夹",
-            hint = "分类名（就是导出时的文件夹名）",
-            initial = folder?.name.orEmpty(),
-            onDismiss = { renaming = false },
-            onConfirm = { name ->
+    TextPromptDialog(
+        visible = renaming && folderId != null,
+        title = "重命名文件夹",
+        hint = "分类名（就是导出时的文件夹名）",
+        initial = folder?.name.orEmpty(),
+        onDismiss = { renaming = false },
+        onConfirm = { name ->
+            if (folderId != null && folders.rename(folderId, name)) {
                 renaming = false
-                if (!folders.rename(folderId, name)) toast(ctx, "改名失败：名字重复或写盘失败")
                 onChanged()
-            },
-        )
-    }
+            } else toast(ctx, "改名失败：名字重复或写盘失败")
+        },
+    )
 
     if (confirmDelete && folder != null) {
         AlertDialog(

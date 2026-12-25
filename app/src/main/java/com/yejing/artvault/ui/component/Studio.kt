@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -243,6 +244,7 @@ internal fun ChoiceTrack(
                     .background(face, shape),
             )
         }
+        val labelStyle = if (labels.size >= 5 && tab < 70.dp) T.micro else T.label
         Row(Modifier.fillMaxWidth().selectableGroup()) {
             labels.forEachIndexed { i, label ->
                 val chosen = index == i
@@ -253,15 +255,18 @@ internal fun ChoiceTrack(
                         .heightIn(min = height - 6.dp)
                         .clip(shape)
                         .selectable(chosen, role = Role.RadioButton) { onSelect(i) }
-                        .padding(vertical = 4.dp),
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         label,
-                        style = T.label,
+                        style = labelStyle,
                         fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = fg,
                     )
                     if (marked.getOrNull(i) == true) {

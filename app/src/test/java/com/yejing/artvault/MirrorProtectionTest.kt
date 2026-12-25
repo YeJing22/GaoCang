@@ -142,5 +142,8 @@ class MirrorProtectionTest {
         assertEquals(1,deep.toOverwrite.size)
         assertEquals(1,sync(deep).written)
         assertEquals("ok",target.readText())
+        val singlePass = Mirror.dryRun(root, lib, deepHash = true)
+        assertFalse(singlePass.hasChanges)
+        assertEquals(1, singlePass.skippedCount)
     }
 }

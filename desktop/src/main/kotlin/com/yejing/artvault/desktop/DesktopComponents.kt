@@ -124,13 +124,13 @@ fun DButton(
     icon: DI? = null,
 ) {
     val bg = when {
-        !enabled -> CHigh.copy(alpha = 0.45f)
+        !enabled -> CHigh.copy(alpha = CHigh.alpha * 0.55f)
         danger -> WarnC
         primary -> Accent
         else -> CHigh
     }
     val fg = when {
-        !enabled -> Muted
+        !enabled -> OnMid.copy(alpha = 0.66f)
         danger -> Warn
         primary -> OnAccent
         else -> Paper

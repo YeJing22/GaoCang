@@ -411,6 +411,7 @@ internal fun InfoTab(
             // 创作者：单画师与合作多画师均采用通栏排版；世界观下沉到底部铭牌，避免 2 列与下方 3 列竖线错位
             val allArtists = art.allArtistIds
             val artistId = allArtists.firstOrNull()
+            val hasArtistInfo = art.selfMade || allArtists.isNotEmpty()
             val artistOk = !art.selfMade && artistId != null && artistName.isNotBlank() && artistName != VaultNames.MISSING
             val artistLabel = when {
                 art.selfMade -> "自制"
@@ -420,7 +421,7 @@ internal fun InfoTab(
             val worldId = art.worldId
             val worldClickable = worldId != null && world != null
             val hidePricesHere = LocalHidePrices.current
-            if (isArtwork && !art.selfMade && allArtists.size >= 2) {
+            if ((isArtwork || hasArtistInfo) && !art.selfMade && allArtists.size >= 2) {
                 HairLine(color = OutlineSoft)
                 Column(
                     Modifier
@@ -442,7 +443,7 @@ internal fun InfoTab(
                             val nm = names.artist(aid)
                             val ok = nm.isNotBlank() && nm != VaultNames.MISSING
                             val home = names.artistHome(aid)
-                            val share = art.artistShareFor(aid)
+                            val share = if (isArtwork) art.artistShareFor(aid) else null
                             val shareTxt = if (share != null) {
                                 formatDisplayMoney(share, hidePricesHere, zeroLabel = "¥0", nullLabel = "")
                             } else ""
@@ -495,7 +496,7 @@ internal fun InfoTab(
                         }
                     }
                 }
-            } else if (isArtwork) {
+            } else if (isArtwork || hasArtistInfo) {
                 HairLine(color = OutlineSoft)
                 Row(
                     Modifier

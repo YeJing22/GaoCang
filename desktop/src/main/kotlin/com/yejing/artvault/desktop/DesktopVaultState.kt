@@ -1,7 +1,6 @@
 package com.yejing.artvault.desktop
 
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,11 +15,11 @@ import com.drew.imaging.ImageMetadataReader
 import com.drew.metadata.exif.ExifSubIFDDirectory
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
-import com.yejing.artvault.ArtLink
 import com.yejing.artvault.ArtistBook
 import com.yejing.artvault.ArtistLink
 import com.yejing.artvault.ArtworkCommands
 import com.yejing.artvault.AssignPatch
+import com.yejing.artvault.browse.preview
 import com.yejing.artvault.Dates
 import com.yejing.artvault.DeleteResult
 import com.yejing.artvault.EntityCommands
@@ -35,10 +34,13 @@ import com.yejing.artvault.FolderBatchResult
 import com.yejing.artvault.FolderBook
 import com.yejing.artvault.FolderImportOptions
 import com.yejing.artvault.FolderScanSummary
-import com.yejing.artvault.Gap
 import com.yejing.artvault.ImportForm
+import com.yejing.artvault.ImportReceipt
+import com.yejing.artvault.commitPerWorkForms
 import com.yejing.artvault.ImportResult
 import com.yejing.artvault.KindFilter
+import com.yejing.artvault.GalleryScope
+import com.yejing.artvault.referenceLinkStats
 import com.yejing.artvault.Library
 import com.yejing.artvault.LibraryCache
 import com.yejing.artvault.MergePreview
@@ -51,6 +53,13 @@ import com.yejing.artvault.StoredBlob
 import com.yejing.artvault.TagBook
 import com.yejing.artvault.Taxonomy
 import com.yejing.artvault.Trash
+import com.yejing.artvault.TrashEntry
+import com.yejing.artvault.RestoreResult
+import com.yejing.artvault.counted
+import com.yejing.artvault.formatFileSize
+import com.yejing.artvault.gapKind
+import com.yejing.artvault.organizableGaps
+import com.yejing.artvault.forGapPreset
 import com.yejing.artvault.vaultStamp
 import com.yejing.artvault.VaultStamp
 import com.yejing.artvault.VaultChanges
@@ -61,7 +70,6 @@ import com.yejing.artvault.cleanStaleStagingParts
 import com.yejing.artvault.commitStoredAppendedVersions
 import com.yejing.artvault.commitStoredAsSeparateArts
 import com.yejing.artvault.commitStoredAsSingleArtVersions
-import com.yejing.artvault.parseArt
 import com.yejing.artvault.FolderArtworkImporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -77,15 +85,14 @@ import java.time.ZoneId
 import java.util.TimeZone
 
 enum class DesktopNav(val label: String, val icon: DI) {
-    Gallery("全部稿件", DI.Grid),
+    Gallery("图库", DI.Grid),
     ToClean("待整理", DI.Layers),
     Starred("星标收藏", DI.Star),
     OrderMatcher("约稿对账配对", DI.Receipt),
     Artists("画师名录", DI.Person),
     Tags("标签与分组", DI.Tag),
     Worlds("世界观与角色", DI.Person),
-    Folders("归档目录管理", DI.Folder),
-    RoleGraph("角色关系图谱", DI.Graph),
+    Folders("文件夹", DI.Folder),
     Stats("回顾统计", DI.Stats),
     Similar("相似图查重", DI.Similar),
     Doctor("一致性体检", DI.Doctor),
@@ -118,7 +125,7 @@ sealed interface SidebarDropTarget {
         override val label: String get() = "归入归档「$name」"
     }
     data class NonArtFolder(val folderId: String, val name: String) : SidebarDropTarget {
-        override val label: String get() = "转为非稿件「$name」"
+        override val label: String get() = "移入副库「$name」"
     }
     data class World(val worldId: String, val name: String) : SidebarDropTarget {
         override val label: String get() = "设为世界观「$name」"
@@ -135,7 +142,7 @@ sealed interface SidebarDropTarget {
 data class PinnedArtWindowItem(
     val key: String,
     val artId: String,
-    val versionIdx: Int,
+    val versionId: String,
 )
 
 /** 全局统一的液态玻璃二次确认弹窗请求 */
@@ -166,8 +173,16 @@ class DesktopWorkspaceTab(
     var selectedIds by mutableStateOf<Set<String>>(emptySet())
     var anchorId by mutableStateOf<String?>(null)
     var showFilterPanel by mutableStateOf(false)
-    val gridState = LazyGridState()
-    val staggeredState = LazyStaggeredGridState()
+    var focusSearch by mutableStateOf(false)
+    var subLibraryFolders by mutableStateOf(false)
+    internal val review by lazy { DesktopReviewState() }
+    var scope by mutableStateOf(GalleryScope.Showcase)
+    private val scrolls = mutableMapOf<Pair<DesktopNav, GalleryScope>, GalleryScroll>()
+    internal fun scroll(): GalleryScroll {
+        val slot = nav to scope
+        return scrolls[slot]?.takeIf { it.filter == filter }
+            ?: GalleryScroll(filter).also { scrolls[slot] = it }
+    }
 }
 
 class DesktopVaultState(
@@ -218,6 +233,9 @@ class DesktopVaultState(
         return tabs.firstOrNull { it.nav.isGridWorkspace } ?: tabs.first()
     }
 
+    val galleryScope get() = lastActiveGridTab().scope
+    val gapScope get() = lastActiveGridTab().filter.gapKind(folders, galleryScope.defaultKindFilter)
+
     var nav: DesktopNav
         get() = activeTab.nav
         set(value) {
@@ -253,8 +271,6 @@ class DesktopVaultState(
     var autoFoldRoleTagGroups by mutableStateOf(prefs.autoFoldRoleTagGroups)
     /** 原地展开全部版本的目标稿件 id（点击卡片右上角 N版 徽标或右键菜单） */
     var expandedVersionsArtId by mutableStateOf<String?>(null)
-    /** 桌面端大屏生成海报的目标稿件与筛选上下文 */
-    var posterTarget by mutableStateOf<Pair<List<Art>, Filter>?>(null)
     var matchedOrderIds by mutableStateOf(prefs.matchedOrderIds)
     var deferredOrderIds by mutableStateOf(prefs.deferredOrderIds)
     var collapsedSidebarKeys by mutableStateOf(prefs.collapsedSidebarKeys)
@@ -276,11 +292,26 @@ class DesktopVaultState(
         private set(value) {
             activeTab.anchorId = value
         }
-    var lightboxArtId by mutableStateOf<String?>(null)
-    var lightboxVersionIdx by mutableIntStateOf(0)
+    private var viewerId by mutableStateOf<String?>(null)
+    private var viewerVersion by mutableStateOf<String?>(null)
+    private var viewerOrder by mutableStateOf<List<String>>(emptyList())
+    var lightboxArtId: String?
+        get() = viewerId
+        set(id) {
+            viewerId = id
+            viewerVersion = null
+            if (id == null) viewerOrder = emptyList()
+        }
+    val lightboxArts by derivedStateOf { viewerOrder.mapNotNull(byId::get) }
+    val lightboxArt get() = viewerId?.let(byId::get)
+    var lightboxVersionIdx: Int
+        get() = lightboxArt?.versionPosition(viewerVersion) ?: 0
+        set(value) { viewerVersion = lightboxArt?.versions?.getOrNull(value)?.id }
 
     /** 大屏审稿台：双图并排对照 (leftArtId to rightArtId) 与置顶悬浮贴图小窗列表 */
     var dualComparePair by mutableStateOf<Pair<String, String>?>(null)
+    var initialCompareVersion by mutableStateOf<String?>(null)
+        private set
     val pinnedWindows = mutableStateListOf<PinnedArtWindowItem>()
 
     /** Pixcall 风格跨栏拖拽归档状态 + 显式「拖出原图」手柄按下态 */
@@ -290,6 +321,7 @@ class DesktopVaultState(
     var externalDragHandleArmed by mutableStateOf(false)
 
     var pendingImportFiles by mutableStateOf<List<File>?>(null)
+    var pendingImportReceipt by mutableStateOf<ImportReceipt?>(null)
     var pendingScanFolder by mutableStateOf<File?>(null)
     var showVersionManagerFor by mutableStateOf<String?>(null)
     data class MergeRequest(val ids: List<String>, val primary: String)
@@ -308,8 +340,22 @@ class DesktopVaultState(
     var activeRoleDetailId by mutableStateOf<String?>(null)
     var showCommandPalette by mutableStateOf(false)
     var showAdvancedFilterDialog by mutableStateOf(false)
+    var repairingPreset by mutableStateOf<FilterPreset?>(null)
+        private set
+
+    fun closeAdvancedFilter() {
+        showAdvancedFilterDialog = false
+        repairingPreset = null
+    }
     var scopingTagGroupId by mutableStateOf<String?>(null)
     var pendingConfirm by mutableStateOf<DesktopConfirmRequest?>(null)
+    val hasModalOpen get() = pendingImportFiles != null || pendingImportReceipt != null ||
+        pendingScanFolder != null || showVersionManagerFor != null || showMergeDialog ||
+        showLinkDialogFor != null || showLinkPairFor != null || showDeleteConfirmFor != null ||
+        activeRoleDetailId != null || showCommandPalette || showAdvancedFilterDialog ||
+        scopingTagGroupId != null || pendingConfirm != null || expandedVersionsArtId != null
+    val workspaceReady: Boolean get() = root != null && lib != null && busyText == null && !hasModalOpen &&
+        lightboxArtId == null && dualComparePair == null
 
     var busyText by mutableStateOf<String?>(null)
     var toastText by mutableStateOf<String?>(null)
@@ -323,20 +369,62 @@ class DesktopVaultState(
     val focusedArt: Art?
         get() {
             val id = selectedIds.lastOrNull() ?: return null
-            return arts.firstOrNull { it.id == id }
+            return byId[id]
         }
 
-    val filteredArts: List<Art>
-        get() {
-            val effective = when (nav) {
-                DesktopNav.Starred -> filter.copy(starredOnly = true)
-                DesktopNav.ToClean -> if (filter.gaps.isEmpty()) {
-                    filter.copy(gaps = Gap.entries.toSet(), kind = KindFilter.Artwork)
-                } else filter.copy(kind = KindFilter.Artwork)
-                else -> filter
-            }
-            return effective.apply(arts, names, tax, tagBook = tags)
+    val references by derivedStateOf { referenceLinkStats(arts) }
+    val byId by derivedStateOf { arts.associateBy { it.id } }
+    val filteredArts by derivedStateOf { queryGallery(filter) }
+
+    fun queryGallery(draft: Filter): List<Art> =
+        activeTab.query(arts, names, tax, tags, references.keys, draft, folders)
+
+    fun openGridView(view: DesktopNav) {
+        nav = view
+        if (view == DesktopNav.Gallery) {
+            filter = Filter(sort = filter.sort)
         }
+        if (view == DesktopNav.ToClean) {
+            filter = filter.copy(gaps = filter.gaps.intersect(gapScope.organizableGaps()))
+        }
+        if (view.isGridWorkspace && !isMultiSelectLocked && selectedIds.isNotEmpty()) keepVisibleSelection()
+    }
+
+    fun switchScope(next: GalleryScope) {
+        val tab = lastActiveGridTab()
+        if (tab != activeTab) selectTab(tab.id)
+        tab.nav = DesktopNav.Gallery
+        tab.scope = next
+        tab.filter = tab.filter.chooseKind(null).copy(gaps = emptySet())
+        if (!isMultiSelectLocked && selectedIds.isNotEmpty()) keepVisibleSelection()
+    }
+
+    fun openFolderManager(subLibrary: Boolean) {
+        nav = DesktopNav.Folders
+        if (nav == DesktopNav.Folders) activeTab.subLibraryFolders = subLibrary
+    }
+
+    fun focusFolder(id: String, nonArt: Boolean, exclude: Boolean = false, newTab: Boolean = false) {
+        val current = lastActiveGridTab()
+        val targetScope = if (nonArt) GalleryScope.SubLibrary else GalleryScope.Showcase
+        if (newTab) {
+            openNewGalleryTab(initialFilter = Filter(sort = current.filter.sort, folderId = id)
+                .chooseKind(if (nonArt) KindFilter.NonArt else KindFilter.Artwork), initialScope = targetScope)
+            return
+        }
+        if (current != activeTab) selectTab(current.id)
+        if (exclude) {
+            filter = filter.folderChoice(id, nonArt, current.scope, exclude = true)
+            return
+        }
+        val requestedKind = if (nonArt) KindFilter.NonArt else KindFilter.Artwork
+        val clear = current.nav == DesktopNav.Gallery && filter.folderId == id && filter.kind == requestedKind
+        current.nav = DesktopNav.Gallery
+        current.scope = targetScope
+        filter = filter.copy(folderId = if (clear) null else id,
+            excludedFolderIds = filter.excludedFolderIds - id, gaps = emptySet())
+            .chooseKind(if (clear) null else requestedKind)
+    }
 
     private var lastStamp: VaultStamp? = null
     private val refreshLock = Mutex()
@@ -353,16 +441,17 @@ class DesktopVaultState(
         showLinkPairFor = null
         showDeleteConfirmFor = null
         scopingTagGroupId = null
-        showAdvancedFilterDialog = false
+        closeAdvancedFilter()
         showCommandPalette = false
         activeRoleDetailId = null
         lightboxArtId = null
         lightboxVersionIdx = 0
         dualComparePair = null
+        initialCompareVersion = null
         pinnedWindows.clear()
         expandedVersionsArtId = null
-        posterTarget = null
         pendingImportFiles = null
+        pendingImportReceipt = null
         pendingScanFolder = null
         draggingArtIds = emptySet()
         syncNotice = null
@@ -381,7 +470,8 @@ class DesktopVaultState(
     }
 
     // 命令会分阶段使用实体仓库。命令执行中不能把这些依赖切换到另一个目录。
-    private var activeWrites = 0
+    private var activeWrites by mutableIntStateOf(0)
+    val writing get() = activeWrites > 0
 
     private fun launchWrite(dir: File, block: suspend () -> Unit) {
         val generation = vaultGeneration
@@ -527,14 +617,6 @@ class DesktopVaultState(
         prefs.expandVersions = expandVersions
     }
 
-    fun openPoster(targetArts: List<Art>, filterCtx: Filter = filter) {
-        if (targetArts.isEmpty()) {
-            showToast("当前没有可生成海报的稿件")
-            return
-        }
-        posterTarget = targetArts to filterCtx
-    }
-
     fun updateAutoFoldRoleTagGroups(enabled: Boolean) {
         autoFoldRoleTagGroups = enabled
         prefs.autoFoldRoleTagGroups = enabled
@@ -543,8 +625,17 @@ class DesktopVaultState(
     fun saveFilterPreset(name: String, targetFilter: Filter = filter) {
         val clean = name.trim()
         if (clean.isEmpty()) return
+        val savedGaps = if (nav == DesktopNav.ToClean) targetFilter.gaps.ifEmpty { gapScope.organizableGaps() } else targetFilter.gaps
+        val candidate = targetFilter.copy(ruleGroups = targetFilter.activeRuleGroups, gaps = savedGaps)
+            .forGapPreset(targetFilter.gapKind(folders, galleryScope.defaultKindFilter))
+        if (candidate.isEmpty) return showToast("请先设置筛选条件")
+        candidate.rangeProblem()?.let { return showToast(it) }
+        candidate.ruleGroups.firstProblem(tax, tags)?.let { return showToast(it) }
+        if (FilterPresets.sanitize(candidate, tax, tags, folders, artists) != candidate) {
+            return showToast("部分筛选条件已失效，请重新选择后再保存")
+        }
         VaultWatcher.markLocalWrite()
-        if (!filterPresets.upsert(clean, targetFilter)) return showToast("未能保存预设，请刷新并核对组合")
+        if (!filterPresets.upsert(clean, candidate)) return showToast("未能保存预设，请刷新并核对组合")
         prefs.filterPresets = filterPresets.all
         dataRevision++
         showToast("已保存预设「$clean」")
@@ -635,53 +726,74 @@ class DesktopVaultState(
         val target = hoveredDropTarget
         draggingArtIds = emptySet()
         if (ids.isEmpty() || target == null) return
+        val dragged = ids.mapNotNull(byId::get)
+        if (dragged.size != ids.size) return showToast("部分条目已变化，请重新选择")
+        val folderId = when (target) {
+            is SidebarDropTarget.ArchiveFolder -> target.folderId
+            is SidebarDropTarget.NonArtFolder -> target.folderId
+            else -> null
+        }
+        val folder = folderId?.let(folders::byId)
+        if (folderId != null && (folder == null || folder.isNonArt != (target is SidebarDropTarget.NonArtFolder))) {
+            return showToast("目标文件夹已变化，请重新选择")
+        }
+        val toSub = if (target is SidebarDropTarget.NonArtFolder) dragged.count { it.counted } else 0
+        val toMain = if (target is SidebarDropTarget.ArchiveFolder) dragged.count { !it.counted } else 0
         val execute: () -> Unit = {
             when (target) {
-                is SidebarDropTarget.ArchiveFolder -> {
-                    // AssignPatch 约定：folderId = "" 表示清空为未分类（不可传筛选常量 UNSORTED_FOLDER）
-                    val fid = target.folderId ?: ""
-                    applyBatchAssign(ids, AssignPatch(folderId = fid))
-                }
-                is SidebarDropTarget.NonArtFolder -> {
-                    batchConvertToNonArt(ids, target.folderId)
-                }
-                is SidebarDropTarget.World -> {
-                    applyBatchAssign(ids, AssignPatch(worldId = target.worldId))
-                }
-                is SidebarDropTarget.RoleNode -> {
-                    applyBatchAssign(ids, AssignPatch(roleMode = FieldMode.Add, roleIds = listOf(target.roleId)))
-                }
-                is SidebarDropTarget.TagNode -> {
-                    applyBatchAssign(ids, AssignPatch(tagMode = FieldMode.Add, tags = listOf(target.tagName)))
-                }
+                is SidebarDropTarget.ArchiveFolder, is SidebarDropTarget.NonArtFolder ->
+                    moveIntoFolder(dragged, folder)
+                is SidebarDropTarget.World -> applyBatchAssign(dragged, AssignPatch(worldId = target.worldId))
+                is SidebarDropTarget.RoleNode ->
+                    applyBatchAssign(dragged, AssignPatch(roleMode = FieldMode.Add, roleIds = listOf(target.roleId)))
+                is SidebarDropTarget.TagNode ->
+                    applyBatchAssign(dragged, AssignPatch(tagMode = FieldMode.Add, tags = listOf(target.tagName)))
             }
         }
-        // 批量拖拽（≥2 件）或拖入「非稿件分类」（会清空价格）必须二次确认，避免手滑误改
-        if (ids.size >= 2 || target is SidebarDropTarget.NonArtFolder) {
-            val extraWarn = if (target is SidebarDropTarget.NonArtFolder) "\n注意：转为非稿件后会清空所选普通稿件的价格字段，但随时可按 Ctrl+Z 撤销。" else "\n修改后随时可按 Ctrl+Z 一键撤销。"
-            requestConfirm(
-                title = "确认跨栏归类 (${ids.size} 件)",
-                message = "即将把 ${ids.size} 件条目${target.label}。$extraWarn",
-                confirmLabel = "确认归类",
-                danger = target is SidebarDropTarget.NonArtFolder,
-                onConfirm = execute,
-            )
-        } else {
-            execute()
+        if (ids.size == 1 && toSub == 0 && toMain == 0) return execute()
+        requestConfirm(
+            title = "确认跨栏归类（${ids.size} 件）",
+            message = buildString {
+                append("将 ${ids.size} 件条目${target.label}。")
+                if (toSub > 0) append("\n其中 $toSub 件普通稿件将转入副库，清除价格、分账和平台。")
+                if (toMain > 0) append("\n其中 $toMain 件副库条目将转为普通稿件，纳入回顾，价格仍未填写。")
+                append("\n可按 Ctrl+Z 撤销本次归类。")
+            },
+            confirmLabel = "确认归类",
+            danger = toSub > 0,
+            onConfirm = execute,
+        )
+    }
+
+    private fun moveIntoFolder(targets: List<Art>, folder: com.yejing.artvault.FolderEntity?) {
+        val dir = root ?: return
+        launchWrite(dir) {
+            busyText = "正在归档 ${targets.size} 件…"
+            VaultWatcher.markLocalWrite()
+            val done = OperationJournal.run(dir, "folder", "归档 ${targets.size} 件") {
+                targets.count { ArtworkCommands.moveToFolder(dir, it, folder, tax) }
+            }
+            busyText = null
+            reloadAfterLocalWrite(reloadEntities = true)
+            showToast(if (done == targets.size) "已归档 $done 件" else "已归档 $done 件，${targets.size - done} 件未完成，请核对归档和同步变化")
         }
     }
 
-    fun openDualCompare(leftId: String, rightId: String? = null) {
-        val fallbackRight = rightId
-            ?: arts.firstOrNull { it.id == leftId }?.links?.firstOrNull()?.targetId
+    fun openDualCompare(leftId: String, rightId: String? = null, versionId: String? = null) {
+        val left = byId[leftId] ?: return
+        val fallbackRight = rightId?.takeIf { it in byId }
+            ?: left.links.firstOrNull { it.targetId in byId }?.targetId
             ?: filteredArts.firstOrNull { it.id != leftId }?.id
             ?: leftId
+        initialCompareVersion = left.versions.getOrNull(left.versionPosition(versionId))?.id
         dualComparePair = leftId to fallbackRight
     }
 
     fun pinArtWindow(artId: String, versionIdx: Int = 0) {
         val key = "$artId:$versionIdx:${System.currentTimeMillis()}"
-        pinnedWindows.add(PinnedArtWindowItem(key, artId, versionIdx))
+        val art = byId[artId] ?: return
+        val version = art.versions.getOrNull(versionIdx) ?: art.primary ?: return
+        pinnedWindows.add(PinnedArtWindowItem(key, artId, version.id))
     }
 
     fun markOrderMatched(orderId: String, matched: Boolean = true) {
@@ -909,6 +1021,7 @@ class DesktopVaultState(
     fun openNewGalleryTab(
         targetNav: DesktopNav = DesktopNav.Gallery,
         initialFilter: Filter = Filter(sort = lastActiveGridTab().filter.sort),
+        initialScope: GalleryScope = GalleryScope.Showcase,
     ) {
         if (tabs.size >= MAX_WORKSPACE_TABS) {
             showToast("最多同时打开 $MAX_WORKSPACE_TABS 个工作台标签页，请先关闭不需要的页面")
@@ -918,7 +1031,7 @@ class DesktopVaultState(
             id = "tab_${nextTabSeq++}",
             initialNav = if (targetNav.isGridWorkspace) targetNav else DesktopNav.Gallery,
             initialFilter = initialFilter,
-        )
+        ).also { it.scope = initialScope }
         tabs.add(tab)
         selectTab(tab.id)
     }
@@ -972,7 +1085,7 @@ class DesktopVaultState(
     fun tabTitle(tab: DesktopWorkspaceTab): String {
         if (!tab.nav.isGridWorkspace) return tab.nav.label
         val f = tab.filter
-        if (f.isEmpty) return tab.nav.label
+        if (f.isEmpty) return if (tab.nav == DesktopNav.Gallery) tab.scope.label else tab.nav.label
         val base = FilterPresets.autoName(f, tax, tags, folders)
         return if (base.isBlank() || base == "自定义筛选") {
             f.artistId?.let { aid ->
@@ -1005,9 +1118,36 @@ class DesktopVaultState(
     }
 
     fun applyFilterPreset(preset: FilterPreset, openInNewTab: Boolean = false) {
-        val next = FilterPresets.sanitize(preset.filter, tax, tags, folders, artists)
-            .withSort(lastActiveGridTab().filter.sort)
-        focusGalleryWithFilter(openInNewTab = openInNewTab) { next }
+        val source = preset.filter.copy(ruleGroups = preset.filter.activeRuleGroups)
+        source.rangeProblem()?.let { return showToast("「${preset.name}」$it，请修改预设") }
+        val clean = FilterPresets.sanitize(source, tax, tags, folders, artists)
+        val repair = source.ruleGroups.firstProblem(tax, tags) != null || clean.ruleGroups != source.ruleGroups
+        val valid = clean.copy(ruleGroups = source.ruleGroups)
+        if (valid.isEmpty) return showToast("「${preset.name}」的条件已经全部失效")
+        fun apply() {
+            val base = lastActiveGridTab()
+            if (openInNewTab) {
+                openNewGalleryTab()
+                if (base === activeTab || !activeTab.nav.isGridWorkspace) return
+            } else nav = DesktopNav.Gallery
+            var next = valid.withSort(base.filter.sort)
+            if (!next.hasExplicitKind) {
+                folders.byId(next.folderId)?.let { folder ->
+                    next = next.folderChoice(folder.id, folder.isNonArt, activeTab.scope, exclude = false)
+                }
+            }
+            if (repair) {
+                repairingPreset = preset.copy(filter = next)
+                showAdvancedFilterDialog = true
+            } else filter = next
+        }
+        if (valid != source) {
+            requestConfirm(
+                "预设中有失效的条件",
+                "「${preset.name}」引用了已删除或改名的资料。忽略失效的普通条件可能扩大结果范围。原预设会保留。",
+                confirmLabel = if (repair) "继续核对高级条件" else "仅应用有效条件",
+            ) { apply() }
+        } else apply()
     }
 
     fun openVault(dir: File) {
@@ -1072,6 +1212,7 @@ class DesktopVaultState(
             filterPresets = newPresets
             names = VaultNames(newArtists, newTags)
             arts = loadedArts
+            if (lightboxArtId != null && lightboxArt == null) lightboxArtId = null
             trashCount = sCount + vCount
             quarantineCount = qCount
             undoHistory = hist
@@ -1092,7 +1233,7 @@ class DesktopVaultState(
         }
     }
 
-    fun reloadAfterLocalWrite(reloadEntities: Boolean = false) {
+    fun reloadAfterLocalWrite(reloadEntities: Boolean = false, afterRefresh: () -> Unit = {}) {
         val dir = root ?: return
         VaultWatcher.markLocalWrite()
         scope.launch {
@@ -1147,7 +1288,84 @@ class DesktopVaultState(
                         quarantineCount = qCount
                         undoHistory = hist
                         dataRevision++
+                        afterRefresh()
                     }
+                }
+            }
+        }
+    }
+
+    fun restoreFromTrash(entry: TrashEntry) {
+        val dir = root ?: return
+        val trash = Trash(dir)
+        fun restore(action: () -> RestoreResult) = launchWrite(dir) {
+            busyText = "正在恢复…"
+            VaultWatcher.markLocalWrite()
+            val result = withContext(Dispatchers.IO) { action() }
+            busyText = null
+            showToast(result.message)
+            reloadAfterLocalWrite()
+        }
+        when (entry) {
+            is TrashEntry.Version -> restore { trash.restoreVersion(entry.v) }
+            is TrashEntry.Slot -> launchWrite(dir) {
+                val plan = withContext(Dispatchers.IO) { trash.previewRestore(entry.t) }
+                if (plan.missing.isEmpty() && !entry.t.viaMerge) restore { trash.restore(plan) }
+                else requestConfirm("核对恢复内容", buildString {
+                    if (entry.t.viaMerge) append("将创建独立稿件，合并目标中的版本保持不变。")
+                    if (plan.missing.isNotEmpty()) append("将移除失效引用 ${plan.missing.joinToString("、")}。")
+                }, confirmLabel = "继续恢复") { restore { trash.restore(plan) } }
+            }
+        }
+    }
+
+    fun requestTrashPurge(entries: List<TrashEntry>) {
+        val dir = root ?: return
+        val library = lib ?: return
+        val targets = entries.distinctBy { it.file.absolutePath }
+        if (targets.isEmpty() || targets.any { it is TrashEntry.Slot && it.t.viaMerge }) return
+        val trash = Trash(dir)
+        launchWrite(dir) {
+            busyText = "正在核验原图和本机历史…"
+            val preview = withContext(Dispatchers.IO) { trash.reclaimPreview(targets, library) }
+            busyText = null
+            val slots = targets.count { it is TrashEntry.Slot }
+            requestConfirm(
+                title = "彻底删除 ${targets.size} 条回收记录？",
+                message = buildString {
+                    append("整件 $slots 项，单独版本 ${targets.size - slots} 项。删除后无法恢复，不含旧版合并来源。")
+                    if (targets.size == 1) {
+                        val name = when (val entry = targets.single()) {
+                            is TrashEntry.Slot -> entry.t.art?.title
+                            is TrashEntry.Version -> entry.v.artTitleNow ?: entry.v.artTitle
+                        }
+                        append("\n作品 · ${name?.ifBlank { null } ?: "未命名"}")
+                    }
+                    append("\n\n")
+                    when {
+                        preview.incomplete -> append("无法完整核验引用，将保留全部原图。")
+                        preview.freedBlobs > 0 -> append("最多释放 ${preview.freedBlobs} 张无引用原图及缩略图，约 ${formatFileSize(preview.freedBytes)}。")
+                        else -> append("本次只删除回收记录，保留原图。")
+                    }
+                    if (preview.sharedLiveArts.isNotEmpty()) {
+                        append("\n仍在共用原图的作品 · ")
+                        append(preview.sharedLiveArts.joinToString("、", limit = 8, truncated = "…") { it.second })
+                    }
+                    if (preview.affectedSteps > 0) append("\n将同时移除依赖这些记录的 ${preview.affectedSteps} 步本机历史。")
+                },
+                confirmLabel = "彻底删除", danger = true, countdownSeconds = if (targets.size > 1) 3 else 0,
+            ) {
+                launchWrite(dir) {
+                    busyText = "正在重新核对并清理…"
+                    VaultWatcher.markLocalWrite()
+                    val result = withContext(Dispatchers.IO) { trash.purgeConfirmed(targets, library, preview) }
+                    busyText = null
+                    reloadAfterLocalWrite()
+                    showToast(when {
+                        result.removedRecords == 0 -> "记录已变化或无法核验，请刷新后重试"
+                        result.incomplete -> "已删除 ${result.removedRecords} 条记录，未核实的原图已保留"
+                        else -> "已删除 ${result.removedRecords} / ${targets.size} 条记录，释放 ${formatFileSize(result.freedBytes).ifBlank { "0 B" }}"
+                    })
                 }
             }
         }
@@ -1181,6 +1399,7 @@ class DesktopVaultState(
     // ── 桌面级多选逻辑（单击、多选模式、悬停勾选、拉框框选、Ctrl/Shift、键盘方向键） ──
 
     fun clickArt(artId: String, ctrl: Boolean, shift: Boolean, visibleList: List<Art>) {
+        activeTab.scroll().cursor = null
         val locked = isMultiSelectLocked
         when {
             shift && anchorId != null -> {
@@ -1243,22 +1462,26 @@ class DesktopVaultState(
 
     /** 键盘方向键在网格中游走或配合 Shift 连选（多选保护态下绝不清空已有选中） */
     fun moveGridSelectionByKey(step: Int, extendSelection: Boolean) {
-        if (isMultiSelectLocked) return
+        if (isMultiSelectLocked && !extendSelection) return
         val list = filteredArts
         if (list.isEmpty()) return
-        val curId = selectedIds.lastOrNull()
-        val curIdx = if (curId != null) list.indexOfFirst { it.id == curId } else -1
+        val scroll = activeTab.scroll()
+        val curId = scroll.cursor?.takeIf { it in selectedIds } ?: selectedIds.lastOrNull()
+        val curIdx = list.indexOfFirst { it.id == curId }
         val nextIdx = if (curIdx < 0) 0 else (curIdx + step).coerceIn(0, list.lastIndex)
         val targetId = list[nextIdx].id
-        if (extendSelection && anchorId != null) {
-            val aIdx = list.indexOfFirst { it.id == anchorId }.takeIf { it >= 0 } ?: nextIdx
-            val range = list.subList(minOf(aIdx, nextIdx), maxOf(aIdx, nextIdx) + 1).mapTo(LinkedHashSet()) { it.id }
-            selectedIds = range
-            if (range.size >= 2) multiSelectMode = true
+        if (extendSelection) {
+            val from = list.indexOfFirst { it.id == anchorId }.takeIf { it >= 0 } ?: nextIdx
+            val range = list.subList(minOf(from, nextIdx), maxOf(from, nextIdx) + 1)
+            selectedIds = range.mapTo(LinkedHashSet(selectedIds)) { it.id }
+            if (anchorId == null) anchorId = targetId
+            if (selectedIds.size > 1) multiSelectMode = true
         } else {
             selectedIds = linkedSetOf(targetId)
             anchorId = targetId
         }
+        scroll.cursor = targetId
+        scroll.reveal = targetId
     }
 
     fun selectAllVisible() {
@@ -1269,6 +1492,12 @@ class DesktopVaultState(
         if (next.size >= 2) multiSelectMode = true
     }
 
+    fun keepVisibleSelection() {
+        val visible = filteredArts.mapTo(hashSetOf()) { it.id }
+        selectedIds = selectedIds.filterTo(linkedSetOf()) { it in visible }
+        if (anchorId !in selectedIds) anchorId = selectedIds.lastOrNull()
+    }
+
     fun clearSelection(force: Boolean = false) {
         if (isMultiSelectLocked && !force) return
         selectedIds = emptySet()
@@ -1276,17 +1505,20 @@ class DesktopVaultState(
         multiSelectMode = false
     }
 
-    fun openLightbox(artId: String, versionIdx: Int = 0) {
+    fun openLightbox(artId: String, versionIdx: Int = -1, order: List<Art>? = null) {
+        val current = byId[artId] ?: return
+        val source = order ?: if (nav.isGridWorkspace) filteredArts else listOf(current)
+        viewerOrder = if (source.any { it.id == artId }) source.map { it.id } else listOf(artId)
         lightboxArtId = artId
         lightboxVersionIdx = versionIdx
-        if (!isMultiSelectLocked && artId !in selectedIds) {
+        if (nav.isGridWorkspace && !isMultiSelectLocked && artId !in selectedIds) {
             selectedIds = linkedSetOf(artId)
             anchorId = artId
         }
     }
 
     fun navigateLightbox(delta: Int) {
-        val list = filteredArts
+        val list = lightboxArts
         val cur = lightboxArtId ?: return
         val idx = list.indexOfFirst { it.id == cur }
         if (idx < 0) return
@@ -1295,14 +1527,59 @@ class DesktopVaultState(
             val target = list[next]
             lightboxArtId = target.id
             lightboxVersionIdx = target.versions.indexOfFirst { it.isPrimary }.coerceAtLeast(0)
-            if (!isMultiSelectLocked) {
+            if (nav.isGridWorkspace && !isMultiSelectLocked) {
                 selectedIds = linkedSetOf(target.id)
                 anchorId = target.id
+                activeTab.scroll().reveal = target.id
             }
         }
     }
 
     // ── 写入命令（全部走 :core 唯一写入口） ──
+
+    /** 星标、常用参考与手机端一样只改标记，不占用五步历史。 */
+    fun markSelection(targets: Collection<Art>, reference: Boolean, on: Boolean) {
+        val dir = root ?: return
+        val ids = targets.map { it.id }.distinct()
+        if (ids.isEmpty()) return
+        val action = if (reference) (if (on) "设为常用参考" else "取消常用参考")
+            else if (on) "设为星标" else "取消星标"
+        launchWrite(dir) {
+            VaultWatcher.markLocalWrite()
+            if (ids.size > 1) busyText = "正在$action…"
+            val count = if (reference) ArtworkCommands.setReferenceBatch(dir, ids, on)
+                else ArtworkCommands.setStarredBatch(dir, ids, on)
+            if (ids.size > 1) busyText = null
+            if (!reference && on && count == ids.size) prefs.lastStarredId = ids.last()
+            reloadAfterLocalWrite()
+            val linked = reference && !on && ids.any { it in references }
+            showToast(when {
+                count != ids.size -> "$action · 已处理 $count / ${ids.size} 件，请重新核对"
+                linked -> "已取消手动标记，仍被关联为设定的作品会保留在参考中"
+                else -> "$action · $count 件"
+            })
+        }
+    }
+
+    fun copyOriginals(works: List<Art>, version: com.yejing.artvault.Ver? = null) {
+        val library = lib ?: return
+        if (works.isEmpty()) return
+        scope.launch {
+            val count = withContext(Dispatchers.IO) {
+                DesktopOsActions.copyArtsToClipboard(works, library, version)
+            }
+            showToast(when (count) {
+                0 -> "未复制，请检查原图是否已同步或剪贴板是否可用"
+                works.size -> "已复制 $count 个原图文件"
+                else -> "已复制 $count 件，${works.size - count} 件原图缺失或无法读取"
+            })
+        }
+    }
+
+    fun revealOriginal(ver: com.yejing.artvault.Ver?) {
+        val file = ver?.let { lib?.blob(it) }
+        if (file == null) showToast("原图尚未同步") else DesktopOsActions.revealInExplorer(file)
+    }
 
     fun toggleStar(art: Art) {
         val dir = root ?: return
@@ -1322,6 +1599,14 @@ class DesktopVaultState(
 
     fun editArt(art: Art, form: ImportForm, label: String = "编辑稿件", silent: Boolean = false) {
         val dir = root ?: return
+        val tab = activeTab
+        val query = tab.filter
+        val view = tab.nav
+        val source = tab.scope
+        fun inQueue() = tab === activeTab && nav == view && filter == query && tab.scope == source &&
+            (nav == DesktopNav.ToClean || filter.gaps.isNotEmpty()) && !isMultiSelectLocked &&
+            selectedIds.singleOrNull() == art.id && gridViewMode != DesktopGridViewMode.Table
+        val pending = if (inQueue()) filteredArts.map { it.id } else emptyList()
         launchWrite(dir) {
             VaultWatcher.markLocalWrite()
             val ok = OperationJournal.run(dir, "art", label) {
@@ -1329,7 +1614,22 @@ class DesktopVaultState(
             }
             if (ok) {
                 lastAutoSaveAt = System.currentTimeMillis()
-                reloadAfterLocalWrite(reloadEntities = true)
+                reloadAfterLocalWrite(reloadEntities = true) {
+                    if (pending.isNotEmpty() && inQueue()) {
+                        val remaining = filteredArts.mapTo(linkedSetOf()) { it.id }
+                        if (art.id !in remaining) {
+                            val next = pending.dropWhile { it != art.id }.firstOrNull { it in remaining }
+                                ?: pending.lastOrNull { it in remaining } ?: remaining.firstOrNull()
+                            if (next != null) {
+                                focusArtIfUnlocked(next)
+                                tab.scroll().reveal = next
+                            } else {
+                                clearSelection()
+                                showToast("当前范围已整理完")
+                            }
+                        }
+                    }
+                }
                 if (!silent) showToast("已保存")
             } else {
                 showToast("未能保存，请核对稿件是否已同步更新、画师和标签是否完整，以及目录权限")
@@ -1338,37 +1638,75 @@ class DesktopVaultState(
         }
     }
 
-    fun applyBatchAssign(ids: List<String>, patch: AssignPatch) {
+    fun applyBatchAssign(targets: List<Art>, patch: AssignPatch, onComplete: () -> Unit = {}) {
         val dir = root ?: return
-        if (ids.isEmpty() || patch.isEmpty) return
+        if (targets.isEmpty() || patch.isEmpty) return
+        val expected = targets.associate { it.id to it.revision }
+        val tab = activeTab
+        val before = tab.selectedIds
+        val preview = patch.preview(targets, artists, tags)
+        if (preview.changes == 0) return showToast("所选条目已符合条件")
         launchWrite(dir) {
-            busyText = "正在批量更新 ${ids.size} 件…"
+            busyText = "正在批量更新 ${expected.size} 件…"
             VaultWatcher.markLocalWrite()
-            val count = OperationJournal.run(dir, "batch", "批量修改 ${ids.size} 件") {
-                ArtworkCommands.assign(dir, ids, patch, artists, tags, tax)
-            }
+            val successes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            var entityFailure: String? = null
+            ArtworkCommands.assignReviewed(
+                dir, expected.keys.toList(), patch, artists, tags, tax, expected,
+                onSuccess = { successes.add(it) }, onEntityFailure = { entityFailure = it },
+            )
             busyText = null
+            val failed = expected.keys - successes
             reloadAfterLocalWrite(reloadEntities = true)
-            showToast("已更新 $count 件条目")
+            if (failed.isEmpty()) {
+                showToast("已更新 ${preview.changes} 件，${preview.unchanged} 件未变，可按 Ctrl+Z 撤销")
+                onComplete()
+            } else {
+                // 仅收窄发起操作时的同一批选区，保留用户后来选择的条目及其他标签页。
+                val retry = tab.selectedIds == before && before == expected.keys
+                if (retry) {
+                    tab.multiSelectMode = before.size > 1 || tab.multiSelectMode
+                    tab.selectedIds = failed
+                    tab.anchorId = failed.first()
+                }
+                showToast(entityFailure ?: "${failed.size} 件未写入，" +
+                    if (retry) "已保留未完成项，请核对后重试" else "请核对同步变化后重试")
+            }
         }
     }
 
-    fun batchConvertToNonArt(ids: List<String>, nonArtFolderId: String) {
+    fun batchConvertToArtwork(targets: List<Art>, folder: com.yejing.artvault.FolderEntity?) {
         val dir = root ?: return
-        if (ids.isEmpty() || nonArtFolderId.isBlank()) return
+        if (targets.isEmpty() || folder?.isNonArt == true) return
         launchWrite(dir) {
-            busyText = "正在批量转换 ${ids.size} 件为非稿件…"
+            busyText = "正在转回稿件 ${targets.size} 件…"
             VaultWatcher.markLocalWrite()
-            val done = OperationJournal.run(dir, "kind", "批量转为非稿件 (${ids.size} 件)") {
+            val done = OperationJournal.run(dir, "kind", "转回普通稿件（${targets.size} 件）") {
+                targets.count { art -> ArtworkCommands.convertToArtwork(dir, art.id, folder?.id, tax, art, folder) }
+            }
+            busyText = null
+            reloadAfterLocalWrite(reloadEntities = true)
+            showToast(if (done == targets.size) "已转回 $done 件稿件" else "已转换 $done 件，${targets.size - done} 件未转换，请重新核对")
+        }
+    }
+
+    fun batchConvertToNonArt(targets: List<Art>, folder: com.yejing.artvault.FolderEntity) {
+        val dir = root ?: return
+        if (targets.isEmpty() || !folder.isNonArt) return
+        launchWrite(dir) {
+            busyText = "正在转入副库 ${targets.size} 件…"
+            VaultWatcher.markLocalWrite()
+            val done = OperationJournal.run(dir, "kind", "转入副库 (${targets.size} 件)") {
                 var n = 0
-                ids.forEach { id ->
-                    if (ArtworkCommands.convertToNonArt(dir, id, nonArtFolderId, tax)) n++
+                for (art in targets) {
+                    if (ArtworkCommands.convertToNonArt(dir, art.id, folder.id, tax, art, folder)) n++
                 }
                 n
             }
             busyText = null
-            reloadAfterLocalWrite()
-            showToast("已将 $done 件转为非稿件")
+            reloadAfterLocalWrite(reloadEntities = true)
+            showToast(if (done == targets.size) "已将 $done 件转入副库"
+                else "已转换 $done 件，${targets.size - done} 件未转换，请重新核对资料和归档")
         }
     }
 
@@ -1415,7 +1753,9 @@ class DesktopVaultState(
         }
     }
 
-    fun saveVersions(expected: Art, edits: List<VerEdit>, primaryIndex: Int, hasDeletion: Boolean) {
+    fun saveVersions(
+        expected: Art, edits: List<VerEdit>, primaryIndex: Int, hasDeletion: Boolean, onSaved: () -> Unit = {},
+    ) {
         val dir = root ?: return
         launchWrite(dir) {
             VaultWatcher.markLocalWrite()
@@ -1427,6 +1767,7 @@ class DesktopVaultState(
                 }
             }
             reloadAfterLocalWrite()
+            if (ok) onSaved()
             showToast(if (ok) "版本已更新" else "版本已变动或写入失败，已自动刷新，请核对版本与回收站")
         }
     }
@@ -1498,18 +1839,19 @@ class DesktopVaultState(
 
     fun convertKind(art: Art, toNonArt: Boolean, folderId: String?) {
         val dir = root ?: return
+        val folder = if (toNonArt && folderId == null) folders.defaultNonArtFolder() else folders.byId(folderId)
+        if ((toNonArt || folderId != null) && folder == null) return showToast("找不到目标文件夹，请刷新")
         launchWrite(dir) {
             VaultWatcher.markLocalWrite()
             val ok = OperationJournal.run(dir, "kind", if (toNonArt) "转为非稿件" else "转为普通稿件") {
                 if (toNonArt) {
-                    val targetFolder = folderId ?: folders.defaultNonArtFolder()?.id ?: return@run false
-                    ArtworkCommands.convertToNonArt(dir, art.id, targetFolder, tax)
+                    ArtworkCommands.convertToNonArt(dir, art.id, checkNotNull(folder).id, tax, art, folder)
                 } else {
-                    ArtworkCommands.convertToArtwork(dir, art.id, folderId, tax)
+                    ArtworkCommands.convertToArtwork(dir, art.id, folderId, tax, art, folder)
                 }
             }
             reloadAfterLocalWrite()
-            if (ok) showToast("已切换类型")
+            showToast(if (ok) "已切换类型" else "转换未完成，请核对稿件或归档是否已更新")
         }
     }
 
@@ -1545,6 +1887,25 @@ class DesktopVaultState(
         }
     }
 
+    fun beginImport(input: List<File>) {
+        val dir = root ?: return
+        if (!workspaceReady || input.isEmpty()) return
+        val generation = vaultGeneration
+        busyText = "正在检查导入来源…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { DesktopOsActions.resolveImportSources(input, dir) }
+            }
+            if (root != dir || generation != vaultGeneration) return@launch
+            busyText = null
+            val source = result.getOrElse { return@launch showToast(it.message ?: "无法读取导入来源") }
+            if (!workspaceReady) return@launch
+            source.warning?.let(::showToast)
+            if (source.folder != null) pendingScanFolder = source.folder
+            else if (source.images.isNotEmpty()) pendingImportFiles = source.images
+        }
+    }
+
     fun importLocalFiles(
         files: List<File>,
         mode: DesktopImportMode,
@@ -1552,43 +1913,75 @@ class DesktopVaultState(
         appendTargetId: String?,
         onDone: (ImportResult) -> Unit,
     ) {
-        val dir = root ?: return
-        if (files.isEmpty()) return
-        launchWrite(dir) {
-            busyText = "正在入库 ${files.size} 张图片…"
-            VaultWatcher.markLocalWrite()
-            val knownBlobs = arts.flatMapTo(HashSet()) { a -> a.versions.map { it.blob } }
-            val result = withContext(Dispatchers.IO) {
-                val stored = ArrayList<StoredBlob>(files.size)
-                var failed = 0
-                var firstErr: String? = null
-                files.forEach { f ->
-                    runCatching { stored += DesktopImages.storeLocalFileToVault(dir, f) }
-                        .onFailure {
-                            failed++
-                            if (firstErr == null) firstErr = it.message ?: it::class.simpleName
-                        }
-                }
-                when (mode) {
-                    DesktopImportMode.Separate -> commitStoredAsSeparateArts(
-                        dir, stored, form, artists, tags, knownBlobs, tax, failed, firstErr
-                    )
-                    DesktopImportMode.MultiVersion -> commitStoredAsSingleArtVersions(
-                        dir, stored, form, artists, tags, knownBlobs, tax, failed, firstErr
-                    )
-                    DesktopImportMode.AppendToSelected -> {
-                        val tid = appendTargetId
-                        if (tid == null) ImportResult(0, files.size, "未选中目标稿件")
-                        else commitStoredAppendedVersions(dir, tid, stored, knownBlobs, failed, firstErr)
+        if (mode == DesktopImportMode.AppendToSelected && appendTargetId !in byId) {
+            showToast("未找到原稿件，请刷新后重试")
+            return
+        }
+        runFileImport(files.size, onDone) { dir, knownBlobs ->
+            val stored = ArrayList<StoredBlob>(files.size)
+            var failed = 0
+            var firstErr: String? = null
+            files.forEach { f ->
+                runCatching { stored += DesktopImages.storeLocalFileToVault(dir, f) }
+                    .onFailure {
+                        failed++
+                        if (firstErr == null) firstErr = it.message ?: it::class.simpleName
                     }
+            }
+            val result = when (mode) {
+                DesktopImportMode.Separate -> commitStoredAsSeparateArts(
+                    dir, stored, form, artists, tags, knownBlobs, tax, failed, firstErr
+                )
+                DesktopImportMode.MultiVersion -> commitStoredAsSingleArtVersions(
+                    dir, stored, form, artists, tags, knownBlobs, tax, failed, firstErr
+                )
+                DesktopImportMode.AppendToSelected -> {
+                    val tid = appendTargetId
+                    if (tid == null) ImportResult(0, files.size, "未选中目标稿件")
+                    else commitStoredAppendedVersions(dir, tid, stored, knownBlobs, failed, firstErr)
                 }
+            }
+            result to form.priceTotal.takeIf { form.kind == ArtKind.Artwork }
+        }
+    }
+
+    fun importGroupedFiles(
+        entries: List<Pair<List<File>, ImportForm>>,
+        onDone: (ImportResult) -> Unit,
+    ) {
+        runFileImport(entries.sumOf { it.first.size }, onDone) { dir, knownBlobs ->
+            val saved = commitPerWorkForms(dir, entries, artists, tags, knownBlobs, tax) {
+                DesktopImages.storeLocalFileToVault(dir, it)
+            }
+            saved.result to saved.entered
+        }
+    }
+
+    private fun runFileImport(
+        count: Int,
+        onDone: (ImportResult) -> Unit,
+        store: (File, Set<String>) -> Pair<ImportResult, Long?>,
+    ) {
+        val dir = root ?: return
+        if (count == 0) return
+        val tab = activeTab
+        val before = tab.selectedIds
+        launchWrite(dir) {
+            busyText = "正在入库 ${count} 张图片…"
+            VaultWatcher.markLocalWrite()
+            val snapshot = arts
+            val (result, receipt) = withContext(Dispatchers.IO) {
+                val known = snapshot.flatMapTo(HashSet()) { a -> a.versions.map { it.blob } }
+                val (result, entered) = store(dir, known)
+                result to if (result.createdIds.isEmpty()) null else ImportReceipt.load(dir, result, entered, artists)
             }
             busyText = null
             reloadAfterLocalWrite(reloadEntities = true)
-            if (result.createdIds.isNotEmpty() && !isMultiSelectLocked) {
-                selectedIds = result.createdIds.toCollection(LinkedHashSet())
-                anchorId = result.createdIds.first()
+            if (result.createdIds.isNotEmpty() && tab.selectedIds == before && !tab.multiSelectMode && before.size <= 1) {
+                tab.selectedIds = result.createdIds.toCollection(LinkedHashSet())
+                tab.anchorId = result.createdIds.first()
             }
+            pendingImportReceipt = receipt?.takeIf { count > 1 || it.warning || it.lines.any { line -> line.shares.isNotEmpty() } }
             onDone(result)
         }
     }
@@ -1604,10 +1997,10 @@ class DesktopVaultState(
         launchWrite(dir) {
             VaultWatcher.markLocalWrite()
             val knownBlobs = arts.flatMapTo(HashSet()) { a -> a.versions.map { it.blob } }
-            val result = withContext(Dispatchers.IO) {
+            val (result, receipt) = withContext(Dispatchers.IO) {
                 val seenShas = HashSet<String>(knownBlobs.size + summary.images.size)
                 seenShas.addAll(knownBlobs)
-                var doneCount = 0
+                val created = mutableListOf<String>()
                 var skippedCount = 0
                 var failedCount = 0
                 var firstErr: String? = null
@@ -1623,8 +2016,7 @@ class DesktopVaultState(
                         if (!seenShas.add(blob.sha)) {
                             skippedCount++
                         } else {
-                            importer.create(scanned, blob, inferDesktopFileReceivedAt(scanned.file))
-                            doneCount++
+                            created += importer.create(scanned, blob, inferDesktopFileReceivedAt(scanned.file))
                         }
                     }.onFailure { e ->
                         failedCount++
@@ -1632,12 +2024,14 @@ class DesktopVaultState(
                     }
                 }
                 FolderBatchResult(
-                    done = doneCount,
+                    done = created.size,
+                    createdIds = created,
                     skipped = skippedCount,
                     failed = failedCount,
                     firstError = firstErr,
-                )
+                ).let { it to ImportReceipt.fromFolderBatch(dir, it, artists) }
             }
+            pendingImportReceipt = receipt
             busyText = null
             reloadAfterLocalWrite(reloadEntities = true)
             onDone(result)
@@ -1706,13 +2100,13 @@ class DesktopVaultState(
 
     fun deleteArtist(id: String) {
         val name = artists.byId(id)?.name ?: "该画师"
-        val refCount = arts.count { id in it.allArtistIds }
+        val affected = arts.filter { id in it.allArtistIds }
         requestConfirm(
             title = "删除画师「$name」",
-            message = "将删除画师档案「$name」，并从 $refCount 件稿件中移除该画师引用（合作稿自动保留其余画师，原图不会被删除）。可按 Ctrl+Z 撤销。",
+            message = EntityCommands.artistDeletionSummary(affected, id, hidePrices) + "可按 Ctrl+Z 撤销。",
             confirmLabel = "确认删除",
             danger = true,
-        ) { runEntityAction("删除画师") { EntityCommands.deleteArtist(it, artists, id) } }
+        ) { runEntityAction("删除画师") { EntityCommands.deleteArtist(it, artists, id, affected) } }
     }
 
     fun mergeArtist(fromId: String, toId: String) = runEntityAction("合并画师") { EntityCommands.mergeArtist(it, artists, fromId, toId) }

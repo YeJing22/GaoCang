@@ -45,10 +45,6 @@ internal fun ModeSelector(mode: FieldMode, choose: (FieldMode) -> Unit) {
         onSelect = { choose(modes[it]) }, height = 46.dp)
 }
 
-// 浏览候选、取消最后一个勾选均不构成清空。只有明确选择“清空”才能删除全部角色或标签。
-internal fun effectiveSelectionMode(mode: FieldMode, picked: Collection<String>): FieldMode =
-    if (picked.isEmpty() && mode != FieldMode.Clear) FieldMode.Skip else mode
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun InlineRoleEditor(

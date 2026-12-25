@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,12 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,7 +66,7 @@ import kotlin.math.roundToInt
 /**
  * 大屏专业审稿灯箱（Lightbox + 锁定视口版本微差检视 + 左右拉帘像素级对比 + 一键置顶贴图）：
  * - 鼠标滚轮以光标位置为锚点缩放（沿用 AGENTS.md centroid 公式 `offset' = c - (c - offset) * k`）；
- * - 「锁定缩放」默认开启：同稿件多版本间按 `1..9` / `↑↓` 切换时完全保留当前放大倍率与平移坐标，方便 300% 检视画师修脸/改色微差；
+ * - 锁定视口时保留同构图差分的倍率与中心，异构图自动复位。
  * - 「拉帘对比」：多版本稿件可开启竖向分割线左右拖动逐像素比对任意两版；
  * - 「置顶贴图」：一键弹出独立置顶悬浮参考窗。
  */
@@ -73,27 +74,28 @@ import kotlin.math.roundToInt
 @Composable
 fun DesktopLightbox(state: DesktopVaultState) {
     val artId = state.lightboxArtId ?: return
-    val art = state.arts.firstOrNull { it.id == artId } ?: return
+    val art = state.lightboxArt ?: return
     val versions = art.versions
     if (versions.isEmpty()) return
 
     val vIdx = state.lightboxVersionIdx.coerceIn(0, versions.lastIndex)
     val ver = versions[vIdx]
-    val imgFile = remember(ver.blob, ver.ext, state.lib) { state.lib?.image(ver) }
+    val original = remember(ver, state.lib, state.dataRevision) { state.lib?.blob(ver) }
+    val imgFile = original ?: state.lib?.thumb(ver)
     val bmp = rememberFullBitmap(imgFile, autoPlay = state.autoPlayGif)
 
-    // 锁定视口：key 仅绑在 artId 上，同稿切版本时默认保留 scale & offset！
     var lockViewport by remember { mutableStateOf(true) }
-    var scale by remember(artId) { mutableFloatStateOf(1f) }
-    var offset by remember(artId) { mutableStateOf(Offset.Zero) }
+    val canvas = if (lockViewport) ver.canvasKey() else ver.id to ver.blob
+    var scale by remember(artId, canvas) { mutableFloatStateOf(1f) }
+    var offset by remember(artId, canvas) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var showChecker by remember(artId) { mutableStateOf(ver.hasAlpha) }
 
     // 左右拉帘版本对比状态
     var splitCompareOn by remember(artId) { mutableStateOf(false) }
-    var compareVerIdx by remember(artId, versions.size) {
-        mutableIntStateOf((if (versions.size > 1 && vIdx == 0) 1 else 0).coerceIn(0, versions.lastIndex))
-    }
+    var compareId by remember(artId) { mutableStateOf(versions.firstOrNull { it.id != ver.id }?.id) }
+    val compareVerIdx = versions.indexOfFirst { it.id == compareId && it.id != ver.id }.takeIf { it >= 0 }
+        ?: versions.indices.firstOrNull { it != vIdx } ?: 0
     var curtainRatio by remember(artId) { mutableFloatStateOf(0.5f) }
 
     val compareVer = if (splitCompareOn && versions.size >= 2) {
@@ -104,25 +106,14 @@ fun DesktopLightbox(state: DesktopVaultState) {
     }
     val compareBmp = rememberFullBitmap(compareFile, autoPlay = state.autoPlayGif)
 
-    val visibleList = state.filteredArts
+    val visibleList = state.lightboxArts
     val curIdx = visibleList.indexOfFirst { it.id == artId }
 
-    fun clampOffset(raw: Offset, s: Float): Offset {
-        if (s <= 1.001f || viewport.width == 0 || viewport.height == 0) return Offset.Zero
-        val maxX = viewport.width * (s - 1f) / 2f + 80f
-        val maxY = viewport.height * (s - 1f) / 2f + 80f
-        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
-    }
+    fun clampOffset(raw: Offset, s: Float) = clampPan(raw, s, viewport, fitSize(viewport, ver))
 
-    LaunchedEffect(artId, vIdx) {
-        if (!lockViewport) {
-            scale = 1f
-            offset = Offset.Zero
-        }
+    LaunchedEffect(artId, ver.id) {
         if (ver.hasAlpha) showChecker = true
-        if (splitCompareOn && compareVerIdx == vIdx && versions.size >= 2) {
-            compareVerIdx = if (vIdx == 0) 1 else 0
-        }
+        if (versions.size < 2) splitCompareOn = false
     }
 
     val density = LocalDensity.current
@@ -137,9 +128,16 @@ fun DesktopLightbox(state: DesktopVaultState) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 52.dp, bottom = 68.dp)
+                .padding(top = 58.dp, bottom = 68.dp)
                 .clipToBounds()
-                .onSizeChanged { viewport = it }
+                .onSizeChanged { next ->
+                    val oldFit = fitSize(viewport, ver)
+                    val newFit = fitSize(next, ver)
+                    viewport = next
+                    if (oldFit.width > 0 && newFit.width > 0) {
+                        offset = clampOffset(offset * (newFit.width.toFloat() / oldFit.width), scale)
+                    }
+                }
                 .onPointerEvent(PointerEventType.Scroll) { event ->
                     val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                     if (deltaY != 0f) {
@@ -154,7 +152,7 @@ fun DesktopLightbox(state: DesktopVaultState) {
                         offset = nextOffset
                     }
                 }
-                .pointerInput(artId) {
+                .pointerInput(artId, canvas) {
                     detectDragGestures { change, dragAmount ->
                         if (scale > 1.001f) {
                             change.consume()
@@ -162,7 +160,7 @@ fun DesktopLightbox(state: DesktopVaultState) {
                         }
                     }
                 }
-                .pointerInput(artId) {
+                .pointerInput(artId, canvas) {
                     detectTapGestures(
                         onDoubleTap = { tapPos ->
                             if (scale > 1.05f) {
@@ -198,7 +196,7 @@ fun DesktopLightbox(state: DesktopVaultState) {
                         },
                 )
             } else {
-                Text("正在解码原图…", color = Color(0xFFB0B7C5), fontSize = 13.sp)
+                Text(if (imgFile?.isFile == true) "正在解码图片…" else "原图和缩略图均未同步", color = Color(0xFFB0B7C5), fontSize = 13.sp)
             }
 
             // 左右拉帘对比叠加层（右侧裁剪区渲染对比版本 B）
@@ -310,81 +308,63 @@ fun DesktopLightbox(state: DesktopVaultState) {
         }
 
         // ── 顶部栏 ──
+        var actions by remember(artId) { mutableStateOf(false) }
         Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(52.dp)
-                .background(Color(0xCC11151E))
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(58.dp)
+                .background(Color(0xF111151E)).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(
-                text = art.title.ifBlank { "未命名" },
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (curIdx >= 0) {
-                Text("${curIdx + 1} / ${visibleList.size}", color = Color(0xFF9BA3B5), fontSize = 12.sp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(art.title.ifBlank { "未命名" }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(buildList {
+                    if (curIdx >= 0) add("${curIdx + 1} / ${visibleList.size}")
+                    if (original == null) add(if (imgFile?.isFile == true) "仅有缩略图" else "原图未同步")
+                    else add("${ver.w} × ${ver.h}  ${ver.ext.uppercase()}  ${formatFileSize(original.length())}")
+                    add("${(scale * 100).roundToInt()}%")
+                }.joinToString("   ·   "), color = Color(0xFFB9C0CF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            val sizeStr = imgFile?.takeIf { it.isFile }?.length()?.let(::formatFileSize).orEmpty()
-            Text(
-                text = "${ver.w}×${ver.h} · ${ver.ext.uppercase()} ${if (sizeStr.isNotEmpty()) "· $sizeStr" else ""} · ${(scale * 100).toInt()}%",
-                color = Color(0xFF9BA3B5),
-                fontSize = 12.sp,
-            )
-            Spacer(Modifier.weight(1f))
-
             if (versions.size >= 2) {
-                DChip(
-                    text = if (lockViewport) "🔒 锁视口切版" else "切版复位",
-                    selected = lockViewport,
-                ) { lockViewport = !lockViewport }
-                DChip(
-                    text = "拉帘对比",
-                    selected = splitCompareOn,
-                ) {
+                ViewerTool("锁视口", lockViewport) { lockViewport = !lockViewport }
+                ViewerTool("拉帘", splitCompareOn) {
                     splitCompareOn = !splitCompareOn
-                    if (splitCompareOn && compareVerIdx == vIdx) {
-                        compareVerIdx = if (vIdx == 0) 1 else 0
+                    if (splitCompareOn && compareVerIdx == vIdx) compareId = versions.firstOrNull { it.id != ver.id }?.id
+                }
+            }
+            ViewerTool(if (art.reference) "常用参考" else "设为参考", art.reference) {
+                state.markSelection(listOf(art), true, !art.reference)
+            }
+            DIconButton(icon = DI.Star, tint = if (art.starred) Amber else Color.White, filled = art.starred,
+                onClick = { state.toggleStar(art) })
+            if (original != null) ViewerTool("复制原图") { state.copyOriginals(listOf(art), ver) }
+            Box {
+                DIconButton(icon = DI.More, tint = Color.White, onClick = { actions = true })
+                DropdownMenu(actions, { actions = false }, modifier = Modifier.background(CardBg)) {
+                    @Composable fun action(label: String, enabled: Boolean = true, run: () -> Unit) {
+                        DropdownMenuItem(text = { Text(label, color = if (enabled) Paper else Muted, fontSize = 13.sp) },
+                            enabled = enabled, onClick = { actions = false; run() })
+                    }
+                    action("双图并排") {
+                        state.lightboxArtId = null
+                        state.openDualCompare(art.id, versionId = ver.id)
+                    }
+                    action("置顶当前版本") { state.pinArtWindow(art.id, vIdx) }
+                    action(if (showChecker) "关闭棋盘格" else "显示棋盘格") { showChecker = !showChecker }
+                    action("恢复适应窗口") { scale = 1f; offset = Offset.Zero }
+                    action("定位当前版本原图", original != null) { state.revealOriginal(ver) }
+                    action("另存当前版本", original != null) {
+                        if (original != null) {
+                            val base = listOfNotNull(
+                                Dates.datePart(art.receivedAt).takeIf { it != "未记录" },
+                                art.title.takeIf { it.isNotBlank() }, ver.label.takeIf { it.isNotBlank() },
+                            ).joinToString("_").ifBlank { art.id }.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                            runCatching { DesktopOsActions.saveFileCopyDialog(original, "$base.${ver.ext}", state.root) }
+                                .onSuccess { saved -> if (saved != null) state.showToast("已另存到 ${saved.name}") }
+                                .onFailure { state.showToast(it.message ?: "另存失败") }
+                        }
                     }
                 }
             }
-            DChip("双图并排", selected = false) {
-                state.lightboxArtId = null
-                state.openDualCompare(art.id)
-            }
-            DChip("📌 置顶贴图", selected = false) {
-                state.pinArtWindow(art.id, vIdx)
-            }
-            DChip("棋盘格", selected = showChecker) { showChecker = !showChecker }
-            DChip("100%", selected = false) { scale = 1f; offset = Offset.Zero }
-            DIconButton(
-                icon = DI.Star,
-                tint = if (art.starred) Amber else Color.White,
-                filled = art.starred,
-                onClick = { state.toggleStar(art) },
-            )
-            DButton("定位原图", icon = DI.FolderOpen, onClick = {
-                imgFile?.let(DesktopOsActions::revealInExplorer)
-            })
-            DButton("复制原图", onClick = {
-                val n = DesktopOsActions.copyArtsToClipboard(listOf(art), state.lib)
-                if (n > 0) state.showToast("已复制原图文件到剪贴板")
-            })
-            DButton("另存副本", onClick = {
-                if (imgFile != null) {
-                    val base = listOfNotNull(
-                        Dates.datePart(art.receivedAt).takeIf { it != "未记录" },
-                        art.title.takeIf { it.isNotBlank() },
-                        ver.label.takeIf { it.isNotBlank() },
-                    ).joinToString("_").ifBlank { art.id }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                    val saved = DesktopOsActions.saveFileCopyDialog(imgFile, "$base.${ver.ext}")
-                    if (saved != null) state.showToast("已另存到：${saved.name}")
-                }
-            })
             DIconButton(icon = DI.Close, tint = Color.White, onClick = { state.lightboxArtId = null })
         }
 
@@ -445,16 +425,37 @@ fun DesktopLightbox(state: DesktopVaultState) {
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(Color(0x55000000))
-                                    .clickable { compareVerIdx = idx }
+                                    .clickable { compareId = v.id }
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
                     }
                 }
             }
-            DButton("管理版本", icon = DI.Layers, onClick = {
-                state.showVersionManagerFor = art.id
-            })
+            ViewerTool("管理版本") { state.showVersionManagerFor = art.id }
         }
     }
+}
+
+/** 适配后的真实图像尺寸决定可平移范围，窄长图不能平移出空白。 */
+internal fun fitSize(area: IntSize, ver: com.yejing.artvault.Ver): IntSize {
+    if (ver.w <= 0 || ver.h <= 0 || area.width <= 0 || area.height <= 0) return area
+    val fit = minOf(area.width.toDouble() / ver.w, area.height.toDouble() / ver.h)
+    return IntSize((ver.w * fit).roundToInt(), (ver.h * fit).roundToInt())
+}
+
+internal fun clampPan(raw: Offset, scale: Float, area: IntSize, fitted: IntSize): Offset {
+    if (scale <= 1.001f || area.width == 0 || area.height == 0) return Offset.Zero
+    val maxX = ((fitted.width * scale - area.width) / 2f).coerceAtLeast(0f)
+    val maxY = ((fitted.height * scale - area.height) / 2f).coerceAtLeast(0f)
+    return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+}
+
+@Composable
+internal fun ViewerTool(text: String, active: Boolean = false, onClick: () -> Unit) {
+    Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+        color = if (active) OnAccent else Color.White,
+        modifier = Modifier.clip(RoundedCornerShape(9.dp))
+            .background(if (active) Accent else Color.White.copy(alpha = .12f))
+            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 8.dp))
 }

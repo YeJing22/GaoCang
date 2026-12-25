@@ -20,7 +20,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Bitmap
-import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -128,6 +127,30 @@ object DesktopImages {
         c.drawImage(src, 0f, 0f)
         c.restore()
         return surface.makeImageSnapshot()
+    }
+
+    // 导入对话框的候选图可能是数十张原图。限制并发解码，只留下预览小图。
+    private val previewDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    internal suspend fun importPreview(file: File): ImageBitmap? = withContext(previewDispatcher) {
+        runCatching {
+            Image.makeFromEncoded(file.readBytes()).use { src ->
+                val scale = minOf(1f, 192f / max(src.width, src.height))
+                val w = (src.width * scale).roundToInt().coerceAtLeast(1)
+                val h = (src.height * scale).roundToInt().coerceAtLeast(1)
+                Surface.makeRasterN32Premul(w, h).use { surface ->
+                    surface.canvas.drawImageRect(src, Rect.makeWH(w.toFloat(), h.toFloat()))
+                    surface.makeImageSnapshot().use { preview ->
+                        val oriented = applyExifOrientation(preview, readExifOrientation(file))
+                        try {
+                            oriented.toComposeImageBitmap()
+                        } finally {
+                            if (oriented !== preview) oriented.close()
+                        }
+                    }
+                }
+            }
+        }.getOrNull()
     }
 
     /** 加载缩略图（网格高频使用，命中 LRU 秒返） */

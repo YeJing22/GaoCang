@@ -297,7 +297,7 @@ private fun Root(
     var showReceipt by remember(receipt) { mutableStateOf(false) }
     var batchOnly by remember(libraryKey) { mutableStateOf(false) }
     var completedBatch by remember(libraryKey) { mutableStateOf<Set<String>?>(null) }
-    var convertTargets by remember(libraryKey) { mutableStateOf<List<Art>?>(null) }
+    var convertRequest by remember(libraryKey) { mutableStateOf<ConvertRequest?>(null) }
     var showFilter by remember(libraryKey) { mutableStateOf(false) }
     var filterInitialPage by remember(libraryKey) { mutableIntStateOf(0) }
     var editId by remember(libraryKey) { mutableStateOf<String?>(null) }
@@ -684,11 +684,10 @@ private fun Root(
         if (s0 == null || names == null) emptyList()
         else applied.copy(filter = filter.copy(gaps = emptySet())).galleryResults(ctx, s0, names, source, galleryScope)
     }
-    val shown = remember(gapSource, filter.gaps) {
-        if (filter.gaps.isEmpty()) gapSource else gapSource.filter { a -> filter.gaps.any(a::matchesGap) }
-    }
+    val gapScope = filter.gapKind(s0?.folders, galleryScope.defaultKindFilter)
+    val shown = remember(gapSource, filter.gaps, gapScope) { gapSource.matchingGaps(filter.gaps, gapScope) }
     var searchAnchor by remember(libraryKey) { mutableStateOf<String?>(null) }
-    val gapQueue = remember(libraryKey, applied, batchOnly, if (batchOnly) recentBatch else null) {
+    val gapQueue = remember(libraryKey, applied, galleryScope, gapScope, if (batchOnly) recentBatch else null) {
         if (filter.gaps.isEmpty()) null else GapQueue(shown)
     }.takeUnless { inReview || customDetailList != null } // 回顾的详情按其范围翻稿，与下层图库待整理队列无关。
     val queueIds = remember(gapQueue, shown) {
@@ -775,7 +774,7 @@ private fun Root(
         deleteTargets != null -> AppRouter.Dialog.Delete
         exportTargets != null -> AppRouter.Dialog.Export
         mergeTargets != null -> AppRouter.Dialog.Merge
-        convertTargets != null -> AppRouter.Dialog.Convert
+        convertRequest != null -> AppRouter.Dialog.Convert
         showFilter -> AppRouter.Dialog.Filter
         else -> null
     }
@@ -790,7 +789,7 @@ private fun Root(
                 AppRouter.Dialog.Delete -> deleteTargets = null
                 AppRouter.Dialog.Export -> exportTargets = null
                 AppRouter.Dialog.Merge -> mergeTargets = null
-                AppRouter.Dialog.Convert -> convertTargets = null
+                AppRouter.Dialog.Convert -> convertRequest = null
                 AppRouter.Dialog.Filter -> showFilter = false
                 null -> Unit
             }
@@ -851,8 +850,12 @@ private fun Root(
     CompositionLocalProvider(
         LocalArtworkIndex provides s0?.index,
         LocalPortraits provides portraits,
-        LocalConvertSelection provides if (s0?.folders?.nonArtFolders.isNullOrEmpty()) null else {
-            { selected: List<Art> -> convertTargets = selected.filter { it.kind == ArtKind.Artwork } }
+        LocalConvertSelection provides { req: ConvertRequest ->
+            if (!req.toArtwork && s0?.folders?.nonArtFolders.isNullOrEmpty()) {
+                toast(ctx, "请先在分类中创建副库文件夹")
+            } else if (req.targets.isNotEmpty()) {
+                convertRequest = req
+            }
         },
         LocalBatchFlag provides { selected: List<Art>, flag: BatchFlag, on: Boolean ->
             val root = s0?.root
@@ -956,6 +959,18 @@ private fun Root(
         fun clearScrollIfClosed(id: String?) {
             if (id != null && id != linkedArtId && id != detailId && id != roleOpenId && id != artistOpenId && id != folderOpenId) {
                 detailScrolls.remove(id)
+            }
+        }
+
+        fun fillGap(art: Art, gap: Gap, sc: Screen) {
+            when {
+                sc.demo || sc.root == null || !art.matchesGap(gap, art.kind) -> return
+                gap == Gap.NoRole && sc.tax.roles.isEmpty() -> toast(ctx, "请先在分类页创建角色")
+                gap == Gap.NoWorld && sc.tax.worlds.isEmpty() -> toast(ctx, "请先在分类页创建世界观")
+                else -> {
+                    initialGap = art.id to gap
+                    editId = art.id
+                }
             }
         }
 
@@ -1257,7 +1272,6 @@ private fun Root(
                     homeContent = {
                         BrowseScreen(
                             arts = source,
-                            gapSource = gapSource,
                             finishedQueue = gapQueue?.hadMatches == true && shown.isEmpty(),
                             searchAnchor = searchAnchor,
                             onAnchored = { searchAnchor = null },
@@ -1611,6 +1625,8 @@ private fun Root(
             arts = s.arts,
             lib = s.lib,
             tax = s.tax,
+            tags = s.tags,
+            demo = s.demo,
             names = names!!,
             columns = columns,
             filter = folderFilter ?: Filter(folderId = lockedFolder, kind = lockedKind ?: KindFilter.Artwork),
@@ -1642,6 +1658,7 @@ private fun Root(
             },
 
             onEdit = { a -> editId = a.id },
+            onFillGap = { art, gap -> fillGap(art, gap, s) },
             onOpenArt = ::openArtFromDetail,
             onAddDerived = { id -> addDerivedAsk = id },
             onUnlink = { id -> unlinkArt(id, s) },
@@ -2347,16 +2364,7 @@ private fun Root(
                 session = detailSession,
                 onMoveVersionsToArt = ::enterMoveVersions,
                 queueGaps = detailQueueGaps(filter.gaps, inReview, customDetailList != null, dIdx >= 0, s.demo),
-                onFillGap = { art, gap ->
-                    when {
-                        gap == Gap.NoRole && s.tax.roles.isEmpty() -> toast(ctx, "请先在分类页创建角色")
-                        gap == Gap.NoWorld && s.tax.worlds.isEmpty() -> toast(ctx, "请先在分类页创建世界观")
-                        else -> {
-                            initialGap = art.id to gap
-                            editId = art.id
-                        }
-                    }
-                },
+                onFillGap = { art, gap -> fillGap(art, gap, s) },
             )
             }
             }
@@ -2578,60 +2586,51 @@ private fun Root(
         }
 
         if (s != null) {
-            convertTargets?.let { tg ->
-                val root = s.root
-                com.yejing.artvault.browse.ConvertSelectionDialog(
-                    artworkTargets = tg,
-                    folders = s.folders,
-                    onDismiss = { convertTargets = null },
-                    onConvertToNonArt = { targetFolderId ->
-                        convertTargets = null
-                        if (root == null) {
-                            toast(ctx, "演示库不能改")
-                        } else {
-                            val artIds = tg.filter { it.kind == ArtKind.Artwork }.map { it.id }
-                            if (artIds.isNotEmpty()) {
-                                val fname = s.folders.byId(targetFolderId)?.name ?: "非稿件"
-                                scope.launch {
-                                    val total = artIds.size
-                                    busy = Busy("正在转换", 0, total)
-                                    val n = try {
-                                        OperationJournal.run(root, "convert", "批量转为非稿件（$fname）$total 件") {
-                                            var okCount = 0
-                                            artIds.forEachIndexed { idx, id ->
-                                                if (ArtworkCommands.convertToNonArt(root, id, targetFolderId, s.tax)) {
-                                                    okCount++
-                                                }
-                                                val done = idx + 1
-                                                val step = if (total <= 30) 1 else 5
-                                                if (done % step == 0 || done == total) {
-                                                    scope.launch { busy = Busy("正在转换", done, total) }
-                                                }
-                                            }
-                                            okCount
-                                        }
-                                    } catch (t: Throwable) {
-                                        toast(ctx, "转换失败，已回滚：${t.message ?: "未知原因"}")
-                                        tick++
-                                        return@launch
-                                    } finally {
-                                        busy = null
-                                    }
-                                    toast(
-                                        ctx,
-                                        when {
-                                            n == 0 -> "转换失败"
-                                            n < total -> "已转 $n 件为非稿件，${total - n} 件失败"
-                                            else -> "已将 $n 件转为非稿件（$fname）"
-                                        },
-                                    )
-                                    tick++
+            val root = s.root
+            fun convertBatch(targets: List<Art>, folderId: String?, toArtwork: Boolean) {
+                if (busy != null || convertRequest == null) return
+                convertRequest = null
+                if (root == null) return toast(ctx, "演示库不能改")
+                val folder = s.folders.byId(folderId)
+                if (folderId != null && folder == null) return toast(ctx, "目标文件夹已变化，请重新选择")
+                val total = targets.size
+                val kind = if (toArtwork) "稿件" else "非稿件"
+                val name = folder?.name ?: "未分类"
+                scope.launch {
+                    busy = Busy("正在转换", 0, total)
+                    try {
+                        val n = OperationJournal.run(root, "convert", "批量转为$kind（$name）$total 件") {
+                            var count = 0
+                            targets.forEachIndexed { i, art ->
+                                val ok = if (toArtwork) {
+                                    ArtworkCommands.convertToArtwork(root, art.id, folderId, s.tax, art, folder)
+                                } else {
+                                    ArtworkCommands.convertToNonArt(root, art.id, checkNotNull(folderId), s.tax, art, folder)
+                                }
+                                if (ok) count++
+                                if (total <= 30 || (i + 1) % 5 == 0 || i + 1 == total) {
+                                    busy = Busy("正在转换", i + 1, total)
                                 }
                             }
+                            count
                         }
-                    },
-                )
+                        toast(ctx, if (n == total) "已将 $n 件转为$kind（$name）"
+                            else "已转换 $n 件，${total - n} 件未转换，请核对最新资料和归档")
+                    } catch (e: Exception) {
+                        toast(ctx, e.message ?: "转换失败，请重新核对")
+                    } finally {
+                        busy = null
+                        tick++
+                    }
+                }
             }
+            com.yejing.artvault.browse.ConvertSelectionSheet(
+                request = convertRequest,
+                folders = s.folders,
+                onDismiss = { convertRequest = null },
+                onConvertToNonArt = { list, id -> convertBatch(list, id, false) },
+                onConvertToArtwork = { list, id -> convertBatch(list, id, true) },
+            )
         }
 
         // 全屏筛选页：可从稿库、搜索页、文件夹二级页打开，独立叠在最上方，垫指针拦截层防穿透
@@ -2650,9 +2649,9 @@ private fun Root(
                 val sheetBatch = fv == null && (if (searchOpen) draft.batchOnly else batchOnly)
                 FilterSheet(
                     arts = sheetSource,
-                    countMatches = if (fv != null) null else remember(s, sheetColor, sheetSource, homeSheet, galleryScope, visionTick) {
+                    matchResults = if (fv != null) null else remember(s, sheetColor, sheetSource, homeSheet, galleryScope, visionTick) {
                         { candidate: Filter ->
-                            QueryDraft(candidate, sheetColor).galleryResults(ctx, s, names!!, sheetSource, galleryScope).size
+                            QueryDraft(candidate, sheetColor).galleryResults(ctx, s, names!!, sheetSource, galleryScope)
                         }
                     },
                     transientScope = sheetColor != null || sheetBatch,
@@ -3115,7 +3114,7 @@ private fun Root(
                         Text(
                             buildString {
                                 append("将「${target.title.ifBlank { "未命名" }}」转为「${src.title.ifBlank { "未命名" }}」的制品。\n")
-                                append("会移入系统归档「制品」，世界观/角色/画师改为继承原稿，不再计入统计。")
+                                append("会移入系统归档「制品」，保留自身世界观、角色和画师，与原稿建立双向关联，不再计入统计。")
                                 target.priceTotal?.let { p ->
                                     append("\n\n该稿原记有 ¥$p，转换后价格将清空（可在操作历史中撤销恢复）。")
                                 }
@@ -3147,7 +3146,7 @@ private fun Root(
                                                 "convert",
                                                 "转为制品：${target.title.ifBlank { "未命名" }}",
                                             ) {
-                                                ArtworkCommands.convertToNonArt(r, pickedId, derivedFolderId, sc.tax) &&
+                                                ArtworkCommands.convertToNonArt(r, pickedId, derivedFolderId, sc.tax, target, sc.folders.byId(derivedFolderId)) &&
                                                     ArtworkCommands.linkBidirectional(
                                                         root = r,
                                                         srcIds = listOf(srcId),
@@ -3181,8 +3180,8 @@ private fun Root(
         }
 
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        // 底栏胶囊实际顶部在 74dp（64 胶囊 + 10 底距），84dp 让撤销倒计时条紧贴底栏上方 10dp 而不浮空过高
-        val undoBottom = 84.dp + navBottom
+        // 撤销倒计时条紧贴底栏胶囊上方 10dp，跟随底栏自适应高度
+        val undoBottom = com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 10.dp + navBottom
         // 退场动画期间 undoBar 已是 null，直接读它 exit 就是硬切 —— 留住最后一次的值（提到外面才活得够久）
         var undoShown by remember { mutableStateOf<UndoState?>(null) }
         val curUndo = undoBar

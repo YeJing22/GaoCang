@@ -18,7 +18,7 @@ internal data class QueryDraft(val filter: Filter, val colorId: String?, val bat
     }
 
     private fun results(ctx: Context, screen: Screen, names: VaultNames, source: List<Art>): List<Art> {
-        val matches = filter.apply(source, names, screen.tax, tagBook = screen.tags) { art ->
+        val matches = filter.apply(source, names, screen.tax, tagBook = screen.tags, gapScope = filter.gapKind(screen.folders)) { art ->
             VisionOcr.textOf(ctx, art)
         }
         val color = VisionColor.swatchById(colorId) ?: return matches
@@ -46,6 +46,8 @@ internal class DetailSession {
 
 // 每个分类入口独立保存返回位置，网格重排后用 ID 重找对应行。
 internal class GridSession {
+    // 该会话由 Root 按库和画师 ID 持有，页面被编辑或批量赋值替换时保留筛选。
+    internal val excludeSubLibrary = androidx.compose.runtime.mutableStateOf(false)
     val detail = DetailSession()
     private var order: List<String> = emptyList()
     private var firstId: String? = null
@@ -64,6 +66,10 @@ internal class GridSession {
     }
 
     fun visit(id: String) { viewed = id }
+
+    // 归档详情同样按打开时的次序接续，编辑返回后不依赖旧下标。
+    fun nextPending(id: String, latest: List<Art>): String? =
+        nextPendingId(order, id, latest.mapTo(linkedSetOf()) { it.id })
 
     fun resolve(latest: List<Art>): List<Art> =
         if (order.isEmpty()) latest else ResultSession(order).resolve(latest)

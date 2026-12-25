@@ -18,10 +18,6 @@ internal data class ExportResult(
     }
 }
 
-internal fun readSavedArt(root: File, id: String): Art? = runCatching {
-    parseArt(File(root, "meta/artworks/$id.json").readText())?.takeIf { it.id == id }
-}.getOrNull()
-
 // 点击导出时固定用户看到的范围。写入前只按稳定 ID 从磁盘重新取对象。
 internal data class ExportSelection(val snapshot: Art, val ids: List<String>, val whole: Boolean = false) {
     fun resolve(fresh: Art?): List<Ver>? {

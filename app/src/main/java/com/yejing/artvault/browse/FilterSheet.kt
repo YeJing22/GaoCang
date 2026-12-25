@@ -76,6 +76,10 @@ import com.yejing.artvault.AppModalSheetHost
 import com.yejing.artvault.AppSpringSegmentBar
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
+import com.yejing.artvault.gapKind
+import com.yejing.artvault.forGapPreset
+import com.yejing.artvault.organizableGaps
+import com.yejing.artvault.counted
 import com.yejing.artvault.ArtistBook
 import com.yejing.artvault.ArtistPickerDialog
 import com.yejing.artvault.CHigh
@@ -138,6 +142,13 @@ internal fun toggleIncludeExclude(
     else (included - id) to (excluded + id)
 }
 
+/** 包含跨库文件夹时同步切换类型。参考、全部和手选的展厅继续与目录取交集。 */
+internal fun folderScopeChange(kind: KindFilter, followShowcase: Boolean, nonArt: Boolean): KindFilter? = when {
+    nonArt && (kind == KindFilter.Artwork || (kind == KindFilter.Showcase && followShowcase)) -> KindFilter.NonArt
+    !nonArt && kind == KindFilter.NonArt -> KindFilter.Artwork
+    else -> null
+}
+
 /** 单选包含 + 多选排除维度的互斥切换（归档文件夹）。 */
 internal fun toggleFolderIncludeExclude(
     id: String,
@@ -176,7 +187,7 @@ fun FilterSheet(
     defaultKind: KindFilter? = null,
     referenceIds: Set<String>? = null,
     hideKind: Boolean = false,
-    countMatches: ((Filter) -> Int)? = null,
+    matchResults: ((Filter) -> List<Art>)? = null,
     transientScope: Boolean = false,
     initialPage: Int = 0,
     onApply: (Filter) -> Unit,
@@ -272,11 +283,14 @@ fun FilterSheet(
         if (artists != null) artistPool(kindScoped, artists) else emptyList()
     }
 
+    val gapScope = Filter(kind = effectiveKind, folderId = if (lockFolder) init.folderId else folderId).gapKind(folders)
+    val availableGaps = remember(gapScope) { gapScope.organizableGaps() }
+
     fun draft(): Filter {
         val keepScope = defaultKind != null && lockedKind == null && !kindTouched && effectiveKind == defaultKind
         return Filter(
             worldId = worldId,
-            artistId = if (effectiveKind == KindFilter.NonArt) null else artistId,
+            artistId = artistId,
             folderId = if (lockFolder) init.folderId else folderId,
             excludedFolderIds = if (lockFolder) emptySet() else excludedFolderIds,
             roleIds = roleIds,
@@ -287,7 +301,7 @@ fun FilterSheet(
             matchAllTags = matchAllTags,
             tags = selTags,
             excludedTags = excludedTags,
-            gaps = gaps,
+            gaps = gaps.intersect(availableGaps),
             query = query.trim(),
             priceMin = priceMin.trim().toLongOrNull(),
             priceMax = priceMax.trim().toLongOrNull(),
@@ -333,6 +347,7 @@ fun FilterSheet(
     }
 
     val currentDraft = draft()
+    val presetDraft = currentDraft.forGapPreset(gapScope)
     val incomplete = remember(ruleGroups, tax.roles, tags.all, tags.groups) {
         ruleGroups.hasIncompleteRule(tax, tags)
     }
@@ -345,8 +360,10 @@ fun FilterSheet(
     }
     val warning = basicWarning ?: if (incomplete) "请先补全「高级」页的条件" else null
     val canSave = !transientScope && warning == null && !currentDraft.isEmpty
-    fun countFor(filter: Filter) = countMatches?.invoke(filter) ?: filter.apply(arts, names, tax, tagBook = tags).size
-    val count = remember(countMatches, arts, names, tax, tags, currentDraft, incomplete) {
+    fun resultsFor(filter: Filter) = matchResults?.invoke(filter)
+        ?: filter.apply(arts, names, tax, tagBook = tags, gapScope = filter.gapKind(folders))
+    fun countFor(filter: Filter) = resultsFor(filter).size
+    val count = remember(matchResults, arts, names, tax, tags, currentDraft, incomplete, gapScope) {
         if (incomplete) null else countFor(currentDraft)
     }
 
@@ -355,9 +372,9 @@ fun FilterSheet(
     val modified = listOf(
         (lockedKind == null && !hideKind && (if (defaultKind != null) kindTouched else effectiveKind != init.kind)) ||
             starredOnly ||
-            gaps.isNotEmpty() ||
+            currentDraft.gaps.isNotEmpty() ||
             (!lockFolder && (folderId != null || excludedFolderIds.isNotEmpty())) ||
-            (effectiveKind != KindFilter.NonArt && artistId != null) ||
+            artistId != null ||
             priceMin.isNotBlank() ||
             priceMax.isNotBlank() ||
             dateFrom.isNotBlank() ||
@@ -377,7 +394,7 @@ fun FilterSheet(
                     modifier = Modifier.clickable { showPresetsDialog = true }.padding(10.dp))
                 if (canSave) {
                     StudioChoice("保存", false) {
-                        presetName = repairing ?: FilterPresets.autoName(currentDraft, tax, tags, folders)
+                        presetName = repairing ?: FilterPresets.autoName(presetDraft, tax, tags, folders)
                         showSaveDialog = true
                     }
                 }
@@ -407,7 +424,8 @@ fun FilterSheet(
                         },
                         starredOnly = starredOnly,
                         onToggleStarred = { starredOnly = !starredOnly },
-                        gaps = gaps,
+                        gaps = currentDraft.gaps,
+                        gapScope = gapScope,
                         onOpenGaps = { showGapPicker = true },
                         lockFolder = lockFolder,
                         lockedFolderName = folders.byId(init.folderId ?: "")?.name ?: "未分类",
@@ -415,7 +433,7 @@ fun FilterSheet(
                         folderActive = folderId != null || excludedFolderIds.isNotEmpty(),
                         folderExcludedOnly = folderId == null && excludedFolderIds.isNotEmpty(),
                         onOpenFolders = { showFolderPicker = true },
-                        showArtist = artists != null && effectiveKind != KindFilter.NonArt,
+                        showArtist = artists != null,
                         artistDisplay = when (artistId) {
                             null -> ""
                             SELF_MADE_ARTIST -> "自制"
@@ -539,6 +557,9 @@ fun FilterSheet(
     if (showFolderPicker && !lockFolder) {
         FolderFilterDialog(
             arts = kindScoped,
+            source = arts,
+            kind = effectiveKind,
+            followShowcase = !kindTouched && effectiveKind == KindFilter.Showcase,
             folders = folders,
             folderId = folderId,
             excludedFolderIds = excludedFolderIds,
@@ -546,6 +567,13 @@ fun FilterSheet(
             onIncludeMode = { folderIncludeMode = it },
             onToggleFolder = { fid ->
                 val (inc, exc) = toggleFolderIncludeExclude(fid, folderIncludeMode, folderId, excludedFolderIds)
+                if (inc != null && inc != folderId) {
+                    val next = folders.byId(inc)?.let { folderScopeChange(effectiveKind, !kindTouched, it.isNonArt) }
+                    if (next != null) {
+                        kind = next
+                        kindTouched = true
+                    }
+                }
                 folderId = inc
                 excludedFolderIds = exc
             },
@@ -559,9 +587,13 @@ fun FilterSheet(
 
     // ── 待整理多选弹窗（复用 GapPicker） ──
     if (showGapPicker) {
+        // 与查看按钮共用查询，只拿掉缺口本身，保留目录、角色、批次、色卡与其它条件。
+        val base = currentDraft.copy(gaps = emptySet())
+        val candidates = remember(matchResults, base, gapScope, arts, names, tax, tags) { resultsFor(base) }
         GapPicker(
-            arts = kindScoped,
-            active = gaps,
+            arts = candidates,
+            active = currentDraft.gaps,
+            scope = gapScope,
             dismiss = { showGapPicker = false },
             apply = { picked ->
                 gaps = picked
@@ -732,7 +764,7 @@ fun FilterSheet(
     }
 
     AppModalSheetHost(visible = showSaveDialog, onDismiss = { showSaveDialog = false }) {
-        val finalName = presetName.trim().ifBlank { FilterPresets.autoName(currentDraft, tax, tags, folders) }
+        val finalName = presetName.trim().ifBlank { FilterPresets.autoName(presetDraft, tax, tags, folders) }
         val existed = presets.any { it.name == finalName }
         RuleSheet(
             title = "保存为常用组合",
@@ -743,7 +775,7 @@ fun FilterSheet(
                     modifier = Modifier.padding(bottom = 12.dp),
                     enabled = canSave,
                     onClick = {
-                        if (presetBook.upsert(finalName, currentDraft)) {
+                        if (presetBook.upsert(finalName, presetDraft)) {
                             presets.clear()
                             presets.addAll(presetBook.all)
                             FilterPresets.save(prefs, presets)
@@ -810,7 +842,7 @@ fun FilterSheet(
                                 .border(1.dp, AccentC2, RoundedCornerShape(12.dp))
                                 .clickable {
                                     presetMenuTarget = null
-                                    if (presetBook.upsert(target.name, draft())) {
+                                    if (presetBook.upsert(target.name, presetDraft)) {
                                         presets.clear()
                                         presets.addAll(presetBook.all)
                                         FilterPresets.save(prefs, presets)
@@ -920,6 +952,7 @@ private fun BasicFilterPage(
     starredOnly: Boolean,
     onToggleStarred: () -> Unit,
     gaps: Set<com.yejing.artvault.Gap>,
+    gapScope: ArtKind,
     onOpenGaps: () -> Unit,
     lockFolder: Boolean,
     lockedFolderName: String,
@@ -945,10 +978,10 @@ private fun BasicFilterPage(
     query: String,
     onQuery: (String) -> Unit,
 ) {
-    val gapSummary = remember(gaps) {
+    val gapSummary = remember(gaps, gapScope) {
         when {
             gaps.isEmpty() -> ""
-            gaps.size == com.yejing.artvault.Gap.entries.size -> "全部缺口（${gaps.size} 项）"
+            gaps == gapScope.organizableGaps() -> "全部缺口（${gaps.size} 项）"
             gaps.size <= 2 -> gaps.joinToString(" / ") { it.label }
             else -> "已选 ${gaps.size} 项缺口"
         }
@@ -983,7 +1016,7 @@ private fun BasicFilterPage(
         Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(onClick = onToggleStarred),
             verticalAlignment = Alignment.CenterVertically) {
             Text("只看星标", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
-            CompactSwitch(starredOnly)
+            com.yejing.artvault.CompactSwitch(starredOnly)
         }
         HairLine(color = OutlineSoft)
         Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -996,16 +1029,18 @@ private fun BasicFilterPage(
             RangeDateSlot("从哪天", dateFrom, Modifier.weight(1f), onPickDateFrom, onClearDateFrom)
             RangeDateSlot("到哪天", dateTo, Modifier.weight(1f), onPickDateTo, onClearDateTo)
         }
-        Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("价格（元）", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
-            if (priceMin.isNotBlank() || priceMax.isNotBlank()) Text("清除价格", color = Accent, style = T.label,
-                modifier = Modifier.clickable(onClick = onClearPrice).padding(vertical = 10.dp))
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumField("最低，含 0", priceMin, onPriceMin)
-            NumField("最高", priceMax, onPriceMax)
-        }
-        Spacer(Modifier.height(15.dp))
+        if (gapScope == ArtKind.Artwork || priceMin.isNotBlank() || priceMax.isNotBlank()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("价格（元）", style = T.bodySm, color = Paper, modifier = Modifier.weight(1f))
+                if (priceMin.isNotBlank() || priceMax.isNotBlank()) Text("清除价格", color = Accent, style = T.label,
+                    modifier = Modifier.clickable(onClick = onClearPrice).padding(vertical = 10.dp))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("最低，含 0", priceMin, onPriceMin)
+                NumField("最高", priceMax, onPriceMax)
+            }
+            Spacer(Modifier.height(15.dp))
+        } else Spacer(Modifier.height(12.dp))
         HairLine(color = OutlineSoft)
         SelectRow("待整理", gapSummary, "选择缺失字段", gaps.isNotEmpty(), onClick = onOpenGaps)
         HairLine(color = OutlineSoft)
@@ -1016,6 +1051,9 @@ private fun BasicFilterPage(
 @Composable
 private fun FolderFilterDialog(
     arts: List<Art>,
+    source: List<Art>,
+    kind: KindFilter,
+    followShowcase: Boolean,
     folders: FolderBook,
     folderId: String?,
     excludedFolderIds: Set<String>,
@@ -1026,14 +1064,22 @@ private fun FolderFilterDialog(
     onDismiss: () -> Unit,
 ) {
     val folderCounts = remember(arts) { arts.groupingBy { it.folderId }.eachCount() }
-    val folderChoices = remember(folders.all) {
-        listOf(UNSORTED_FOLDER to "未分类") + folders.all.filter { it.system == null }.map { it.id to it.name }
+    val extraCounts = remember(source) { source.filterNot { it.counted }.groupingBy { it.folderId }.eachCount() }
+    val mainCounts = remember(source) { source.filter { it.counted }.groupingBy { it.folderId }.eachCount() }
+    val groups = remember(folders.all, kind) {
+        val main = "稿件文件夹" to folders.artworkFolders
+        val extras = "副库文件夹" to folders.nonArtFolders
+        if (kind == KindFilter.NonArt) listOf(extras, main) else listOf(main, extras)
     }
     var query by remember { mutableStateOf("") }
     val q = query.trim()
-    val filteredChoices = remember(folderChoices, q) {
-        if (q.isEmpty()) folderChoices else folderChoices.filter { it.second.contains(q, ignoreCase = true) }
+    val filtered = remember(groups, q) {
+        groups.mapNotNull { (name, entries) ->
+            val rows = entries.filter { it.name.contains(q, ignoreCase = true) }
+            if (rows.isEmpty()) null else name to rows
+        }
     }
+    val showUnsorted = "未分类".contains(q)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
@@ -1050,7 +1096,7 @@ private fun FolderFilterDialog(
                     onSelect = { onIncludeMode(it == 0) },
                     height = 38.dp,
                 )
-                if (folderChoices.size > 10) {
+                if (folders.all.size >= 10) {
                     Field(query, { query = it }, "搜索文件夹")
                 }
                 LazyColumn(Modifier.heightIn(max = 340.dp)) {
@@ -1069,30 +1115,40 @@ private fun FolderFilterDialog(
                             HorizontalDivider(color = OutlineSoft)
                         }
                     }
-                    if (filteredChoices.isEmpty() && q.isNotEmpty()) {
-                        item(key = "folder-empty") {
-                            Text("没有匹配的文件夹", style = T.bodySm, color = Muted, modifier = Modifier.padding(vertical = 12.dp))
+                    if (filtered.isEmpty() && !showUnsorted) {
+                        item { Text("没有匹配的文件夹", style = T.bodySm, color = Muted, modifier = Modifier.padding(vertical = 12.dp)) }
+                    }
+                    fun row(fid: String, name: String, count: Int) {
+                        item(key = "folder:$fid") {
+                            val isInc = folderId == fid
+                            val isExc = fid in excludedFolderIds
+                            FolderOptionRow(
+                                title = name,
+                                countText = "$count 件",
+                                radio = includeMode,
+                                active = if (includeMode) isInc else isExc,
+                                danger = !includeMode,
+                                oppositeBadge = when {
+                                    includeMode && isExc -> "已排除"
+                                    !includeMode && isInc -> "已包含"
+                                    else -> null
+                                },
+                                oppositeDanger = includeMode,
+                                onClick = { onToggleFolder(fid) },
+                            )
+                            HorizontalDivider(color = OutlineSoft)
                         }
                     }
-                    items(filteredChoices, key = { it.first }) { (fid, fname) ->
-                        val c = folderCounts[if (fid == UNSORTED_FOLDER) null else fid] ?: 0
-                        val isInc = folderId == fid
-                        val isExc = fid in excludedFolderIds
-                        FolderOptionRow(
-                            title = fname,
-                            countText = "$c 件",
-                            radio = includeMode,
-                            active = if (includeMode) isInc else isExc,
-                            danger = !includeMode,
-                            oppositeBadge = when {
-                                includeMode && isExc -> "已排除"
-                                !includeMode && isInc -> "已包含"
-                                else -> null
-                            },
-                            oppositeDanger = includeMode && isExc,
-                            onClick = { onToggleFolder(fid) },
-                        )
-                        HorizontalDivider(color = OutlineSoft)
+                    if (showUnsorted) row(UNSORTED_FOLDER, "未分类", folderCounts[null] ?: 0)
+                    for ((title, entries) in filtered) {
+                        val extras = entries.first().isNonArt
+                        val switchScope = includeMode && folderScopeChange(kind, followShowcase, extras) != null
+                        val counts = if (!switchScope) folderCounts else if (extras) extraCounts else mainCounts
+                        item(key = "group:$title") {
+                            Text(if (switchScope) "$title · 选择后切换范围" else title,
+                                style = T.micro, color = Muted, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                        }
+                        entries.forEach { row(it.id, it.name, counts[it.id] ?: 0) }
                     }
                 }
             }
@@ -1423,27 +1479,6 @@ private fun SelectRow(
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp))
         }
         GIcon(GI.ChevronRight, Muted, size = 16.dp)
-    }
-}
-
-@Composable
-private fun CompactSwitch(checked: Boolean) {
-    val thumbOffset by animateDpAsState(if (checked) 18.dp else 0.dp, label = "filterSwitch")
-    Box(
-        Modifier
-            .width(44.dp)
-            .height(26.dp)
-            .clip(CircleShape)
-            .background(if (checked) Accent else Outline)
-            .padding(3.dp),
-    ) {
-        Box(
-            Modifier
-                .offset { androidx.compose.ui.unit.IntOffset(thumbOffset.roundToPx(), 0) }
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(OnAccent),
-        )
     }
 }
 

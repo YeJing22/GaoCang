@@ -170,7 +170,7 @@ fun List<Art>.filterByGalleryScope(
     GalleryScope.All -> this
 }
 
-/** 只有普通稿算「一件」；制品 / 制图 不计数、不进待整理、不参与花费/画师/世界观统计 */
+/** 只有普通稿计入回顾支出。副库可在自己的范围内整理资料。 */
 val Art.counted: Boolean get() = kind == ArtKind.Artwork
 
 fun List<Art>.countedOnly(): List<Art> = filter { it.counted }
@@ -181,8 +181,8 @@ fun List<Art>.countedOnly(): List<Art> = filter { it.counted }
  * 抽成函数是为了让「筛选结果」和首屏「待整理 N」胶囊上的数字用**同一把尺子**：
  * 数字写在胶囊上，点进去却筛出另一个数，是最难解释的那类 bug。
  */
-fun Art.matchesGap(g: Gap): Boolean {
-    if (kind != ArtKind.Artwork) return false
+fun Art.matchesGap(g: Gap, scope: ArtKind = ArtKind.Artwork): Boolean {
+    if (kind != scope) return false
     return when (g) {
         // **自制 不算"没填画师"**：`artistId = null` 有两种意思，
         // 只有 selfMade = false 才是没填（见 Art.selfMade 的注释）。
@@ -191,7 +191,7 @@ fun Art.matchesGap(g: Gap): Boolean {
         Gap.NoRole -> roleIds.isEmpty()
         Gap.NoWorld -> worldId == null
         Gap.NoFolder -> folderId == null
-        Gap.NoPrice -> priceTotal == null
+        Gap.NoPrice -> counted && priceTotal == null
         Gap.NoTitle -> title.isBlank()
         // 收稿时间是推断值（无论是否带文件/脚本生成的时分秒）或根本未填：点「就是这个」或手改日期后 dateGuessed 变 false 即清掉
         Gap.NoTime -> dateGuessed || receivedAt.isNullOrBlank()
@@ -242,8 +242,25 @@ private val AUTO_VER_INDEX = Regex("\\s\\d+$")
 private val QUERY_SPLIT = Regex("\\s+")
 
 /** 有多少件「待整理」（命中 [gaps] 里任意一项）。默认全部缺口。 */
-fun List<Art>.gapCount(gaps: Set<Gap> = Gap.entries.toSet()): Int =
-    count { a -> gaps.any { a.matchesGap(it) } }
+fun List<Art>.gapCount(gaps: Set<Gap> = Gap.entries.toSet(), scope: ArtKind = ArtKind.Artwork): Int =
+    count { a -> gaps.any { a.matchesGap(it, scope) } }
+
+fun List<Art>.matchingGaps(gaps: Set<Gap>, scope: ArtKind): List<Art> =
+    if (gaps.isEmpty()) this else filter { art -> gaps.any { art.matchesGap(it, scope) } }
+
+/** 混合视角和个人页仍只整理普通稿。明确进入副库或限定其文件夹时才整理副库。 */
+fun Filter.gapKind(folders: FolderBook? = null, defaultKind: KindFilter? = null): ArtKind {
+    val source = if (hasExplicitKind) kind else defaultKind ?: kind
+    return if (source == KindFilter.NonArt || (source != KindFilter.Artwork && folders?.byId(folderId)?.isNonArt == true)) {
+        ArtKind.NonArt
+    } else ArtKind.Artwork
+}
+
+/** 保存副库待整理组合时记住类型，避免在展厅重新打开时整理到普通稿。 */
+fun Filter.forGapPreset(scope: ArtKind): Filter =
+    if (!hasExplicitKind && scope == ArtKind.NonArt && gaps.isNotEmpty()) chooseKind(KindFilter.NonArt) else this
+
+fun ArtKind.organizableGaps(): Set<Gap> = if (this == ArtKind.NonArt) Gap.entries.toSet() - Gap.NoPrice else Gap.entries.toSet()
 
 data class Filter(
     val worldId: String? = null,
@@ -320,6 +337,7 @@ data class Filter(
         names: VaultNames,
         tax: Taxonomy,
         tagBook: TagBook? = null,
+        gapScope: ArtKind = gapKind(),
         extraSearchText: ((Art) -> String)? = null,
     ): List<Art> {
         var out = when (kind) {
@@ -396,9 +414,7 @@ data class Filter(
             out = out.filter { a -> names.tagsOf(a.tagIds).none { it in excludedTags } }
         }
 
-        if (gaps.isNotEmpty()) {
-            out = out.filter { a -> gaps.any { a.matchesGap(it) } }
-        }
+        out = out.matchingGaps(gaps, gapScope)
 
         val activeGroups = activeRuleGroups
         if (activeGroups.isNotEmpty()) {

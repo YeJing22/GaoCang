@@ -69,13 +69,17 @@ internal fun GraphTitle(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (open) RoleMenu({ open = false }, buildList {
-                if (focusName != null) add(RoleOption("退出聚焦", onClick = onClearFocus))
-                if (hasPets) {
-                    add(RoleOption("主角色关系网", selected = !petOnly) { onScope(false) })
-                    add(RoleOption("${petLabel}关系网", selected = petOnly) { onScope(true) })
-                }
-            })
+            RoleMenu(
+                onDismiss = { open = false },
+                options = if (open) buildList {
+                    if (focusName != null) add(RoleOption("退出聚焦", onClick = onClearFocus))
+                    if (hasPets) {
+                        add(RoleOption("主角色关系网", selected = !petOnly) { onScope(false) })
+                        add(RoleOption("${petLabel}关系网", selected = petOnly) { onScope(true) })
+                    }
+                } else emptyList(),
+                expanded = open,
+            )
         }
         Row(Modifier.selectableGroup()) {
             listOf("图谱", "列表").forEachIndexed { index, title ->

@@ -3,6 +3,8 @@ package com.yejing.artvault.desktop
 import com.yejing.artvault.Art
 import com.yejing.artvault.Dates
 import com.yejing.artvault.Library
+import com.yejing.artvault.Ver
+import com.yejing.artvault.writeBinaryAtomic
 import java.awt.Component
 import java.awt.Desktop
 import java.awt.Image
@@ -16,6 +18,7 @@ import java.awt.dnd.DragGestureRecognizer
 import java.awt.dnd.DragSource
 import java.awt.image.BufferedImage
 import java.io.File
+import com.yejing.artvault.checkForbiddenScanSource
 import java.net.URI
 import java.nio.file.Files
 import javax.imageio.ImageIO
@@ -27,7 +30,7 @@ import javax.swing.filechooser.FileNameExtensionFilter
  * Windows 桌面原生集成：
  * - 在资源管理器中定位高亮原图 (`explorer /select,`)；
  * - 系统默认程序打开原图 / 默认浏览器打开画师主页；
- * - 生成人类可读文件名的零拷贝硬链接临时副本（供 `Ctrl+C` 多文件复制与 `Alt+左键拖出` 发送到微信/QQ/PS/PureRef，绝不污染或改动 `blobs/`）；
+ * - 生成人类可读文件名的独立临时副本（供 `Ctrl+C` 多文件复制与 `Alt+左键拖出` 发送到微信/QQ/PS/PureRef，绝不污染或改动 `blobs/`）；
  * - 剪贴板读取图片/文件列表/文本；
  * - 原生文件夹/图片/另存为对话框。
  */
@@ -43,6 +46,42 @@ object DesktopOsActions {
 
     fun isSupportedImage(file: File): Boolean =
         file.isFile && file.extension.lowercase() in IMAGE_EXTS
+
+    internal data class ImportSources(val images: List<File> = emptyList(), val folder: File? = null, val warning: String? = null)
+
+    /** 单目录进入扫描面板。混合拖入也要跳过当前稿库，避免把缩略图当成新作品。 */
+    internal fun resolveImportSources(input: List<File>, root: File): ImportSources {
+        val selected = input.distinct()
+        val dirs = selected.filter { it.isDirectory }
+        val direct = selected.filter(::isSupportedImage)
+        if (dirs.size == 1 && direct.isEmpty()) {
+            val dir = dirs.single()
+            val warning = checkForbiddenScanSource(dir, root)
+            return ImportSources(folder = dir.takeIf { warning == null }, warning = warning)
+        }
+        val files = linkedSetOf<File>()
+        val visited = hashSetOf<File>()
+        var skipped = false
+        fun allowed(file: File): Boolean {
+            val ok = !Files.isSymbolicLink(file.toPath()) && checkForbiddenScanSource(file, root) == null
+            if (!ok) skipped = true
+            return ok
+        }
+        for (file in direct) if (allowed(file)) files += file.canonicalFile
+        for (dir in dirs) {
+            dir.walkTopDown().maxDepth(4)
+                .onEnter { allowed(it) && visited.add(it.canonicalFile) }
+                .onFail { _, _ -> skipped = true }
+                .filter { isSupportedImage(it) && !Files.isSymbolicLink(it.toPath()) }
+                .forEach { files += it.canonicalFile }
+        }
+        val warning = when {
+            skipped -> "已跳过稿库内部、链接或无法读取的目录"
+            files.isEmpty() -> "未找到支持的图片"
+            else -> null
+        }
+        return ImportSources(files.toList(), warning = warning)
+    }
 
     /** 在 Windows 资源管理器中打开并高亮选中原图文件 */
     fun revealInExplorer(file: File): Boolean = runCatching {
@@ -81,53 +120,52 @@ object DesktopOsActions {
         } else null
     }.getOrNull()
 
-    /**
-     * 将选中的稿件原图准备为带干净标题文件名的本地临时文件（NTFS 硬链接 0 字节秒建，跨盘自动回退复制）。
-     * 发送到微信 / QQ / 画师群时对方收到的是 `2026-10-15_月下立绘.png` 而非 SHA-256 哈希名。
-     */
-    fun prepareNamedExportFiles(arts: List<Art>, lib: Library?): List<File> {
-        if (lib == null || arts.isEmpty()) return emptyList()
-        val exportDir = DesktopPaths.tempExportDir()
-        // 顺手清理超过 12 小时的旧临时硬链接
+    /** 只交付原图。每次复制使用独立目录，后续拖出和第三方编辑都不能写回共用的 blob。 */
+    fun prepareNamedExportFiles(
+        arts: List<Art>, lib: Library?, selected: Ver? = null, directory: File = DesktopPaths.tempExportDir(),
+    ): List<File> {
+        if (lib == null || arts.isEmpty() || selected != null && arts.size != 1) return emptyList()
         val cutoff = System.currentTimeMillis() - 12L * 3600L * 1000L
-        exportDir.listFiles()?.forEach { old ->
-            if (old.isFile && old.lastModified() in 1 until cutoff) runCatching { old.delete() }
+        directory.listFiles().orEmpty().forEach { old ->
+            if (Files.isSymbolicLink(old.toPath()) || old.lastModified() !in 1 until cutoff) return@forEach
+            if (old.isFile) runCatching { old.delete() }
+            else if (old.name.startsWith("transfer-") && old.isDirectory) {
+                old.listFiles().orEmpty().filter { it.isFile && it.lastModified() in 1 until cutoff }.forEach { it.delete() }
+                old.delete() // 有用户新内容时目录非空，不递归删除
+            }
         }
-
+        val exportDir = runCatching { Files.createTempDirectory(directory.toPath(), "transfer-").toFile() }
+            .getOrNull() ?: return emptyList()
         val usedNames = HashSet<String>()
         val out = ArrayList<File>(arts.size)
         for (art in arts) {
-            val ver = art.primary ?: continue
-            val src = lib.image(ver).takeIf { it.isFile } ?: continue
-            val datePrefix = Dates.datePart(art.receivedAt).takeIf { it != "未记录" }
-            val rawBase = listOfNotNull(
-                datePrefix,
-                art.title.trim().takeIf { it.isNotEmpty() },
-                ver.label.trim().takeIf { it.isNotEmpty() && art.versions.size > 1 },
-            ).joinToString("_").ifBlank { "稿件_${art.id.takeLast(6)}" }
-            val safeBase = rawBase.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
-            val ext = ver.ext.ifBlank { src.extension.ifBlank { "png" } }
-
-            var candidate = "$safeBase.$ext"
+            val ver = if (selected != null) art.versions.find { it == selected } else art.primary
+            if (ver == null || ver.ext.isBlank() || !ver.ext.all(Char::isLetterOrDigit)) continue
+            val src = lib.blob(ver) ?: continue
+            val date = Dates.datePart(art.receivedAt).takeIf { it != "未记录" }
+            val raw = listOfNotNull(date, art.title.trim().ifBlank { null },
+                ver.label.trim().takeIf { it.isNotEmpty() && art.versions.size > 1 })
+                .joinToString("_").ifBlank { "稿件_${art.id.takeLast(6)}" }
+            val base = raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").take(96).trimEnd('.', ' ').ifBlank { "稿件" }
+            var name = "$base.${ver.ext}"
             var seq = 2
-            while (!usedNames.add(candidate.lowercase())) {
-                candidate = "${safeBase}_$seq.$ext"
-                seq++
-            }
-            val dst = File(exportDir, candidate)
-            val ok = runCatching {
-                if (dst.exists()) dst.delete()
-                runCatching {
-                    Files.createLink(dst.toPath(), src.toPath())
-                }.getOrElse {
-                    src.copyTo(dst, overwrite = true)
-                }
-                dst.isFile
-            }.getOrDefault(false)
-            if (ok) out += dst else out += src
+            while (!usedNames.add(name.lowercase())) name = "${base}_${seq++}.${ver.ext}"
+            val dst = File(exportDir, name)
+            if (copyOriginal(src, dst)) out += dst
         }
+        if (out.isEmpty()) exportDir.delete()
         return out
     }
+
+    internal fun copyOriginal(src: File, dst: File): Boolean = runCatching {
+        if (!src.isFile || Files.isSymbolicLink(src.toPath()) || Files.isSymbolicLink(dst.toPath())) return false
+        if (dst.exists() && Files.isSameFile(src.toPath(), dst.toPath())) return false
+        val size = src.length()
+        val modified = src.lastModified()
+        size > 0L && writeBinaryAtomic(dst) { output ->
+            src.inputStream().use { it.copyTo(output) } == size && src.length() == size && src.lastModified() == modified
+        }
+    }.getOrDefault(false)
 
     /** 构造同时支持文件列表 (`CF_HDROP`) 与单张位图 (`imageFlavor`) 的剪贴板/拖拽载荷 */
     fun createFilesTransferable(files: List<File>, includeBitmapWhenSingle: Boolean = true): Transferable {
@@ -158,8 +196,8 @@ object DesktopOsActions {
     }.getOrDefault(false)
 
     /** 复制多件稿件原图到剪贴板（微信/QQ/资源管理器/PureRef/PS 直接 Ctrl+V 粘贴文件） */
-    fun copyArtsToClipboard(arts: List<Art>, lib: Library?): Int {
-        val files = prepareNamedExportFiles(arts, lib)
+    fun copyArtsToClipboard(arts: List<Art>, lib: Library?, selected: Ver? = null): Int {
+        val files = runCatching { prepareNamedExportFiles(arts, lib, selected) }.getOrNull() ?: return 0
         if (files.isEmpty()) return 0
         val ok = runCatching {
             Toolkit.getDefaultToolkit().systemClipboard.setContents(createFilesTransferable(files), null)
@@ -181,7 +219,7 @@ object DesktopOsActions {
         val ds = DragSource.getDefaultDragSource()
         val recognizers = ArrayList<DragGestureRecognizer>()
         val listener = DragGestureListener { dge ->
-            val files = shouldStartOsDrag(dge.triggerEvent.isAltDown)
+            val files = runCatching { shouldStartOsDrag(dge.triggerEvent.isAltDown) }.getOrDefault(emptyList())
             if (files.isNotEmpty()) {
                 runCatching {
                     dge.startDrag(
@@ -385,7 +423,7 @@ object DesktopOsActions {
         return if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
     }
 
-    fun saveFileCopyDialog(srcFile: File, suggestedName: String): File? {
+    fun saveFileCopyDialog(srcFile: File, suggestedName: String, root: File?): File? {
         val ext = srcFile.extension.lowercase().ifBlank { "png" }
         val dst = saveFileDialog(
             title = "另存原图副本",
@@ -393,9 +431,13 @@ object DesktopOsActions {
             filter = "${ext.uppercase()} 图片 (*.$ext)|*.$ext|所有文件 (*.*)|*.*",
             defaultExt = ext,
         ) ?: return null
-        return runCatching {
-            srcFile.copyTo(dst, overwrite = true)
-            dst
-        }.getOrNull()
+        if (root != null) {
+            val target = dst.canonicalFile.toPath()
+            check(listOf("meta", "blobs", "thumbs", ".artvault").none { target.startsWith(File(root, it).canonicalFile.toPath()) }) {
+                "请另存到稿库管理目录之外"
+            }
+        }
+        check(copyOriginal(srcFile, dst)) { "无法另存原图，已保留目标文件" }
+        return dst
     }
 }

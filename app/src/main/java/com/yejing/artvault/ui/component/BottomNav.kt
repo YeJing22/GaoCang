@@ -57,6 +57,8 @@ import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
 import com.yejing.artvault.AccentC2
 import com.yejing.artvault.Amber
+import com.yejing.artvault.AppDropdownMenu
+import com.yejing.artvault.AppDropdownMenuItem
 import com.yejing.artvault.CHigh
 import com.yejing.artvault.CardBg
 import com.yejing.artvault.FixedMotionScale
@@ -68,6 +70,7 @@ import com.yejing.artvault.Muted
 import com.yejing.artvault.OnAccent
 import com.yejing.artvault.OnMid
 import com.yejing.artvault.Outline
+import com.yejing.artvault.OutlineSoft
 import com.yejing.artvault.Paper
 import com.yejing.artvault.RimBrush
 import com.yejing.artvault.T
@@ -90,12 +93,22 @@ val NavDests = listOf(
     NavDest(GI.Person, "我的"),
 )
 
-/** 底栏总高：22 上渐变 + 64 条 + 10 下。动作条必须用同一个数，否则进出多选会跳。 */
-private val BarTop = 22.dp
+/** 底栏总高：18 上渐变 + 64 条 + 贴近系统导航栏的自适应下距。动作条必须用同一个数，否则进出多选会跳。 */
+private val BarTop = 18.dp
 private val BarHeight = 64.dp
-private val BarBottom = 10.dp
+private val BarBottom = 2.dp
 
-/** 自动滚到设置行时不能把点击位置放进浮动底栏，顶部渐变仍沿用原来的绘制区域。 */
+/** 底栏与系统导航栏之间的额外留白：三键导航栏自身顶部已有留白则紧贴，手势条留 2dp，无导航栏留 10dp。 */
+internal fun bottomBarGap(navBottom: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp = when {
+    navBottom >= 32.dp -> 0.dp
+    navBottom > 0.dp -> BarBottom
+    else -> 10.dp
+}
+
+/** 底栏胶囊自身占用的高度（不含系统导航栏 inset），供浮动按钮、撤销条与列表底部留白共享。 */
+internal fun bottomBarClearance(navBottom: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp =
+    BarHeight + bottomBarGap(navBottom)
+
 internal val BottomBarControlsHeight = BarHeight + BarBottom
 
 /**
@@ -110,6 +123,8 @@ private fun BarShell(
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val gap = bottomBarGap(navBottom)
     Column(
         modifier
             .fillMaxWidth()
@@ -125,7 +140,7 @@ private fun BarShell(
                 )
             )
             .navigationBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, top = BarTop, bottom = BarBottom),
+            .padding(start = 12.dp, end = 12.dp, top = BarTop, bottom = gap),
     ) {
         Row(
             Modifier
@@ -407,7 +422,7 @@ fun CenterActionMenuOverlay(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 20.dp, end = 20.dp, bottom = 86.dp + navBottom)
+                .padding(start = 20.dp, end = 20.dp, bottom = bottomBarClearance(navBottom) + 10.dp + navBottom)
                 .graphicsLayer {
                     alpha = p
                     val sc = 0.88f + 0.12f * p
@@ -500,6 +515,7 @@ fun GaoActionBar(
     onLink: (() -> Unit)? = null,
     onPoster: (() -> Unit)? = null,
     onConvert: (() -> Unit)? = null,
+    onConvertToArtwork: (() -> Unit)? = null,
     onStar: (() -> Unit)? = null,
     starLabel: String = "设为星标",
     starActive: Boolean = false,
@@ -524,40 +540,44 @@ fun GaoActionBar(
             Spacer(Modifier.width(4.dp))
             Box(Modifier.weight(1f)) {
                 BarAction("更多", count > 0, false, Modifier.fillMaxWidth(), { moreOpen = true })
-                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, containerColor = CardBg) {
-                    if (onStar != null) DropdownMenuItem(
+                AppDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                    if (onStar != null) AppDropdownMenuItem(
                         leadingIcon = {
                             GIcon(GI.Star, if (starActive) Amber else OnMid, size = 18.dp, filled = starActive)
                         },
-                        text = { Text(starLabel, color = Paper) },
+                        text = { Text(starLabel, style = T.bodySm, color = Paper) },
                         onClick = { moreOpen = false; onStar() },
                     )
-                    if (onReference != null) DropdownMenuItem(
+                    if (onReference != null) AppDropdownMenuItem(
                         leadingIcon = {
                             GIcon(GI.Bookmark, if (referenceActive) Mint else OnMid, size = 18.dp, filled = referenceActive)
                         },
-                        text = { Text(referenceLabel, color = Paper) },
+                        text = { Text(referenceLabel, style = T.bodySm, color = Paper) },
                         onClick = { moreOpen = false; onReference() },
                     )
                     if (onStar != null || onReference != null) {
-                        androidx.compose.material3.HorizontalDivider(color = Outline)
+                        androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = OutlineSoft)
                     }
-                    if (onLink != null) DropdownMenuItem(
+                    if (onLink != null) AppDropdownMenuItem(
                         enabled = count == 2,
-                        text = { Text(if (count == 2) "建立关联" else "建立关联（需选 2 件）", color = if (count == 2) Paper else Muted) },
+                        text = { Text(if (count == 2) "建立关联" else "建立关联（需选 2 件）", style = T.bodySm, color = if (count == 2) Paper else Muted) },
                         onClick = { moreOpen = false; onLink() },
                     )
-                    if (onPoster != null) DropdownMenuItem(
-                        text = { Text("生成海报", color = Paper) },
+                    if (onPoster != null) AppDropdownMenuItem(
+                        text = { Text("生成海报", style = T.bodySm, color = Paper) },
                         onClick = { moreOpen = false; onPoster() },
                     )
-                    if (onConvert != null) DropdownMenuItem(
-                        text = { Text("转为非稿件", color = Paper) },
+                    if (onConvert != null) AppDropdownMenuItem(
+                        text = { Text("转为非稿件", style = T.bodySm, color = Paper) },
                         onClick = { moreOpen = false; onConvert() },
                     )
-                    androidx.compose.material3.HorizontalDivider(color = Outline)
-                    DropdownMenuItem(
-                        text = { Text("移入回收站", color = Warn) },
+                    if (onConvertToArtwork != null) AppDropdownMenuItem(
+                        text = { Text("转为稿件", style = T.bodySm, color = Paper) },
+                        onClick = { moreOpen = false; onConvertToArtwork() },
+                    )
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = OutlineSoft)
+                    AppDropdownMenuItem(
+                        text = { Text("移入回收站", style = T.bodySm, color = Warn) },
                         onClick = { moreOpen = false; onDelete() },
                     )
                 }

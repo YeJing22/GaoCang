@@ -260,8 +260,8 @@ fun ArtLinkPicker(
         if (sourceRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in sourceRoles } }
     }
 
-    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, sameRoleOnly, sourceRoles, refOnly, refSheetIds) {
-        var list = pickerFilter.apply(poolWithoutSelf, names, tax)
+    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, tags, folders, sameRoleOnly, sourceRoles, refOnly, refSheetIds) {
+        var list = pickerFilter.apply(poolWithoutSelf, names, tax, tagBook = tags, gapScope = pickerFilter.gapKind(folders))
         if (sameRoleOnly && sourceRoles.isNotEmpty()) {
             list = list.filter { a -> a.roleIds.any { it in sourceRoles } }
         }
@@ -1286,12 +1286,12 @@ fun LinkRelationDialog(
                         )
                         Text("▾", style = T.micro, color = Muted)
                     }
-                    DropdownMenu(
+                    AppDropdownMenu(
                         expanded = presetMenuOpen,
                         onDismissRequest = { presetMenuOpen = false },
-                        modifier = Modifier.heightIn(max = 320.dp),
+                        maxHeight = 320.dp,
                     ) {
-                        DropdownMenuItem(
+                        AppDropdownMenuItem(
                             text = {
                                 Text(
                                     "无标签（双向普通关联）",
@@ -1306,12 +1306,12 @@ fun LinkRelationDialog(
                                 presetMenuOpen = false
                             },
                         )
-                        HorizontalDivider(color = OutlineSoft)
+                        HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = OutlineSoft)
                         pairPresets.forEach { preset ->
                             val exact = lTrim == preset.leftLabel && rTrim == preset.rightLabel
                             val flipped = !preset.isSymmetric && lTrim == preset.rightLabel && rTrim == preset.leftLabel
                             val sel = exact || flipped
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = {
                                     Text(
                                         preset.chipText,
@@ -1471,24 +1471,24 @@ private fun LinkSideRowCard(
                                 .clickable { wordMenuOpen = true }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                         )
-                        DropdownMenu(
+                        AppDropdownMenu(
                             expanded = wordMenuOpen,
                             onDismissRequest = { wordMenuOpen = false },
-                            modifier = Modifier.heightIn(max = 280.dp),
+                            maxHeight = 280.dp,
                         ) {
                             if (badgeLabel.isNotEmpty()) {
-                                DropdownMenuItem(
+                                AppDropdownMenuItem(
                                     text = { Text("清空标签", style = T.bodySm, color = Muted) },
                                     onClick = {
                                         onLabelChange("")
                                         wordMenuOpen = false
                                     },
                                 )
-                                HorizontalDivider(color = OutlineSoft)
+                                HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = OutlineSoft)
                             }
                             wordOptions.forEach { tag ->
                                 val sel = badgeLabel == tag
-                                DropdownMenuItem(
+                                AppDropdownMenuItem(
                                     text = {
                                         Text(
                                             tag,

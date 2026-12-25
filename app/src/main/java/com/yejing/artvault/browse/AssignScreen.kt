@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -122,7 +123,7 @@ fun AssignScreen(
     val targetRoleIds = remember(targets) { targets.flatMapTo(linkedSetOf()) { it.roleIds } }
 
 
-    // 非稿件现在拥有独立的世界观与角色；画师 / 自制 / 平台 / 价格只对普通稿件生效
+    // 非稿件拥有独立的世界观、角色、可选画师与时间；平台与价格仅对普通稿件生效
     val allArtwork = targets.all { it.kind == ArtKind.Artwork }
     val allNonArt = targets.isNotEmpty() && targets.all { it.kind == ArtKind.NonArt }
     val groups = listOf("世界观与角色", "标签", "归档", "收稿资料")
@@ -248,12 +249,12 @@ fun AssignScreen(
                         when (page) {
                             2 -> Text("稿件与非稿件使用不同的归档目录，请分开选择。", Modifier.padding(top = 24.dp), color = Muted)
                             3 -> {
+                                Label(if (artistList.size > 1) "画师（合作 ${artistList.size} 人）" else "画师")
+                                ArtistField(if (selfMade) "自制" else artistList.joinToString(" / "), "不修改") { showArtistPicker = true }
                                 if (allArtwork) {
-                                    Label(if (artistList.size > 1) "画师（合作 ${artistList.size} 人）" else "画师")
-                                    ArtistField(if (selfMade) "自制" else artistList.joinToString(" / "), "不修改") { showArtistPicker = true }
                                     PlatformField(arts, platform) { platform = it }
-                                } else {
-                                    Text("包含非稿件，本页仅可修改收稿时间。", Modifier.padding(top = 16.dp), color = Muted)
+                                } else if (!allNonArt) {
+                                    Text("平台与价格仅对稿件生效，画师与时间对全部所选项生效。", Modifier.padding(top = 8.dp), style = T.micro, color = Muted)
                                 }
                                 Label("收稿时间")
                                 if (date.isBlank()) ArtistField("", "不修改") { showDatePicker = true }
@@ -352,30 +353,44 @@ fun AssignScreen(
 }
 
 @Composable
-internal fun ConvertSelectionDialog(
-    artworkTargets: List<Art>,
+internal fun ConvertSelectionSheet(
+    request: com.yejing.artvault.ConvertRequest?,
     folders: FolderBook,
     onDismiss: () -> Unit,
-    onConvertToNonArt: (String) -> Unit,
+    onConvertToNonArt: (List<Art>, String) -> Unit,
+    onConvertToArtwork: (List<Art>, String?) -> Unit,
 ) {
-    val nonArtFolders = folders.nonArtFolders
-    if (artworkTargets.isNotEmpty() && nonArtFolders.isNotEmpty()) {
-        var pickedTarget by remember(nonArtFolders) {
-            mutableStateOf(
-                folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
-            )
-        }
-        val pricedCount = remember(artworkTargets) { artworkTargets.count { it.priceTotal != null } }
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            containerColor = CardBg,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("批量转为非稿件（${artworkTargets.size} 件）？", style = T.titleSm, color = Paper) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    com.yejing.artvault.AppModalSheetHost(target = request, onDismiss = onDismiss) { req ->
+        if (!req.toArtwork) {
+            val nonArtFolders = folders.nonArtFolders
+            var pickedTarget by remember(req, nonArtFolders) {
+                mutableStateOf(
+                    folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id
+                )
+            }
+            val pricedCount = remember(req.targets) { req.targets.count { it.priceTotal != null } }
+            RuleSheet(
+                title = "批量转为非稿件（${req.targets.size} 件）",
+                close = onDismiss,
+                footer = {
+                    PrimaryButton(
+                        text = "确认转为非稿件",
+                        enabled = pickedTarget != null,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        onClick = {
+                            val fid = pickedTarget ?: return@PrimaryButton
+                            onConvertToNonArt(req.targets, fid)
+                        },
+                    )
+                },
+            ) {
+                Column(
+                    Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         buildString {
-                            append("选择要归入的非稿件二级分类，保留世界观、角色、标签、备注、时间与关联；不再计入花费统计。")
+                            append("选择要归入的副库分类，保留世界观、角色、画师、标签、备注、时间与关联；不再计入花费统计。")
                             if (pricedCount > 0) {
                                 append("\n\n其中 $pricedCount 件原记有价格，转换后价格将清空（可在操作历史中一键撤销）。")
                             }
@@ -383,26 +398,43 @@ internal fun ConvertSelectionDialog(
                         style = T.bodySm,
                         color = OnMid,
                     )
+                    Spacer(Modifier.height(2.dp))
                     nonArtFolders.forEach { f ->
                         OptionRow(f.name, f.id == pickedTarget) { pickedTarget = f.id }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = pickedTarget != null,
-                    onClick = {
-                        val fid = pickedTarget ?: return@TextButton
-                        onConvertToNonArt(fid)
-                    },
-                ) { Text("确认转换", style = T.body, color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text("取消", style = T.body, color = Muted)
+            }
+        } else {
+            val artFolders = folders.artworkFolders
+            var pickedTarget by remember(req, artFolders) { mutableStateOf<String?>(null) }
+            RuleSheet(
+                title = "批量转为稿件（${req.targets.size} 件）",
+                close = onDismiss,
+                footer = {
+                    PrimaryButton(
+                        text = "确认转为稿件",
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        onClick = { onConvertToArtwork(req.targets, pickedTarget) },
+                    )
+                },
+            ) {
+                Column(
+                    Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "移出副库并归入所选稿件文件夹，保留世界观、角色、画师、标签、备注、时间与关联（可在操作历史中一键撤销）。",
+                        style = T.bodySm,
+                        color = OnMid,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    OptionRow("未分类", pickedTarget == null) { pickedTarget = null }
+                    artFolders.forEach { f ->
+                        OptionRow(f.name, f.id == pickedTarget) { pickedTarget = f.id }
+                    }
                 }
-            },
-        )
+            }
+        }
     }
 }
 

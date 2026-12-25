@@ -7,12 +7,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role as SemanticRole
 import androidx.compose.ui.semantics.contentDescription
@@ -122,7 +124,58 @@ internal fun SheetDragHandleScope.RuleEditor(
             if (!compareRoles) {
                 ValueFields(numbers, op == NumOp.Between, current is FilterRule.PriceRule) { numbers = it }
             }
+            if (current is FilterRule.TagCount) {
+                TagCountSemanticHint(current, numbers, tags)
+            }
         }
+    }
+}
+
+@Composable
+private fun TagCountSemanticHint(rule: FilterRule.TagCount, numbers: RuleNumbers, tags: TagBook) {
+    val scopeText = when (rule.scope) {
+        TagScopeKind.All -> "全部标签数"
+        TagScopeKind.Group -> {
+            val g = if (rule.groupId.isEmpty()) "未分组" else tags.groupById(rule.groupId)?.name ?: "所选分组"
+            "「$g」标签数"
+        }
+        TagScopeKind.Pattern -> {
+            val p = rule.pattern.trim()
+            if (p.isEmpty()) "匹配条件的标签数" else "匹配「$p」的标签数"
+        }
+        TagScopeKind.Picked -> if (rule.tagNames.isEmpty()) "所选标签命中数" else "所选 ${rule.tagNames.size} 个标签的命中数"
+    }
+    val opText = when (rule.op) {
+        NumOp.Eq -> "等于"
+        NumOp.Ne -> "不等于"
+        NumOp.Lt -> "少于"
+        NumOp.Lte -> "不超过"
+        NumOp.Gt -> "多于"
+        NumOp.Gte -> "至少为"
+        NumOp.Between -> "介于"
+    }
+    val summary = when {
+        rule.targetKind == TagCountTarget.ActiveRoles ->
+            "$scopeText $opText 出场主角色数（适合排查多人图漏标）"
+        rule.op == NumOp.Between -> {
+            val lo = numbers.low.ifBlank { "?" }
+            val hi = numbers.high.ifBlank { "?" }
+            "$scopeText 介于 $lo ~ $hi 个之间"
+        }
+        else -> {
+            val n = numbers.low.ifBlank { "?" }
+            "$scopeText $opText $n 个"
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Ink)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Text("含义：$summary", style = T.micro, color = OnMid)
     }
 }
 
@@ -134,7 +187,10 @@ private fun TagCountEditor(
     tagPool: List<Pair<String, Int>>,
     change: (FilterRule.TagCount) -> Unit,
 ) {
-    RuleChoice("统计范围", rule.scope, TagScopeKind.entries, { it.label }) { change(rule.copy(scope = it)) }
+    RuleChoice("统计范围", rule.scope, TagScopeKind.entries, { it.label }) { nextScope ->
+        val nextTarget = if (nextScope == TagScopeKind.All) TagCountTarget.Number else rule.targetKind
+        change(rule.copy(scope = nextScope, targetKind = nextTarget))
+    }
     when (rule.scope) {
         TagScopeKind.Group -> {
             val groups = remember(tags.groups) { tags.groups.map { it.id } + "" }
@@ -162,17 +218,19 @@ private fun TagCountEditor(
         TagScopeKind.Picked -> PickTags(tax, tags, tagPool, rule.tagNames) { change(rule.copy(tagNames = it)) }
         TagScopeKind.All -> Unit
     }
-    Text("比较对象", style = T.bodySm, color = OnMid, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
-    ChoiceTrack(
-        labels = listOf("固定数量", "出场角色数"),
-        index = if (rule.targetKind == TagCountTarget.Number) 0 else 1,
-        modifier = Modifier.fillMaxWidth(),
-        height = 44.dp,
-        trackColor = Ink,
-    ) {
-        val next = if (it == 0) TagCountTarget.Number else TagCountTarget.ActiveRoles
-        val op = if (next == TagCountTarget.ActiveRoles && rule.op == NumOp.Between) NumOp.Lt else rule.op
-        change(rule.copy(targetKind = next, op = op))
+    if (rule.scope != TagScopeKind.All || rule.targetKind == TagCountTarget.ActiveRoles) {
+        Text("比较对象", style = T.bodySm, color = OnMid, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+        ChoiceTrack(
+            labels = listOf("固定数字", "出场人数"),
+            index = if (rule.targetKind == TagCountTarget.Number) 0 else 1,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            trackColor = Ink,
+        ) {
+            val next = if (it == 0) TagCountTarget.Number else TagCountTarget.ActiveRoles
+            val op = if (next == TagCountTarget.ActiveRoles && rule.op == NumOp.Between) NumOp.Lt else rule.op
+            change(rule.copy(targetKind = next, op = op))
+        }
     }
 }
 

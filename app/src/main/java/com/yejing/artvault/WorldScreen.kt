@@ -145,12 +145,11 @@ fun WorldScreen(
                     onClick = { menuOpen = true },
                     background = Color.Transparent,
                 )
-                DropdownMenu(
+                AppDropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
-                    containerColor = CHigh,
                 ) {
-                    DropdownMenuItem(
+                    AppDropdownMenuItem(
                         text = { Text("新建角色", style = T.bodySm, color = Paper) },
                         onClick = {
                             menuOpen = false
@@ -158,7 +157,7 @@ fun WorldScreen(
                         },
                     )
                     if (roles.size > 1) {
-                        DropdownMenuItem(
+                        AppDropdownMenuItem(
                             text = { Text("排序角色", style = T.bodySm, color = Paper) },
                             onClick = {
                                 menuOpen = false
@@ -167,14 +166,14 @@ fun WorldScreen(
                         )
                     }
                     if (worldId != null) {
-                        DropdownMenuItem(
+                        AppDropdownMenuItem(
                             text = { Text("重命名", style = T.bodySm, color = Paper) },
                             onClick = {
                                 menuOpen = false
                                 renaming = true
                             },
                         )
-                        DropdownMenuItem(
+                        AppDropdownMenuItem(
                             text = { Text("删除世界观", style = T.bodySm, color = Warn) },
                             onClick = {
                                 menuOpen = false
@@ -236,40 +235,38 @@ fun WorldScreen(
         }
     }
 
-    if (adding) {
-        TextPromptDialog(
-            title = if (worldId == null) "新建角色（未归入世界观）" else "在「${world?.name}」下新建角色",
-            hint = "角色名",
-            onDismiss = { adding = false },
-            onConfirm = { name ->
-                if (runCatching { tax.addRole(name, worldId) }.isFailure) {
-                    toast(ctx, "角色未保存，请先刷新稿库并核对分类")
+    TextPromptDialog(
+        visible = adding,
+        title = if (worldId == null) "新建角色（未归入世界观）" else "在「${world?.name}」下新建角色",
+        hint = "角色名",
+        onDismiss = { adding = false },
+        onConfirm = { name ->
+            if (runCatching { tax.addRole(name, worldId) }.isFailure) {
+                toast(ctx, "角色未保存，请先刷新稿库并核对分类")
+                return@TextPromptDialog
+            }
+            adding = false
+            onChanged()
+        },
+    )
+
+    TextPromptDialog(
+        visible = renaming,
+        title = "重命名世界观",
+        hint = "世界观名",
+        initial = world?.name.orEmpty(),
+        onDismiss = { renaming = false },
+        onConfirm = { name ->
+            if (name.isNotBlank() && worldId != null) {
+                if (!tax.renameWorld(worldId, name)) {
+                    toast(ctx, "未能改名，请刷新后重试")
                     return@TextPromptDialog
                 }
-                adding = false
                 onChanged()
-            },
-        )
-    }
-
-    if (renaming) {
-        TextPromptDialog(
-            title = "重命名世界观",
-            hint = "世界观名",
-            initial = world?.name.orEmpty(),
-            onDismiss = { renaming = false },
-            onConfirm = { name ->
-                if (name.isNotBlank() && worldId != null) {
-                    if (!tax.renameWorld(worldId, name)) {
-                        toast(ctx, "未能改名，请刷新后重试")
-                        return@TextPromptDialog
-                    }
-                    onChanged()
-                }
-                renaming = false
-            },
-        )
-    }
+            }
+            renaming = false
+        },
+    )
 
     if (confirmDelete && world != null) {
         AlertDialog(

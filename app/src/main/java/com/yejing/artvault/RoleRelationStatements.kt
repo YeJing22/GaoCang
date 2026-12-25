@@ -373,8 +373,13 @@ private fun CommonWords(words: List<String>, current: String, onSelect: (String)
             Text("已有称谓", style = T.label, color = OnMid)
             GIcon(GI.ChevronDown, OnMid, size = 15.dp)
         }
-        if (open) RoleMenu({ open = false }, words.map { word ->
-            RoleOption(word, selected = word == current.trim()) { onSelect(word) }
-        }, width = 178.dp)
+        RoleMenu(
+            onDismiss = { open = false },
+            options = if (open) words.map { word ->
+                RoleOption(word, selected = word == current.trim()) { onSelect(word) }
+            } else emptyList(),
+            width = 178.dp,
+            expanded = open,
+        )
     }
 }

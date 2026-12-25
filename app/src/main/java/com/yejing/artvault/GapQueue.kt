@@ -10,14 +10,7 @@ internal class GapQueue(initial: List<Art>) {
 
     // 组合时同步解析，避免消失的队列项先走一次「关联查看」单件回退。
     // 不属于旧队列的 ID（例如关联稿件）保持不变。
-    fun detailAfter(current: String?, ids: Set<String>): String? {
-        if (current == null || current in ids) return current
-        val index = order.indexOf(current)
-        if (index < 0) return current
-        return order.drop(index + 1).firstOrNull { it in ids }
-            ?: order.take(index).lastOrNull { it in ids }
-            ?: ids.firstOrNull()
-    }
+    fun detailAfter(current: String?, ids: Set<String>): String? = nextPendingId(order, current, ids)
 
     // 在详情和网格都已按旧顺序得到目标后，才提交新顺序。
     fun refresh(current: String?, ids: Set<String>): String? {
@@ -28,8 +21,17 @@ internal class GapQueue(initial: List<Art>) {
     }
 }
 
-internal fun Art.pendingGaps(selected: Set<Gap>): List<Gap> =
-    Gap.entries.filter { it in selected && matchesGap(it) }
+internal fun nextPendingId(order: List<String>, current: String?, ids: Set<String>): String? {
+    if (current == null || current in ids) return current
+    val index = order.indexOf(current)
+    if (index < 0) return current
+    return order.drop(index + 1).firstOrNull { it in ids }
+        ?: order.take(index).lastOrNull { it in ids }
+        ?: ids.firstOrNull()
+}
+
+internal fun Art.pendingGaps(selected: Set<Gap>, scope: ArtKind = ArtKind.Artwork): List<Gap> =
+    Gap.entries.filter { it in selected && matchesGap(it, scope) }
 
 internal fun detailQueueGaps(
     gaps: Set<Gap>, inReview: Boolean, scoped: Boolean, inResults: Boolean, demo: Boolean,

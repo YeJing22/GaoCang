@@ -60,6 +60,7 @@ import com.yejing.artvault.Role
 import com.yejing.artvault.TagEntity
 import com.yejing.artvault.UNSORTED_FOLDER
 import com.yejing.artvault.counted
+import com.yejing.artvault.filterByGalleryScope
 import com.yejing.artvault.gapCount
 import com.yejing.artvault.groupByInitialJvm
 import java.io.File
@@ -83,8 +84,11 @@ fun DesktopSidebar(
     state: DesktopVaultState,
     modifier: Modifier = Modifier,
 ) {
-    val totalCount = remember(state.arts) { state.arts.count { it.counted } }
-    val cleanCount = remember(state.arts) { state.arts.gapCount() }
+    val totalCount = state.arts.size
+    val galleryCount = remember(state.arts, state.galleryScope, state.references) {
+        state.arts.filterByGalleryScope(state.galleryScope, referenceIds = state.references.keys).size
+    }
+    val cleanCount = remember(state.arts, state.gapScope) { state.arts.gapCount(scope = state.gapScope) }
     val starCount = remember(state.arts) { state.arts.count { it.starred } }
     val presetList = remember(state.filterPresets, state.dataRevision) { state.filterPresets.all }
 
@@ -187,7 +191,7 @@ fun DesktopSidebar(
             )
             Box(Modifier.width(28.dp).height(1.dp).background(GlassLine))
 
-            listOf(DesktopNav.Gallery, DesktopNav.ToClean, DesktopNav.Starred, DesktopNav.OrderMatcher).forEach { navItem ->
+            listOf(DesktopNav.Gallery, DesktopNav.ToClean, DesktopNav.Starred, DesktopNav.Stats, DesktopNav.OrderMatcher).forEach { navItem ->
                 val sel = state.nav == navItem
                 DIconButton(
                     icon = navItem.icon,
@@ -196,7 +200,7 @@ fun DesktopSidebar(
                     size = 38.dp,
                     iconSize = 17.dp,
                     filled = sel,
-                    onClick = { state.nav = navItem },
+                    onClick = { state.openGridView(navItem) },
                 )
             }
 
@@ -356,15 +360,9 @@ fun DesktopSidebar(
             ) {
             // 1. 顶层快捷视图
             item(key = "nav_gallery") {
-                val isUnfilteredAll = state.nav == DesktopNav.Gallery &&
-                    state.filter.worldId == null &&
-                    state.filter.folderId == null &&
-                    state.filter.roleIds.isEmpty() &&
-                    state.filter.tags.isEmpty() &&
-                    state.filter.kind == KindFilter.Artwork
-                NavRow(DesktopNav.Gallery, isUnfilteredAll, badge = totalCount.toString()) {
-                    state.nav = DesktopNav.Gallery
-                    state.filter = Filter(query = state.filter.query, sort = state.filter.sort)
+                val isUnfilteredAll = state.nav == DesktopNav.Gallery && state.filter.isEmpty
+                NavRow(DesktopNav.Gallery, isUnfilteredAll, badge = galleryCount.toString()) {
+                    state.openGridView(DesktopNav.Gallery)
                 }
             }
             item(key = "nav_clean") {
@@ -374,7 +372,7 @@ fun DesktopSidebar(
                     badge = if (cleanCount > 0) cleanCount.toString() else null,
                     badgeColor = Amber,
                 ) {
-                    state.nav = DesktopNav.ToClean
+                    state.openGridView(DesktopNav.ToClean)
                 }
             }
             item(key = "nav_star") {
@@ -383,8 +381,11 @@ fun DesktopSidebar(
                     state.nav == DesktopNav.Starred,
                     badge = if (starCount > 0) starCount.toString() else null,
                 ) {
-                    state.nav = DesktopNav.Starred
+                    state.openGridView(DesktopNav.Starred)
                 }
+            }
+            item(key = "nav_review") {
+                NavRow(DesktopNav.Stats, state.nav == DesktopNav.Stats) { state.nav = DesktopNav.Stats }
             }
             item(key = "nav_order_matcher") {
                 val unpricedCount = remember(state.arts) { state.arts.count { it.counted && it.priceTotal == null } }
@@ -496,7 +497,7 @@ fun DesktopSidebar(
                             state.runEntityAction("新建归档「$name」") { state.folders.ensure(name) }
                         }
                     },
-                    onManage = { state.nav = DesktopNav.Folders },
+                    onManage = { state.openFolderManager(false) },
                 )
             }
             if ("sec:folders" !in state.collapsedSidebarKeys) {
@@ -514,35 +515,16 @@ fun DesktopSidebar(
                             dropTarget = SidebarDropTarget.ArchiveFolder(fld.id, fld.name),
                             state = state,
                             leading = { DIcon(DI.Folder, if (selected) Accent else Muted, size = 13.5.dp) },
-                            onClick = { _, alt ->
-                                state.focusGalleryWithFilter { cur ->
-                                    if (alt) {
-                                        val nextEx = if (fld.id in cur.excludedFolderIds) cur.excludedFolderIds - fld.id else cur.excludedFolderIds + fld.id
-                                        cur.copy(folderId = if (cur.folderId == fld.id) null else cur.folderId, excludedFolderIds = nextEx)
-                                    } else {
-                                        cur.copy(
-                                            folderId = if (cur.folderId == fld.id) null else fld.id,
-                                            excludedFolderIds = cur.excludedFolderIds - fld.id,
-                                            kind = KindFilter.Artwork,
-                                        )
-                                    }
-                                }
-                            },
+                            onClick = { _, alt -> state.focusFolder(fld.id, nonArt = false, exclude = alt) },
                             onRightClick = { menu = true },
-                            onMiddleClick = {
-                                state.focusGalleryWithFilter(openInNewTab = true) {
-                                    Filter(folderId = fld.id, kind = KindFilter.Artwork, sort = it.sort)
-                                }
-                            },
+                            onMiddleClick = { state.focusFolder(fld.id, nonArt = false, newTab = true) },
                         )
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.background(CardBg)) {
                             DropdownMenuItem(
                                 text = { Text("在新标签页打开", color = Accent, fontSize = 12.sp) },
                                 onClick = {
                                     menu = false
-                                    state.focusGalleryWithFilter(openInNewTab = true) {
-                                        Filter(folderId = fld.id, kind = KindFilter.Artwork, sort = it.sort)
-                                    }
+                                        state.focusFolder(fld.id, nonArt = false, newTab = true)
                                 },
                             )
                             DropdownMenuItem(
@@ -587,7 +569,7 @@ fun DesktopSidebar(
                     }
                 }
                 item(key = "fld_unsorted") {
-                    val selected = state.nav.isGridWorkspace && state.filter.folderId == UNSORTED_FOLDER
+                    val selected = state.nav.isGridWorkspace && state.filter.folderId == UNSORTED_FOLDER && state.filter.kind != KindFilter.NonArt
                     val excluded = UNSORTED_FOLDER in state.filter.excludedFolderIds
                     TreeLeafRow(
                         label = "未分类",
@@ -599,20 +581,8 @@ fun DesktopSidebar(
                         dropTarget = SidebarDropTarget.ArchiveFolder(null, "未分类"),
                         state = state,
                         leading = { DIcon(DI.Folder, Muted, size = 13.5.dp) },
-                        onClick = { _, alt ->
-                            state.focusGalleryWithFilter { cur ->
-                                if (alt) {
-                                    val nextEx = if (UNSORTED_FOLDER in cur.excludedFolderIds) cur.excludedFolderIds - UNSORTED_FOLDER else cur.excludedFolderIds + UNSORTED_FOLDER
-                                    cur.copy(folderId = if (cur.folderId == UNSORTED_FOLDER) null else cur.folderId, excludedFolderIds = nextEx)
-                                } else {
-                                    cur.copy(
-                                        folderId = if (cur.folderId == UNSORTED_FOLDER) null else UNSORTED_FOLDER,
-                                        excludedFolderIds = cur.excludedFolderIds - UNSORTED_FOLDER,
-                                        kind = KindFilter.Artwork,
-                                    )
-                                }
-                            }
-                        },
+                        onClick = { _, alt -> state.focusFolder(UNSORTED_FOLDER, nonArt = false, exclude = alt) },
+                        onMiddleClick = { state.focusFolder(UNSORTED_FOLDER, nonArt = false, newTab = true) },
                     )
                 }
                 item(key = "fld_nonart_hdr") {
@@ -627,7 +597,10 @@ fun DesktopSidebar(
                     ) {
                         Text(if (subCol) "▸" else "▾", color = Muted, fontSize = 10.sp)
                         Spacer(Modifier.width(4.dp))
-                        Text("非稿件分类", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        Text("副库文件夹", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    Text("管理", color = Muted, fontSize = 10.5.sp, modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp)).clickable { state.openFolderManager(true) }
+                        .padding(horizontal = 5.dp, vertical = 4.dp))
                         Text(
                             "+",
                             color = Muted,
@@ -635,7 +608,7 @@ fun DesktopSidebar(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable {
-                                    prompt = SidebarPrompt.TextInput("新建非稿件二级分类", "输入分类名称") { name ->
+                                    prompt = SidebarPrompt.TextInput("新建副库文件夹", "输入文件夹名称") { name ->
                                         state.runEntityAction("新建非稿件分类「$name」") { state.folders.ensureNonArt(name) }
                                     }
                                 }
@@ -644,6 +617,16 @@ fun DesktopSidebar(
                     }
                 }
                 if ("sec:nonart" !in state.collapsedSidebarKeys) {
+                    item(key = "sub_unfiled") {
+                        TreeLeafRow(
+                            label = "未分类", count = state.arts.count { !it.counted && it.folderId == null },
+                            selected = state.nav.isGridWorkspace && state.filter.folderId == UNSORTED_FOLDER && state.filter.kind == KindFilter.NonArt,
+                            excluded = UNSORTED_FOLDER in state.filter.excludedFolderIds,
+                            indent = 18.dp, mutedLabel = true, state = state,
+                            onClick = { _, alt -> state.focusFolder(UNSORTED_FOLDER, nonArt = true, exclude = alt) },
+                            onMiddleClick = { state.focusFolder(UNSORTED_FOLDER, nonArt = true, newTab = true) },
+                        )
+                    }
                     items(state.folders.nonArtFolders, key = { "nafld_${it.id}" }) { fld ->
                         val selected = state.nav.isGridWorkspace && state.filter.folderId == fld.id && state.filter.kind == KindFilter.NonArt
                         var menu by remember { mutableStateOf(false) }
@@ -652,18 +635,12 @@ fun DesktopSidebar(
                                 label = fld.name,
                                 count = folderCounts.first[fld.id] ?: 0,
                                 selected = selected,
+                                excluded = fld.id in state.filter.excludedFolderIds,
                                 indent = 18.dp,
                                 dropTarget = SidebarDropTarget.NonArtFolder(fld.id, fld.name),
                                 state = state,
-                                onClick = { _, _ ->
-                                    state.focusGalleryWithFilter { cur ->
-                                        if (cur.folderId == fld.id && cur.kind == KindFilter.NonArt) {
-                                            cur.copy(folderId = null, kind = KindFilter.Artwork)
-                                        } else {
-                                            cur.copy(folderId = fld.id, kind = KindFilter.NonArt)
-                                        }
-                                    }
-                                },
+                                onClick = { _, alt -> state.focusFolder(fld.id, nonArt = true, exclude = alt) },
+                                onMiddleClick = { state.focusFolder(fld.id, nonArt = true, newTab = true) },
                                 onRightClick = if (fld.canModify) ({ menu = true }) else null,
                             )
                             if (fld.canModify) {
@@ -1069,8 +1046,6 @@ fun DesktopSidebar(
             ) {
                 val tools = listOf(
                     Triple(DesktopNav.Artists, "画师名录", "${state.artists.all.size}"),
-                    Triple(DesktopNav.RoleGraph, "关系图谱", null),
-                    Triple(DesktopNav.Stats, "回顾统计", null),
                     Triple(DesktopNav.Similar, "相似查重", null),
                     Triple(DesktopNav.Doctor, "一致性体检", null),
                     Triple(DesktopNav.Quarantine, "隔离区", if (state.quarantineCount > 0) "${state.quarantineCount}" else null),
@@ -1217,7 +1192,7 @@ fun DesktopSidebar(
         }
 
         val inToolPage = state.nav in setOf(
-            DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
+            DesktopNav.Artists,
             DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Quarantine, DesktopNav.Trash, DesktopNav.History,
         )
         Row(
@@ -1694,7 +1669,7 @@ private fun SidebarToolboxDialog(state: DesktopVaultState, onDismiss: () -> Unit
         ) {
             Text("工具箱", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             val tools = listOf(
-                DesktopNav.Artists, DesktopNav.RoleGraph, DesktopNav.Stats,
+                DesktopNav.Artists,
                 DesktopNav.Similar, DesktopNav.Doctor, DesktopNav.Quarantine, DesktopNav.Trash, DesktopNav.History,
             )
             tools.chunked(2).forEach { pair ->

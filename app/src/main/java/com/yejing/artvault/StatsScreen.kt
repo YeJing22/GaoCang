@@ -135,7 +135,9 @@ internal fun StatsScreen(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val listBottomPad = if (asTopTab) 118.dp + navBottom else 30.dp
+    val listBottomPad = if (asTopTab) {
+        com.yejing.artvault.ui.component.bottomBarClearance(navBottom) + 40.dp + navBottom
+    } else 30.dp
     val pager = rememberPagerState(initialPage = state.tab) { 3 }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current

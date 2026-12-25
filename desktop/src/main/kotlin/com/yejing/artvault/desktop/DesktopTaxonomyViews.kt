@@ -1,11 +1,9 @@
 package com.yejing.artvault.desktop
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,24 +34,15 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.onPointerEvent
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,27 +50,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.yejing.artvault.ArtKind
+import com.yejing.artvault.GalleryScope
+import com.yejing.artvault.counted
 import com.yejing.artvault.ArtistEntity
 import com.yejing.artvault.ArtistLink
-import com.yejing.artvault.DEFAULT_ROLE_RELATION_LABELS
 import com.yejing.artvault.Filter
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.TagEntity
 import com.yejing.artvault.TagGroup
 import com.yejing.artvault.artistStats
-import com.yejing.artvault.computeCoAppearCounts
 import com.yejing.artvault.countedOnly
 import com.yejing.artvault.groupByInitialJvm
-import com.yejing.artvault.pairKey
 import com.yejing.artvault.shareFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.pow
-import kotlin.math.sin
 
 // ── 世界观与角色管理工作台 ──────────────────────────────────────────────
 
@@ -91,7 +75,9 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
     var newWorldName by remember { mutableStateOf("") }
     var newRoleName by remember { mutableStateOf("") }
     var renamingWorldId by remember { mutableStateOf<String?>(null) }
-    val counted = remember(state.arts) { state.arts.countedOnly() }
+    val rolesToWorks = remember(state.arts) {
+        state.arts.flatMap { art -> art.roleIds.distinct().map { it to art } }.groupBy({ it.first }, { it.second })
+    }
     val petIds = remember(state.tax.roles) { state.tax.roles.filter { it.pet }.mapTo(HashSet()) { it.id } }
 
     val roles = remember(state.tax.roles, activeWorldId, state.dataRevision) {
@@ -115,7 +101,6 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
                 modifier = Modifier.width(86.dp),
                 onCommit = { state.prefs.petLabel = petLabelEdit },
             )
-            DButton("查看角色关系图谱", icon = DI.Graph, onClick = { state.nav = DesktopNav.RoleGraph })
         }
         Spacer(Modifier.height(10.dp))
 
@@ -178,7 +163,7 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
         Spacer(Modifier.height(14.dp))
 
         if (roles.isEmpty()) {
-            DEmptyState("暂无角色", "在上方输入角色名即可新建，点击角色卡片可管理头像裁剪、设定图/服设衣柜与角色关系")
+            DEmptyState("暂无角色", "在上方输入角色名即可新建，点击角色卡片可管理头像裁剪、参考图与服设")
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 270.dp),
@@ -187,8 +172,10 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(roles, key = { it.id }) { role ->
-                    val roleArts = counted.filter { role.id in it.roleIds }
-                    val spend = roleArts.sumOf { it.shareFor(role.id, petIds) }
+                    val roleArts = rolesToWorks[role.id].orEmpty()
+                    val counted = roleArts.filter { it.counted }
+                    val spend = counted.takeIf { !role.pet && it.any { art -> art.priceTotal != null } }
+                        ?.sumOf { it.shareFor(role.id, petIds) }
                     val avatarFile = state.tax.avatarFile(role)
                     val avatarBmp = rememberThumbBitmap(avatarFile)
 
@@ -224,7 +211,12 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
                                     }
                                 }
                                 Text(
-                                    "${state.tax.worldName(role.worldId) ?: "未归入"} · ${roleArts.size} 件 · 分摊 ¥$spend",
+                                    buildList {
+                                        add(state.tax.worldName(role.worldId) ?: "未归入")
+                                        add("${counted.size} 件稿件")
+                                        if (roleArts.size > counted.size) add("副库 ${roleArts.size - counted.size} 件")
+                                        if (!state.hidePrices && spend != null) add("分摊 ¥$spend")
+                                    }.joinToString(" · "),
                                     color = Muted,
                                     fontSize = 11.5.sp,
                                 )
@@ -232,10 +224,10 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DChip("查看稿件", false) {
-                                state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)))
+                            DChip("查看作品", false) {
+                                state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)), initialScope = GalleryScope.All)
                             }
-                            DChip("档案/服设", false) {
+                            DChip("角色档案", false) {
                                 state.activeRoleDetailId = role.id
                             }
                             Spacer(Modifier.weight(1f))
@@ -267,7 +259,7 @@ fun DesktopWorldsRolesView(state: DesktopVaultState) {
     }
 }
 
-// ── 角色档案弹窗（对齐 App 端：头像缩放裁剪 + 设定图/服设衣柜 + 角色关系 + 世界观与改名） ──
+// ── 角色档案弹窗（对齐 App 端：头像缩放裁剪 + 设定图/服设衣柜 + 世界观与改名） ──
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -289,27 +281,12 @@ fun DesktopRoleDetailDialog(
     val avatarFile = remember(role.id, role.avatar, state.dataRevision) { state.tax.avatarFile(role) }
     val avatarBmp = rememberThumbBitmap(avatarFile)
 
-    // 自动聚合并排序该角色的设定图 / 公式立绘（角色衣柜，与 App RoleScreen 口径一致）
     val outfitSheets = remember(state.arts, roleId) {
-        val refLabels = setOf("设定图", "公式立绘")
-        val artCounts = HashMap<String, Int>()
-        val totalCounts = HashMap<String, Int>()
-        state.arts.forEach { src ->
-            src.links.forEach { l ->
-                if (l.label in refLabels) {
-                    totalCounts[l.targetId] = (totalCounts[l.targetId] ?: 0) + 1
-                    if (src.kind == ArtKind.Artwork) {
-                        artCounts[l.targetId] = (artCounts[l.targetId] ?: 0) + 1
-                    }
-                }
-            }
-        }
-        state.arts.filter { a -> roleId in a.roleIds && (totalCounts[a.id] ?: 0) > 0 }
-            .sortedByDescending { totalCounts[it.id] ?: 0 }
-            .map { sheet -> Triple(sheet, artCounts[sheet.id] ?: 0, totalCounts[sheet.id] ?: 0) }
+        state.arts.filter { roleId in it.roleIds && it.isReference(state.references.keys) }
+            .sortedWith(compareByDescending<com.yejing.artvault.Art> { it.reference }
+                .thenByDescending { state.references[it.id]?.totalCount ?: 0 }
+                .thenByDescending { it.receivedAt.orEmpty() })
     }
-
-    val rels = remember(state.tax.relations, roleId, state.dataRevision) { state.tax.relationsOf(roleId) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -320,8 +297,8 @@ fun DesktopRoleDetailDialog(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("角色档案 · ${role.name}", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                DButton("在画布查看全部稿件", primary = true, onClick = {
-                    state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)))
+                DButton("查看全部作品", primary = true, onClick = {
+                    state.openNewGalleryTab(initialFilter = Filter(roleIds = setOf(role.id)), initialScope = GalleryScope.All)
                     onDismiss()
                 })
                 Spacer(Modifier.width(8.dp))
@@ -459,12 +436,17 @@ fun DesktopRoleDetailDialog(
                 }
 
                 // 角色衣柜：设定图 / 服设母图展柜
-                DSectionLabel("设定图 / 服设衣柜 (${outfitSheets.size})")
+                DSectionLabel("参考与设定 (${outfitSheets.size})")
                 if (outfitSheets.isEmpty()) {
-                    Text("将普通稿件关联到某张设定图（标签填「设定图」或「公式立绘」）后，会自动汇总在此作为服设衣柜。", color = Muted, fontSize = 11.5.sp)
+                    Text("含这位角色的作品，标成常用参考或被关联为「设定图」「公式立绘」「服设」后会出现在这里。", color = Muted, fontSize = 11.5.sp)
                 } else {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(outfitSheets, key = { it.first.id }) { (sheet, artCnt, totalCnt) ->
+                        items(outfitSheets, key = { it.id }) { sheet ->
+                            val stat = state.references[sheet.id]
+                            val badge = listOfNotNull(
+                                "常用".takeIf { sheet.reference },
+                                stat?.let { if (it.artCount > 0) "${it.artCount} 稿" else "${it.totalCount} 联" },
+                            ).joinToString(" · ")
                             val pv = sheet.primary
                             val tf = pv?.let { state.lib?.thumb(it)?.takeIf { f -> f.isFile } ?: state.lib?.blob(it) }
                             val tbmp = rememberThumbBitmap(tf)
@@ -474,12 +456,7 @@ fun DesktopRoleDetailDialog(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(CHigh)
                                     .clickable {
-                                        state.nav = DesktopNav.Gallery
-                                        if (state.isMultiSelectLocked) {
-                                            state.toggleSelectSingle(sheet.id)
-                                        } else {
-                                            state.focusArtIfUnlocked(sheet.id)
-                                        }
+                                        state.openLightbox(sheet.id, order = outfitSheets)
                                         onDismiss()
                                     }
                                     .padding(6.dp),
@@ -492,251 +469,19 @@ fun DesktopRoleDetailDialog(
                                 Spacer(Modifier.height(4.dp))
                                 Text(sheet.title.ifBlank { "未命名服设" }, color = Paper, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("关联 $artCnt 稿", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                                    Text(badge, color = if (sheet.reference) Mint else Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
                                     Text(
                                         "📌贴图",
                                         color = Accent,
                                         fontSize = 10.sp,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .clickable { state.pinArtWindow(sheet.id, 0) }
+                                            .clickable { state.pinArtWindow(sheet.id, sheet.versionPosition(null)) }
                                             .padding(horizontal = 3.dp, vertical = 1.dp),
                                     )
                                 }
                             }
                         }
-                    }
-                }
-
-                // 角色关系
-                DSectionLabel("角色关系 (${rels.size})")
-                if (rels.isEmpty()) {
-                    Text("暂无角色关系，可前往「角色关系图谱」可视化连线。", color = Muted, fontSize = 11.5.sp)
-                } else {
-                    rels.forEach { rel ->
-                        val otherId = if (rel.fromId == role.id) rel.toId else rel.fromId
-                        val otherName = state.tax.roleName(otherId) ?: "未知"
-                        val desc = if (!rel.directed) {
-                            "与「$otherName」互为 ${rel.label}"
-                        } else if (rel.fromId == role.id) {
-                            "是「$otherName」的 ${rel.label}"
-                        } else {
-                            "「$otherName」是其 ${rel.label}"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(CHigh)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(desc, color = Paper, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            DChip("切换角色", false) { state.activeRoleDetailId = otherId }
-                            Spacer(Modifier.width(6.dp))
-                            DIconButton(DI.Trash, tint = Warn, size = 22.dp, iconSize = 12.dp, onClick = {
-                                state.runEntityAction("删除角色关系") { state.tax.deleteRelation(rel.id) }
-                            })
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ── 角色关系图谱（可缩放/拖拽节点的大屏画布） ─────────────────────────
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-fun DesktopRoleGraphView(state: DesktopVaultState) {
-    val roles = state.tax.roles
-    val relations = state.tax.relations
-    val coCounts = remember(state.arts) { computeCoAppearCounts(state.arts) }
-
-    var scale by remember { mutableFloatStateOf(1f) }
-    var pan by remember { mutableStateOf(Offset.Zero) }
-    var selectedRoleId by remember { mutableStateOf<String?>(null) }
-
-    val nodePos = remember(roles.map { it.id }) {
-        mutableStateMapOf<String, Offset>().apply {
-            val n = roles.size.coerceAtLeast(1)
-            val radius = (180f + n * 10f).coerceAtMost(380f)
-            roles.forEachIndexed { i, r ->
-                val angle = (2.0 * PI * i / n) - PI / 2.0
-                put(r.id, Offset((cos(angle) * radius).toFloat(), (sin(angle) * radius).toFloat()))
-            }
-        }
-    }
-
-    var fromId by remember { mutableStateOf(roles.firstOrNull()?.id.orEmpty()) }
-    var toId by remember { mutableStateOf(roles.getOrNull(1)?.id.orEmpty()) }
-    var relLabel by remember { mutableStateOf("CP") }
-    var relDirected by remember { mutableStateOf(false) }
-
-    Row(Modifier.fillMaxSize().background(Ink)) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxSize()
-                .clipToBounds()
-                .onPointerEvent(PointerEventType.Scroll) { ev ->
-                    val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                    if (dy != 0f) scale = (scale * 1.12f.pow(-dy)).coerceIn(0.4f, 3f)
-                }
-                .pointerInput(roles.size) {
-                    var draggingId: String? = null
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val worldPt = (start - center - pan) / scale
-                            draggingId = nodePos.entries.firstOrNull { (_, p) ->
-                                hypot((p.x - worldPt.x).toDouble(), (p.y - worldPt.y).toDouble()) <= 34.0
-                            }?.key
-                            if (draggingId != null) selectedRoleId = draggingId
-                        },
-                        onDragEnd = { draggingId = null },
-                        onDragCancel = { draggingId = null },
-                        onDrag = { change, drag ->
-                            change.consume()
-                            val id = draggingId
-                            if (id != null) {
-                                val cur = nodePos[id] ?: Offset.Zero
-                                nodePos[id] = cur + (drag / scale)
-                            } else {
-                                pan += drag
-                            }
-                        },
-                    )
-                },
-        ) {
-            val edgeColor = Outline
-            val accentColor = Accent
-            val nodeFill = CardBg
-            val nodeHighlight = AccentC
-
-            Canvas(Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                fun toScreen(p: Offset) = center + pan + p * scale
-
-                relations.forEach { rel ->
-                    val p1 = nodePos[rel.fromId]?.let(::toScreen) ?: return@forEach
-                    val p2 = nodePos[rel.toId]?.let(::toScreen) ?: return@forEach
-                    val active = selectedRoleId == null || selectedRoleId == rel.fromId || selectedRoleId == rel.toId
-                    val col = if (active) accentColor else edgeColor.copy(alpha = 0.4f)
-                    val effect = if (rel.lineStyle == "dashed") PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null
-                    drawLine(col, p1, p2, strokeWidth = (if (active) 2.2f else 1.2f) * scale, pathEffect = effect)
-                }
-
-                roles.forEach { r ->
-                    val sp = nodePos[r.id]?.let(::toScreen) ?: return@forEach
-                    val isSel = r.id == selectedRoleId
-                    drawCircle(if (isSel) nodeHighlight else nodeFill, radius = 26f * scale, center = sp)
-                    drawCircle(
-                        color = if (isSel) accentColor else edgeColor,
-                        radius = 26f * scale,
-                        center = sp,
-                        style = Stroke(width = (if (isSel) 2.5f else 1.5f) * scale),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("角色关系图谱（滚轮缩放 · 拖拽画布或节点）", color = OnMid, fontSize = 12.5.sp)
-                DButton("复位视图", onClick = { scale = 1f; pan = Offset.Zero })
-            }
-
-            selectedRoleId?.let { rid ->
-                val role = roles.firstOrNull { it.id == rid }
-                if (role != null) {
-                    val rels = state.tax.relationsOf(rid)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(14.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(CardBg)
-                            .border(1.dp, Outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(role.name, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${rels.size} 条关系", color = Muted, fontSize = 12.sp)
-                        DChip("角色档案", false) { state.activeRoleDetailId = rid }
-                        DChip("看该角色稿件", true) {
-                            state.filter = Filter(roleIds = setOf(rid))
-                            state.nav = DesktopNav.Gallery
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .width(310.dp)
-                .fillMaxSize()
-                .background(CardBg)
-                .border(1.dp, OutlineSoft)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("关系边管理 (${relations.size})", color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            if (roles.size >= 2) {
-                DSectionLabel("新建关系")
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DTextField(relLabel, { relLabel = it }, "关系名", modifier = Modifier.weight(1f))
-                    DChip(if (relDirected) "主从有向" else "互为无向", relDirected) { relDirected = !relDirected }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DEFAULT_ROLE_RELATION_LABELS.take(4).forEach { lbl ->
-                        DChip(lbl, relLabel == lbl) { relLabel = lbl }
-                    }
-                }
-                Text("角色 A：${state.tax.roleName(fromId) ?: "未选"}", color = OnMid, fontSize = 11.5.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    items(roles, key = { "fa_${it.id}" }) { r -> DChip(r.name, fromId == r.id) { fromId = r.id } }
-                }
-                Text("角色 B：${state.tax.roleName(toId) ?: "未选"}", color = OnMid, fontSize = 11.5.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                    items(roles, key = { "tb_${it.id}" }) { r -> DChip(r.name, toId == r.id) { toId = r.id } }
-                }
-                DButton("+ 添加关系", primary = true, modifier = Modifier.fillMaxWidth(), onClick = {
-                    if (fromId.isNotBlank() && toId.isNotBlank() && fromId != toId && relLabel.isNotBlank()) {
-                        state.runEntityAction("添加角色关系") {
-                            state.tax.addRelation(fromId, toId, relLabel, directed = relDirected)
-                        }
-                    }
-                })
-            }
-
-            DSectionLabel("已有关系")
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(relations, key = { it.id }) { rel ->
-                    val a = state.tax.roleName(rel.fromId) ?: "?"
-                    val b = state.tax.roleName(rel.toId) ?: "?"
-                    val co = coCounts[pairKey(rel.fromId, rel.toId)] ?: 0
-                    val title = if (rel.directed) "$a 是 $b 的 ${rel.label}" else "$a 与 $b 互为 ${rel.label}"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(CHigh)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(title, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Text("同框 $co 件", color = Muted, fontSize = 11.sp)
-                        }
-                        DIconButton(DI.Trash, tint = Warn, size = 24.dp, iconSize = 13.dp, onClick = {
-                            state.runEntityAction("删除角色关系") { state.tax.deleteRelation(rel.id) }
-                        })
                     }
                 }
             }
@@ -753,12 +498,18 @@ fun DesktopArtistsView(state: DesktopVaultState) {
     var renaming by remember { mutableStateOf<ArtistEntity?>(null) }
     var merging by remember { mutableStateOf<ArtistEntity?>(null) }
 
-    val stats = remember(state.arts, state.artists.all, state.dataRevision) {
+    var ordinaryOnly by remember { mutableStateOf(false) }
+    val sideCounts = remember(state.arts) {
+        state.arts.asSequence().filterNot { it.counted }.flatMap { it.allArtistIds }.groupingBy { it }.eachCount()
+    }
+    val stats = remember(state.arts, state.artists.all, state.dataRevision, ordinaryOnly, state.hidePrices) {
         val byId = artistStats(state.arts.countedOnly(), state.artists).associateBy { it.id }
         state.artists.all.map { e ->
             val st = byId[e.id]
-            Triple(e, st?.count ?: 0, st?.spend ?: 0L)
-        }.sortedWith(compareByDescending<Triple<ArtistEntity, Int, Long>> { it.second }.thenByDescending { it.third })
+            val count = (st?.count ?: 0) + if (ordinaryOnly) 0 else sideCounts[e.id] ?: 0
+            Triple(e, count, st?.takeIf { it.pricedCount > 0 }?.spend)
+        }.sortedWith(compareByDescending<Triple<ArtistEntity, Int, Long?>> { it.second }
+            .thenByDescending { if (state.hidePrices) null else it.third }.thenBy { it.first.name })
     }
     val filtered = remember(stats, query) {
         val q = query.trim().lowercase()
@@ -789,6 +540,12 @@ fun DesktopArtistsView(state: DesktopVaultState) {
             })
         }
         Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DChip("全部作品", !ordinaryOnly) { ordinaryOnly = false }
+            DChip("不含副库", ordinaryOnly) { ordinaryOnly = true }
+            Text("仅普通稿件计入支出", color = Muted, fontSize = 11.5.sp)
+        }
+        Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(filtered, key = { it.first.id }) { (artist, count, spend) ->
                 var homeEdit by remember(artist.id, artist.homepage) { mutableStateOf(artist.homepage.orEmpty()) }
@@ -805,7 +562,13 @@ fun DesktopArtistsView(state: DesktopVaultState) {
                     Column(Modifier.width(210.dp)) {
                         Text(artist.name, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         val aliasStr = if (artist.aliases.isNotEmpty()) " · 曾用名：${artist.aliases.joinToString("/")}" else ""
-                        Text("$count 件 · ${if (state.hidePrices) "¥****" else "¥$spend"}$aliasStr", color = Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val subCount = sideCounts[artist.id] ?: 0
+                        Text(buildString {
+                            append("$count 件")
+                            if (!ordinaryOnly && subCount > 0) append("（含副库 $subCount）")
+                            if (!state.hidePrices && spend != null) append(" · ¥$spend")
+                            append(aliasStr)
+                        }, color = Muted, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     DTextField(
                         value = homeEdit,
@@ -825,7 +588,10 @@ fun DesktopArtistsView(state: DesktopVaultState) {
                         })
                     }
                     DChip("看作品", false) {
-                        state.openNewGalleryTab(initialFilter = Filter(artistId = artist.id))
+                        state.openNewGalleryTab(
+                            initialFilter = Filter(artistId = artist.id).chooseKind(if (ordinaryOnly) KindFilter.Artwork else null),
+                            initialScope = GalleryScope.All,
+                        )
                     }
                     DChip(if (artist.aliases.isEmpty()) "名称/别名" else "别名 (${artist.aliases.size})", false) { renaming = artist }
                     if (state.artists.all.size > 1) {
@@ -987,7 +753,7 @@ fun DesktopTagsView(state: DesktopVaultState) {
                             Text(title, color = if (grp == null) Muted else Accent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(6.dp))
                             Text("${list.size} 个", color = Muted, fontSize = 11.5.sp)
-                            if (isRealGroup && grp != null && grp.roleIds.isNotEmpty()) {
+                            if (isRealGroup && grp.roleIds.isNotEmpty()) {
                                 val rNames = grp.roleIds.mapNotNull { state.tax.roleName(it) }
                                 val scopeTxt = rNames.joinToString("·").ifBlank { "${grp.roleIds.size}个角色" }
                                 Spacer(Modifier.width(8.dp))
@@ -1002,7 +768,7 @@ fun DesktopTagsView(state: DesktopVaultState) {
                                 )
                             }
                         }
-                        if (isRealGroup && grp != null) {
+                        if (isRealGroup) {
                             val gIdx = state.tags.groups.indexOfFirst { it.id == grp.id }
                             if (gIdx > 0) {
                                 DChip("↑", false) {
@@ -1140,147 +906,121 @@ fun DesktopTagsView(state: DesktopVaultState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopFoldersView(state: DesktopVaultState) {
-    var newFolder by remember { mutableStateOf("") }
-    var newNonArt by remember { mutableStateOf("") }
+    val tab = state.activeTab
+    val sub = tab.subLibraryFolders
+    val book = state.folders
+    val entries = if (sub) book.nonArtFolders else book.artworkFolders
+    val kind = if (sub) ArtKind.NonArt else ArtKind.Artwork
+    var query by remember(sub) { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
     var renamingId by remember { mutableStateOf<String?>(null) }
-    val counts = remember(state.arts) {
-        state.arts.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+    val contents = remember(state.arts, kind) {
+        state.arts.filter { it.kind == kind }
+            .sortedByDescending { com.yejing.artvault.Dates.sortKey(it.receivedAt) }
+            .groupBy { it.folderId }
     }
-
-    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp).verticalScroll(rememberScrollState())) {
-        Text("归档文件夹与非稿件分类", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(14.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("普通稿件归档 (${state.folders.artworkFolders.size})", color = OnMid, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            DTextField(newFolder, { newFolder = it }, "新归档文件夹名", modifier = Modifier.width(180.dp))
-            DButton("+ 新建", primary = true, onClick = {
-                val n = newFolder.trim()
-                if (n.isNotEmpty()) {
-                    state.runEntityAction("新建归档「$n」") { state.folders.ensure(n) }
-                    newFolder = ""
-                }
-            })
-        }
-        Spacer(Modifier.height(8.dp))
-        val artList = state.folders.artworkFolders
-        artList.forEachIndexed { idx, f ->
-            FolderRow(
-                name = f.name,
-                count = counts[f.id] ?: 0,
-                canModify = f.canModify,
-                canUp = idx > 0,
-                canDown = idx < artList.lastIndex,
-                onOpen = {
-                    state.openNewGalleryTab(initialFilter = Filter(folderId = f.id))
-                },
-                onRename = { renamingId = f.id },
-                onUp = {
-                    val ids = artList.map { it.id }.toMutableList().apply { add(idx - 1, removeAt(idx)) }
-                    state.runEntityAction("调整归档顺序") { state.folders.reorder(ids) }
-                },
-                onDown = {
-                    val ids = artList.map { it.id }.toMutableList().apply { add(idx + 1, removeAt(idx)) }
-                    state.runEntityAction("调整归档顺序") { state.folders.reorder(ids) }
-                },
-                onDelete = { state.deleteFolder(f.id) },
-            )
-        }
-
-        Spacer(Modifier.height(20.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("非稿件二级分类 (${state.folders.nonArtFolders.size})", color = OnMid, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            DTextField(newNonArt, { newNonArt = it }, "新非稿件分类名", modifier = Modifier.width(180.dp))
-            DButton("+ 新建", onClick = {
-                val n = newNonArt.trim()
-                if (n.isNotEmpty()) {
-                    state.runEntityAction("新建非稿件分类「$n」") { state.folders.ensureNonArt(n) }
-                    newNonArt = ""
-                }
-            })
-        }
-        Spacer(Modifier.height(8.dp))
-        val nonArtList = state.folders.nonArtFolders
-        nonArtList.forEachIndexed { idx, f ->
-            FolderRow(
-                name = f.name + if (f.isBuiltinNonArt) "（内置）" else "",
-                count = counts[f.id] ?: 0,
-                canModify = f.canModify,
-                canUp = idx > 0,
-                canDown = idx < nonArtList.lastIndex,
-                onOpen = {
-                    state.openNewGalleryTab(initialFilter = Filter(folderId = f.id, kind = KindFilter.NonArt))
-                },
-                onRename = { renamingId = f.id },
-                onUp = {
-                    val ids = nonArtList.map { it.id }.toMutableList().apply { add(idx - 1, removeAt(idx)) }
-                    state.runEntityAction("调整分类顺序") { state.folders.reorderNonArt(ids) }
-                },
-                onDown = {
-                    val ids = nonArtList.map { it.id }.toMutableList().apply { add(idx + 1, removeAt(idx)) }
-                    state.runEntityAction("调整分类顺序") { state.folders.reorderNonArt(ids) }
-                },
-                onDelete = { state.deleteFolder(f.id) },
-            )
+    fun move(index: Int, delta: Int) {
+        val ids = entries.map { it.id }.toMutableList().apply { add(index + delta, removeAt(index)) }
+        state.runEntityAction("调整文件夹顺序") {
+            if (sub) book.reorderNonArt(ids) else book.reorder(ids)
         }
     }
-
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(sub, query) { grid.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("文件夹", color = Paper, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp, end = 8.dp))
+            GlassSegmented(listOf("稿库  ${book.artworkFolders.size}", "副库  ${book.nonArtFolders.size}"),
+                if (sub) 1 else 0, { tab.subLibraryFolders = it == 1 }, Modifier.width(212.dp))
+            DTextField(query, { query = it }, "搜索文件夹", modifier = Modifier.width(196.dp))
+            DButton("新建文件夹", { creating = true }, primary = true, icon = DI.Plus)
+        }
+        val filtered = entries.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        val showUnsorted = "未分类".contains(query.trim())
+        if (filtered.isEmpty() && !showUnsorted) {
+            DEmptyState("没有匹配的文件夹")
+        } else Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(246.dp), state = grid,
+                modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 20.dp),
+            ) {
+                items(filtered, key = { it.id }) { folder ->
+                    val index = entries.indexOf(folder)
+                    FolderTile(state, folder.name, contents[folder.id].orEmpty(), folder.isBuiltinNonArt,
+                        onOpen = { state.focusFolder(folder.id, sub, newTab = true) }) {
+                        if (query.isBlank()) {
+                            if (index > 0) DChip("↑") { move(index, -1) }
+                            if (index < entries.lastIndex) DChip("↓") { move(index, 1) }
+                        }
+                        if (folder.canModify) {
+                            DChip("改名") { renamingId = folder.id }
+                            DIconButton(DI.Trash, tint = Warn, size = 26.dp, iconSize = 14.dp, onClick = { state.deleteFolder(folder.id) })
+                        }
+                    }
+                }
+                if (showUnsorted) item(key = "unfiled") {
+                    FolderTile(state, "未分类", contents[null].orEmpty(), false,
+                        onOpen = { state.focusFolder(com.yejing.artvault.UNSORTED_FOLDER, sub, newTab = true) }) { }
+                }
+            }
+            DVerticalScrollbar(grid, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+        }
+    }
+    if (creating) {
+        SimpleTextDialog(if (sub) "新建副库文件夹" else "新建稿库文件夹", "", { creating = false }) { name ->
+            state.runEntityAction("新建文件夹「$name」", onSuccess = { creating = false; query = "" }) {
+                if (sub) book.ensureNonArt(name) else book.ensure(name)
+            }
+        }
+    }
     renamingId?.let { fid ->
-        val fld = state.folders.byId(fid)
-        if (fld != null) {
-            SimpleTextDialog(
-                title = "重命名分类",
-                initial = fld.name,
-                onDismiss = { renamingId = null },
-                onConfirm = { next ->
-                    state.runEntityAction("重命名分类") { state.folders.rename(fid, next) }
-                    renamingId = null
-                },
-            )
-        } else {
-            renamingId = null
+        book.byId(fid)?.let { folder ->
+            SimpleTextDialog("重命名文件夹", folder.name, { renamingId = null }) { next ->
+                state.runEntityAction("重命名文件夹", onSuccess = { renamingId = null }) { book.rename(fid, next) }
+            }
         }
     }
 }
 
 @Composable
-private fun FolderRow(
+private fun FolderTile(
+    state: DesktopVaultState,
     name: String,
-    count: Int,
-    canModify: Boolean,
-    canUp: Boolean,
-    canDown: Boolean,
+    works: List<com.yejing.artvault.Art>,
+    builtIn: Boolean,
     onOpen: () -> Unit,
-    onRename: () -> Unit,
-    onUp: () -> Unit,
-    onDown: () -> Unit,
-    onDelete: () -> Unit,
+    actions: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(CardBg)
-            .border(1.dp, OutlineSoft, RoundedCornerShape(10.dp))
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DIcon(DI.Folder, Accent, size = 16.dp)
-        Spacer(Modifier.width(4.dp))
-        Text(name, color = Paper, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Text("$count 件", color = Muted, fontSize = 12.sp)
-        if (canUp) DChip("↑", false, onClick = onUp)
-        if (canDown) DChip("↓", false, onClick = onDown)
-        if (canModify) {
-            DChip("改名", false, onClick = onRename)
-            DIconButton(DI.Trash, tint = Warn, size = 26.dp, iconSize = 14.dp, onClick = onDelete)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(CardBg)
+        .border(1.dp, OutlineSoft, RoundedCornerShape(13.dp)).clickable(onClick = onOpen).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().height(122.dp).clip(RoundedCornerShape(9.dp)).background(CHigh),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (works.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                DIcon(DI.Folder, Muted, size = 32.dp)
+            }
+            works.take(3).forEach { work ->
+                val bitmap = rememberThumbBitmap(work.primary?.let { state.lib?.thumb(it) })
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (bitmap != null) Image(bitmap, work.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else DIcon(DI.Grid, Muted, size = 18.dp)
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(name, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (builtIn) Text("内置", color = Muted, fontSize = 11.sp)
+            DIcon(DI.ChevronRight, Muted, size = 14.dp)
+        }
+        Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("${works.size} 件", color = OnMid, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            actions()
         }
     }
 }

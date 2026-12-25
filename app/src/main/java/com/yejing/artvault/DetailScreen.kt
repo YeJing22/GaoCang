@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -539,6 +542,12 @@ internal fun DetailScreen(
         // 底衬是 Ink 渐变 —— 压在浅色作品图上也能读；滚动内容底部多留的空间见 DetailArtPage。
         // 全屏看图时整条隐藏：那时用户在看图，不该有按钮。
         if (viewing == null) {
+            val detailNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val detailBottomGap = when {
+                detailNavBottom >= 32.dp -> 4.dp
+                detailNavBottom > 0.dp -> 6.dp
+                else -> 12.dp
+            }
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -551,7 +560,7 @@ internal fun DetailScreen(
                         )
                     )
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = detailBottomGap),
             ) {
                 val cur = arts.getOrNull(pager.currentPage)
                 val multiVer = (cur?.versions?.size ?: 0) > 1
@@ -559,7 +568,7 @@ internal fun DetailScreen(
                     when {
                         // 1. 平时浏览态：清爽三键（只管整件稿子）
                         !versionMode -> {
-                            val gaps = cur?.pendingGaps(queueGaps).orEmpty()
+                            val gaps = cur?.pendingGaps(queueGaps, cur.kind).orEmpty()
                             var chooseGap by remember(cur?.id) { mutableStateOf(false) }
                             if (chooseGap && cur != null) {
                                 GapActions(gaps, { chooseGap = false }, { chooseGap = false; onEdit(cur) }) {
@@ -599,13 +608,13 @@ internal fun DetailScreen(
                             var more by remember { mutableStateOf(false) }
                             Box(Modifier.weight(1f)) {
                                 DetailBarBtn(text = "更多", enabled = target != null, modifier = Modifier.fillMaxWidth()) { more = true }
-                                androidx.compose.material3.DropdownMenu(expanded = more, onDismissRequest = { more = false }, containerColor = CardBg) {
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text("追加版本", color = Paper) },
+                                AppDropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                    AppDropdownMenuItem(
+                                        text = { Text("追加版本", style = T.bodySm, color = Paper) },
                                         onClick = { more = false; target?.let { onAddVersion(it.id) } },
                                     )
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text("整件移入回收站", color = Warn) },
+                                    AppDropdownMenuItem(
+                                        text = { Text("整件移入回收站", style = T.bodySm, color = Warn) },
                                         onClick = { more = false; target?.let(onDelete) },
                                     )
                                 }

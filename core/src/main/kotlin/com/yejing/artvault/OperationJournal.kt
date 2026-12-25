@@ -52,6 +52,7 @@ object OperationJournal {
         val changes = linkedMapOf<String, FileChange>()
         val reload = linkedMapOf<Any, () -> Unit>()
         var failed = false
+        var rollbackOnly = false
     }
     private val recording = ThreadLocal<Recording?>()
 
@@ -87,7 +88,7 @@ object OperationJournal {
                     withContext(Dispatchers.IO) {
                         synchronized(ArtworkCommands.mutationLock) {
                             check(!op.failed) { "未能保存恢复记录，本次修改已停止" }
-                            if (result is Boolean && !result) rollbackSteps(op)
+                            if (op.rollbackOnly || (result is Boolean && !result)) rollbackSteps(op)
                             else commitJournal(op)
                         }
                     }
@@ -107,6 +108,11 @@ object OperationJournal {
                 }
             }
         }
+    }
+
+    /** 命令可以返回具体失败原因，同时要求撤销本次创建的实体。零引用删除仍是合法成功。 */
+    internal fun requestRollback() {
+        checkNotNull(recording.get()).rollbackOnly = true
     }
 
     internal fun isRecording() = recording.get() != null

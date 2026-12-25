@@ -202,12 +202,11 @@ private fun RowMoreMenu(
         ) {
             GIcon(GI.More, Muted, size = 16.dp)
         }
-        DropdownMenu(
+        AppDropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            containerColor = CHigh,
         ) {
-            DropdownMenuItem(
+            AppDropdownMenuItem(
                 text = { Text("重命名", style = T.bodySm, color = Paper) },
                 onClick = {
                     open = false
@@ -215,7 +214,7 @@ private fun RowMoreMenu(
                 },
             )
             if (onMoveGroup != null) {
-                DropdownMenuItem(
+                AppDropdownMenuItem(
                     text = { Text("移至分组", style = T.bodySm, color = Paper) },
                     onClick = {
                         open = false
@@ -223,7 +222,7 @@ private fun RowMoreMenu(
                     },
                 )
             }
-            DropdownMenuItem(
+            AppDropdownMenuItem(
                 text = {
                     Text(
                         "合并其他",
@@ -237,7 +236,7 @@ private fun RowMoreMenu(
                     onMerge()
                 },
             )
-            DropdownMenuItem(
+            AppDropdownMenuItem(
                 text = { Text("删除", style = T.bodySm, color = Warn) },
                 onClick = {
                     open = false

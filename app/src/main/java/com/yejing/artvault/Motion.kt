@@ -20,20 +20,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,8 +62,10 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -72,10 +80,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.yejing.artvault.ui.component.SheetGrip
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1345,5 +1359,185 @@ fun AppFloatVisibility(
         },
     ) {
         content()
+    }
+}
+
+private class DropdownPlacementState {
+    var upward: Boolean = false
+    var alignEnd: Boolean = true
+}
+
+private val LocalDropdownMenuActive = compositionLocalOf { true }
+
+/**
+ * 全局统一风格的轻微弹出菜单（替代原生 `DropdownMenu`）：
+ * - 全程在 [FixedMotionScale] 下运行，系统关闭过渡动画时仍具备跟手的轻弹缩放与柔顺收回；
+ * - 按锚点在屏幕中的实际位置自动决定向上/向下展开与左/右对齐，缩放原点精准落在弹出角上；
+ * - 统一 `CardBg` 底色 + `OutlineSoft` 细边 + `16dp` 圆角 + 防裁切柔和阴影。
+ */
+@Composable
+fun AppDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = CardBg,
+    borderColor: Color = OutlineSoft,
+    shape: RoundedCornerShape = RoundedCornerShape(16.dp),
+    minWidth: Dp = 148.dp,
+    maxWidth: Dp = 264.dp,
+    maxHeight: Dp = 360.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var mounted by remember { mutableStateOf(expanded) }
+    val anim = remember { FloatAnimatable(0f) }
+    val placement = remember { DropdownPlacementState() }
+    val density = LocalDensity.current
+
+    val isShowing = expanded || mounted
+    val frameP = when {
+        !mounted && expanded -> 0f
+        else -> anim.value
+    }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            mounted = true
+            withContext(FixedMotionScale) {
+                anim.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 560f))
+            }
+        } else if (mounted) {
+            withContext(FixedMotionScale) {
+                anim.animateTo(0f, tween(125, easing = FastOutSlowInEasing))
+            }
+            mounted = false
+        }
+    }
+
+    if (!isShowing) return
+
+    val positionProvider = remember(density) {
+        val gapPx = with(density) { 4.dp.roundToPx() }
+        val shadowPadPx = with(density) { 8.dp.roundToPx() }
+        val edgePx = with(density) { 4.dp.roundToPx() }
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val spaceBelow = windowSize.height - edgePx - (anchorBounds.bottom + gapPx - shadowPadPx)
+                val spaceAbove = (anchorBounds.top - gapPx + shadowPadPx) - edgePx
+                val upward = spaceBelow < popupContentSize.height && spaceAbove > spaceBelow
+                val rawY = if (upward) {
+                    anchorBounds.top - gapPx + shadowPadPx - popupContentSize.height
+                } else {
+                    anchorBounds.bottom + gapPx - shadowPadPx
+                }
+                val maxY = (windowSize.height - edgePx - popupContentSize.height).coerceAtLeast(edgePx)
+                val y = rawY.coerceIn(edgePx, maxY)
+
+                val alignEnd = (anchorBounds.left + anchorBounds.right) >= windowSize.width
+                val rawX = if (alignEnd) {
+                    anchorBounds.right + shadowPadPx - popupContentSize.width
+                } else {
+                    anchorBounds.left - shadowPadPx
+                }
+                val maxX = (windowSize.width - edgePx - popupContentSize.width).coerceAtLeast(edgePx)
+                val x = rawX.coerceIn(edgePx, maxX)
+
+                placement.upward = upward
+                placement.alignEnd = alignEnd
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = { if (expanded) onDismissRequest() },
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+        ),
+    ) {
+        val p = frameP.coerceIn(0f, 1.15f)
+        val alphaP = (p * 1.45f).coerceIn(0f, 1f)
+        val scale = 0.90f + 0.10f * p
+        val upShiftPx = with(density) { 9.dp.toPx() }
+        val downShiftPx = with(density) { 7.dp.toPx() }
+        Box(
+            Modifier
+                .padding(8.dp)
+                .graphicsLayer {
+                    alpha = alphaP
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - p) * if (placement.upward) upShiftPx else -downShiftPx
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (placement.alignEnd) 0.92f else 0.08f,
+                        pivotFractionY = if (placement.upward) 1f else 0f,
+                    )
+                },
+        ) {
+            CompositionLocalProvider(LocalDropdownMenuActive provides expanded) {
+                Column(
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .widthIn(min = minWidth, max = maxWidth)
+                        .heightIn(max = maxHeight)
+                        .then(modifier)
+                        .shadow(
+                            elevation = 10.dp,
+                            shape = shape,
+                            ambientColor = Color.Black.copy(alpha = 0.18f),
+                            spotColor = Color.Black.copy(alpha = 0.24f),
+                        )
+                        .clip(shape)
+                        .background(containerColor)
+                        .border(0.9.dp, borderColor, shape)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 5.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/** 与 [AppDropdownMenu] 配套的菜单项，统一高度、内边距、图标间距与退场防连点保护。 */
+@Composable
+fun AppDropdownMenuItem(
+    text: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+) {
+    val interactive = LocalDropdownMenuActive.current && enabled
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 5.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = interactive, onClick = onClick)
+            .padding(contentPadding)
+            .heightIn(min = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leadingIcon != null) {
+            leadingIcon()
+            Spacer(Modifier.width(10.dp))
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            text()
+        }
+        if (trailingIcon != null) {
+            Spacer(Modifier.width(10.dp))
+            trailingIcon()
+        }
     }
 }

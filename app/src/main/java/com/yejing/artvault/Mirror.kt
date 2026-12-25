@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
@@ -537,9 +538,9 @@ object Mirror {
     suspend fun dryRun(
         root: File,
         lib: Library,
-        arts: List<Art>,
-        tax: Taxonomy,
-        folders: FolderBook,
+        arts: List<Art>? = null,
+        tax: Taxonomy? = null,
+        folders: FolderBook? = null,
         fields: List<NameField> = DEFAULT_FIELDS,
         policies: Map<String, MirrorFolderPolicy> = emptyMap(),
         autoCleanExtra: Boolean = false,
@@ -549,9 +550,13 @@ object Mirror {
     ): DryRunReport = withContext(Dispatchers.IO) {
         val saved = AlbumManifest.load(root)
         val checked = albumSources(root)
-        check(checked.arts.associateBy { it.id } == arts.associateBy { it.id } &&
-            checked.tax.roles == tax.roles && checked.folders.all == folders.all) { "来源已变化，请重新预览" }
-        val items = planWithPolicies(root, lib, checked.arts, checked.tax, checked.folders, fields, policies)
+        if (arts != null) check(checked.arts.associateBy { it.id } == arts.associateBy { it.id }) { "来源已变化，请重新预览" }
+        if (tax != null) check(checked.tax.roles == tax.roles) { "来源已变化，请重新预览" }
+        if (folders != null) check(checked.folders.all == folders.all) { "来源已变化，请重新预览" }
+        val activeArts = checked.arts
+        val activeTax = checked.tax
+        val activeFolders = checked.folders
+        val items = planWithPolicies(root, lib, activeArts, activeTax, activeFolders, fields, policies)
         check(items.all { it.src.isFile }) { "存在未同步的原图，暂时无法同步相册" }
         check(items.map { it.key }.distinct().size == items.size) { "存在重复版本 ID，请先体检" }
         val toAdd = ArrayList<String>()
@@ -564,6 +569,7 @@ object Mirror {
         val remByDir = HashMap<String, Int>()
 
         for ((idx, item) in items.withIndex()) {
+            ensureActive()
             if (shouldStop()) break
             val dirName = dirOfRel(item.rel)
             val dst = File(root, item.rel)
@@ -599,14 +605,14 @@ object Mirror {
         // 计算禁用文件夹集合（设为 EXCLUDE 的归档目录名 + 稿件 id 集合）
         val disabledArtIds = HashSet<String>()
         val disabledDirs = HashSet<String>()
-        arts.forEach { a ->
+        activeArts.forEach { a ->
             val fk = folderKeyOf(a)
             if (effectivePolicy(fk, a.kind == ArtKind.NonArt, policies) == MirrorFolderPolicy.EXCLUDE) {
                 disabledArtIds += a.id
-                disabledDirs += sanitize(folderDirNameOf(a, folders))
+                disabledDirs += sanitize(folderDirNameOf(a, activeFolders))
             }
         }
-        folders.all.forEach { f ->
+        activeFolders.all.forEach { f ->
             if (effectivePolicy(f.id, f.isNonArt, policies) == MirrorFolderPolicy.EXCLUDE) {
                 disabledDirs += sanitize(f.name)
             }
@@ -620,6 +626,7 @@ object Mirror {
 
         if (autoCleanExtra) {
             for (rel in albumPaths(root)) {
+                ensureActive()
                 if (shouldStop()) break
                 if (rel !in keep && seenRemove.add(rel)) {
                     val dName = dirOfRel(rel)

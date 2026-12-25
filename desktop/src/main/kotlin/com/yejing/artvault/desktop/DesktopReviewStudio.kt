@@ -2,7 +2,6 @@ package com.yejing.artvault.desktop
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,9 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,6 +60,22 @@ import com.yejing.artvault.Art
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+private class CompareCanvas(initialVersionId: String?) {
+    var versionId by mutableStateOf(initialVersionId)
+    var scale by mutableFloatStateOf(1f)
+    var pan by mutableStateOf(Offset.Zero)
+
+    fun setView(zoom: Float = 1f, position: Offset = Offset.Zero) {
+        scale = zoom
+        pan = position
+    }
+}
+
+private fun Offset.relativeTo(size: IntSize) =
+    Offset(x / size.width.coerceAtLeast(1), y / size.height.coerceAtLeast(1))
+
+private fun Offset.pixels(size: IntSize) = Offset(x * size.width, y * size.height)
+
 /**
  * 大屏专业审稿台组件群：
  * 1. `DesktopDualCompareOverlay`：双图并排审稿视图（左立绘/设定图 vs 右新约稿，支持独立或同步缩放平移、随时换图）；
@@ -70,22 +85,24 @@ import kotlin.math.roundToInt
 @Composable
 fun DesktopDualCompareOverlay(state: DesktopVaultState) {
     val pair = state.dualComparePair ?: return
-    val leftArt = state.arts.firstOrNull { it.id == pair.first } ?: return
-    val rightArt = state.arts.firstOrNull { it.id == pair.second } ?: leftArt
+    val leftArt = state.byId[pair.first]
+    val rightArt = state.byId[pair.second]
+    if (leftArt == null || rightArt == null) {
+        LaunchedEffect(pair) { state.dualComparePair = null }
+        return
+    }
 
     var syncViewport by remember { mutableStateOf(false) }
     var showChecker by remember { mutableStateOf(false) }
     var pickingSide by remember { mutableStateOf<Int?>(null) } // 0=left, 1=right
 
-    var leftScale by remember(pair.first) { mutableFloatStateOf(1f) }
-    var leftOffset by remember(pair.first) { mutableStateOf(Offset.Zero) }
-    var rightScale by remember(pair.second) { mutableFloatStateOf(1f) }
-    var rightOffset by remember(pair.second) { mutableStateOf(Offset.Zero) }
+    var left by remember { mutableStateOf(CompareCanvas(state.initialCompareVersion)) }
+    var right by remember { mutableStateOf(CompareCanvas(rightArt.primary?.id)) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xF20B0D12))
+            .background(Color(0xFF0B0D12))
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -101,24 +118,24 @@ fun DesktopDualCompareOverlay(state: DesktopVaultState) {
             ) {
                 DIcon(DI.Columns, Accent, size = 17.dp)
                 Text("双图并排对照审稿台", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text("滚轮缩放 · 左键拖拽平移 · 双击放大", color = Color(0xFF9BA3B5), fontSize = 11.5.sp)
-                Spacer(Modifier.weight(1f))
-                DChip(if (syncViewport) "🔗 同步缩放平移" else "独立缩放平移", selected = syncViewport) {
+                Text("滚轮缩放 · 左键拖拽平移 · 双击放大", color = Color(0xFF9BA3B5), fontSize = 11.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                ViewerTool(if (syncViewport) "🔗 同步缩放平移" else "独立缩放平移", active = syncViewport) {
                     syncViewport = !syncViewport
-                    if (syncViewport) {
-                        rightScale = leftScale
-                        rightOffset = leftOffset
-                    }
+                    if (syncViewport) right.setView(left.scale, left.pan)
                 }
-                DChip("棋盘格", selected = showChecker) { showChecker = !showChecker }
-                DChip("互换左右", selected = false) {
+                ViewerTool("棋盘格", active = showChecker) { showChecker = !showChecker }
+                ViewerTool("互换左右", active = false) {
+                    val oldLeft = left
+                    left = right
+                    right = oldLeft
                     state.dualComparePair = pair.second to pair.first
                 }
-                DChip("全部复位 100%", selected = false) {
-                    leftScale = 1f; leftOffset = Offset.Zero
-                    rightScale = 1f; rightOffset = Offset.Zero
+                ViewerTool("全部复位 100%", active = false) {
+                    left.setView()
+                    right.setView()
                 }
-                DButton("退出对照 (Esc)", onClick = { state.dualComparePair = null })
+                ViewerTool("退出对照 (Esc)") { state.dualComparePair = null }
             }
 
             // 左右双画布
@@ -127,12 +144,11 @@ fun DesktopDualCompareOverlay(state: DesktopVaultState) {
                     sideLabel = "左图参考",
                     art = leftArt,
                     state = state,
-                    scale = leftScale,
-                    offset = leftOffset,
+                    view = left,
                     showChecker = showChecker,
-                    onTransform = { ns, no ->
-                        leftScale = ns; leftOffset = no
-                        if (syncViewport) { rightScale = ns; rightOffset = no }
+                    onTransform = { zoom, pan ->
+                        left.setView(zoom, pan)
+                        if (syncViewport) right.setView(zoom, pan)
                     },
                     onPickOther = { pickingSide = 0 },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -142,12 +158,11 @@ fun DesktopDualCompareOverlay(state: DesktopVaultState) {
                     sideLabel = "右图审稿",
                     art = rightArt,
                     state = state,
-                    scale = rightScale,
-                    offset = rightOffset,
+                    view = right,
                     showChecker = showChecker,
-                    onTransform = { ns, no ->
-                        rightScale = ns; rightOffset = no
-                        if (syncViewport) { leftScale = ns; leftOffset = no }
+                    onTransform = { zoom, pan ->
+                        right.setView(zoom, pan)
+                        if (syncViewport) left.setView(zoom, pan)
                     },
                     onPickOther = { pickingSide = 1 },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -158,9 +173,9 @@ fun DesktopDualCompareOverlay(state: DesktopVaultState) {
 
     pickingSide?.let { side ->
         var q by remember { mutableStateOf("") }
-        val candidates = remember(state.arts, q) {
+        val candidates = remember(state.arts, state.names, state.tax, q) {
             val kw = q.trim().lowercase()
-            state.arts.filter { a -> kw.isEmpty() || state.names.searchText(a, state.tax).contains(kw) }.take(120)
+            state.arts.filter { a -> kw.isEmpty() || state.names.searchText(a, state.tax).contains(kw) }
         }
         Dialog(onDismissRequest = { pickingSide = null }) {
             Column(
@@ -187,7 +202,16 @@ fun DesktopDualCompareOverlay(state: DesktopVaultState) {
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(CHigh)
                                 .clickable {
-                                    state.dualComparePair = if (side == 0) a.id to pair.second else pair.first to a.id
+                                    val next = CompareCanvas(a.primary?.id)
+                                    if (side == 0) {
+                                        if (syncViewport) next.setView(right.scale, right.pan)
+                                        left = next
+                                        state.dualComparePair = a.id to pair.second
+                                    } else {
+                                        if (syncViewport) next.setView(left.scale, left.pan)
+                                        right = next
+                                        state.dualComparePair = pair.first to a.id
+                                    }
                                     pickingSide = null
                                 }
                                 .padding(6.dp),
@@ -212,30 +236,20 @@ private fun DualCanvasSlot(
     sideLabel: String,
     art: Art,
     state: DesktopVaultState,
-    scale: Float,
-    offset: Offset,
+    view: CompareCanvas,
     showChecker: Boolean,
     onTransform: (Float, Offset) -> Unit,
     onPickOther: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var verIdx by remember(art.id) {
-        mutableIntStateOf(art.versions.indexOfFirst { it.isPrimary }.coerceAtLeast(0))
-    }
-    val ver = art.versions.getOrNull(verIdx.coerceIn(0, (art.versions.size - 1).coerceAtLeast(0)))
-    val file = remember(ver?.blob, ver?.ext, state.lib) { ver?.let { state.lib?.image(it) } }
+    val verIdx = art.versionPosition(view.versionId)
+    val ver = art.versions.getOrNull(verIdx)
+    val file = remember(ver, state.lib, state.dataRevision) { ver?.let { state.lib?.image(it) } }
     val bmp = rememberFullBitmap(file, autoPlay = state.autoPlayGif)
     var viewport by remember { mutableStateOf(IntSize.Zero) }
-
-    fun clamp(raw: Offset, s: Float): Offset {
-        if (s <= 1.001f || viewport.width == 0 || viewport.height == 0) return Offset.Zero
-        val mx = viewport.width * (s - 1f) / 2f + 60f
-        val my = viewport.height * (s - 1f) / 2f + 60f
-        return Offset(raw.x.coerceIn(-mx, mx), raw.y.coerceIn(-my, my))
-    }
-
-    val latestScale by rememberUpdatedState(scale)
-    val latestOffset by rememberUpdatedState(offset)
+    val fitted = ver?.let { fitSize(viewport, it) } ?: viewport
+    val scale = view.scale
+    val offset = clampPan(view.pan.pixels(fitted), scale, viewport, fitted)
     val latestOnTransform by rememberUpdatedState(onTransform)
 
     Column(modifier) {
@@ -259,8 +273,8 @@ private fun DualCanvasSlot(
                 modifier = Modifier.weight(1f),
             )
             Text("${(scale * 100).toInt()}%", color = Color(0xFF9BA3B5), fontSize = 11.sp)
-            DChip("换一张…", false, onClick = onPickOther)
-            DChip("📌 置顶", false) { state.pinArtWindow(art.id, verIdx) }
+            ViewerTool("换一张…", false, onClick = onPickOther)
+            ViewerTool("📌 置顶", false) { state.pinArtWindow(art.id, verIdx) }
         }
 
         // 画布
@@ -278,22 +292,23 @@ private fun DualCanvasSlot(
                         val c = pos - center
                         val ns = (scale * 1.18f.pow(-dy)).coerceIn(1f, 12f)
                         val k = ns / scale
-                        val no = if (ns <= 1.001f) Offset.Zero else clamp(c - (c - offset) * k, ns)
-                        onTransform(ns, no)
+                        val no = clampPan(c - (c - offset) * k, ns, viewport, fitted)
+                        onTransform(ns, no.relativeTo(fitted))
                     }
                 }
-                .pointerInput(art.id) {
+                .pointerInput(view, fitted) {
                     detectDragGestures { ch, drag ->
-                        val s = latestScale
+                        val s = view.scale
                         if (s > 1.001f) {
                             ch.consume()
-                            latestOnTransform(s, clamp(latestOffset + drag, s))
+                            val pan = clampPan(view.pan.pixels(fitted) + drag, s, viewport, fitted)
+                            latestOnTransform(s, pan.relativeTo(fitted))
                         }
                     }
                 }
-                .pointerInput(art.id) {
+                .pointerInput(view, fitted) {
                     detectTapGestures(onDoubleTap = {
-                        if (latestScale > 1.05f) latestOnTransform(1f, Offset.Zero) else latestOnTransform(2.4f, Offset.Zero)
+                        if (view.scale > 1.05f) latestOnTransform(1f, Offset.Zero) else latestOnTransform(2.4f, Offset.Zero)
                     })
                 },
             contentAlignment = Alignment.Center,
@@ -327,7 +342,10 @@ private fun DualCanvasSlot(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 art.versions.forEachIndexed { i, v ->
-                    DChip(v.label.ifBlank { "版本${i + 1}" }, selected = i == verIdx) { verIdx = i }
+                    ViewerTool(v.label.ifBlank { "版本${i + 1}" }, active = i == verIdx) {
+                        if (v.canvasKey() != ver?.canvasKey()) onTransform(1f, Offset.Zero)
+                        view.versionId = v.id
+                    }
                 }
             }
         }
@@ -347,21 +365,24 @@ fun DesktopPinnedArtWindow(
 ) {
     val art = state.arts.firstOrNull { it.id == item.artId }
     if (art == null || art.versions.isEmpty()) {
-        onClose()
+        LaunchedEffect(item.key) { onClose() }
         return
     }
-    var verIdx by remember(item.key) { mutableIntStateOf(item.versionIdx.coerceIn(0, art.versions.lastIndex)) }
+    var versionId by remember(item.key) { mutableStateOf(item.versionId) }
+    val verIdx = art.versionPosition(versionId)
     val ver = art.versions[verIdx.coerceIn(0, art.versions.lastIndex)]
-    val file = remember(ver.blob, ver.ext, state.lib) { state.lib?.image(ver) }
+    val file = remember(ver, state.lib, state.dataRevision) { state.lib?.image(ver) }
     val bmp = rememberFullBitmap(file, autoPlay = state.autoPlayGif)
 
     val winState = rememberWindowState(size = DpSize(380.dp, 460.dp))
     var alwaysOnTop by remember { mutableStateOf(true) }
     var showChecker by remember { mutableStateOf(ver.hasAlpha) }
     var contentAlpha by remember { mutableFloatStateOf(1f) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(ver.canvasKey()) { mutableFloatStateOf(1f) }
+    var pan by remember(ver.canvasKey()) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val fitted = fitSize(viewport, ver)
+    val offset = clampPan(pan.pixels(fitted), scale, viewport, fitted)
 
     Window(
         onCloseRequest = onClose,
@@ -375,15 +396,16 @@ fun DesktopPinnedArtWindow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF171C28))
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    DChip(if (alwaysOnTop) "📌 置顶中" else "未置顶", selected = alwaysOnTop) { alwaysOnTop = !alwaysOnTop }
-                    DChip("棋盘格", selected = showChecker) { showChecker = !showChecker }
-                    DChip(
+                    ViewerTool(if (alwaysOnTop) "📌 置顶中" else "未置顶", active = alwaysOnTop) { alwaysOnTop = !alwaysOnTop }
+                    ViewerTool("棋盘格", active = showChecker) { showChecker = !showChecker }
+                    ViewerTool(
                         text = "不透明 ${(contentAlpha * 100).roundToInt()}%",
-                        selected = contentAlpha < 0.99f,
+                        active = contentAlpha < 0.99f,
                     ) {
                         contentAlpha = when {
                             contentAlpha > 0.9f -> 0.8f
@@ -391,8 +413,7 @@ fun DesktopPinnedArtWindow(
                             else -> 1f
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    DChip("100%", false) { scale = 1f; offset = Offset.Zero }
+                    ViewerTool("100%", false) { scale = 1f; pan = Offset.Zero }
                 }
 
                 Box(
@@ -409,19 +430,19 @@ fun DesktopPinnedArtWindow(
                                 val c = pos - center
                                 val ns = (scale * 1.18f.pow(-dy)).coerceIn(0.5f, 12f)
                                 val k = ns / scale
-                                offset = if (ns <= 1.001f) Offset.Zero else c - (c - offset) * k
+                                pan = clampPan(c - (c - offset) * k, ns, viewport, fitted).relativeTo(fitted)
                                 scale = ns
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(ver.canvasKey(), fitted) {
                             detectDragGestures { ch, drag ->
                                 ch.consume()
-                                offset += drag
+                                pan = clampPan(pan.pixels(fitted) + drag, scale, viewport, fitted).relativeTo(fitted)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(ver.canvasKey(), fitted) {
                             detectTapGestures(onDoubleTap = {
-                                if (scale > 1.05f) { scale = 1f; offset = Offset.Zero } else scale = 2.4f
+                                if (scale > 1.05f) { scale = 1f; pan = Offset.Zero } else scale = 2.4f
                             })
                         },
                     contentAlignment = Alignment.Center,
@@ -454,7 +475,7 @@ fun DesktopPinnedArtWindow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         art.versions.forEachIndexed { idx, v ->
-                            DChip(v.label.ifBlank { "版${idx + 1}" }, selected = idx == verIdx) { verIdx = idx }
+                            ViewerTool(v.label.ifBlank { "版${idx + 1}" }, active = idx == verIdx) { versionId = v.id }
                         }
                     }
                 }

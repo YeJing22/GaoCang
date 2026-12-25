@@ -34,19 +34,22 @@ data class ImportForm(
             .distinct()
 }
 
-/** 将表单里的画师名列表与分账映射统一解析为实体 id 列表与 id->金额映射 */
+/** 将表单里的画师名列表与分账映射统一解析为实体 id 列表与 id->金额映射（非稿件支持可选画师但不记分账） */
 fun resolveFormArtists(form: ImportForm, book: ArtistBook): Pair<List<String>, Map<String, Long>> {
-    if (form.selfMade || form.kind != ArtKind.Artwork) return emptyList<String>() to emptyMap()
+    if (form.selfMade) return emptyList<String>() to emptyMap()
+    val isArtwork = form.kind == ArtKind.Artwork
     val ids = ArrayList<String>()
     val pricesById = LinkedHashMap<String, Long>()
-    val cleanMap = form.artistPrices.entries.associate { it.key.trim() to it.value }
+    val cleanMap = if (isArtwork) form.artistPrices.entries.associate { it.key.trim() to it.value } else emptyMap()
     for (rawName in form.effectiveArtistNames) {
         val id = checkNotNull(book.ensure(rawName)) { "无法保存画师「$rawName」" }
         if (id !in ids) ids += id
-        val p = cleanMap[rawName] ?: book.byId(id)?.name?.let { cleanMap[it] }
-        if (p != null && p >= 0L) pricesById[id] = p
+        if (isArtwork) {
+            val p = cleanMap[rawName] ?: book.byId(id)?.name?.let { cleanMap[it] }
+            if (p != null && p >= 0L) pricesById[id] = p
+        }
     }
-    return ids to (if (ids.size >= 2) pricesById else emptyMap())
+    return ids to (if (isArtwork && ids.size >= 2) pricesById else emptyMap())
 }
 
 /** 一次导入复用冲突文件名单。ID 撞上已存在的记录时重新分配，不覆盖原稿。 */
@@ -172,12 +175,12 @@ fun newArtJson(
     put("character_ids", JSONArray().also { a -> form.roleIds.forEach { a.put(it) } })
     put("tag_ids", JSONArray().also { a -> tagIds.forEach { a.put(it) } })
     val isArtwork = form.kind == ArtKind.Artwork
-    if (isArtwork && !form.selfMade) {
-        putArtistsToJson(this, artistIds, artistPrices)
+    if (!form.selfMade) {
+        putArtistsToJson(this, artistIds, if (isArtwork) artistPrices else emptyMap())
     } else {
         putArtistsToJson(this, emptyList())
     }
-    if (isArtwork && form.selfMade) put("self_made", true) else remove("self_made")
+    if (form.selfMade) put("self_made", true) else remove("self_made")
     put("received_at", form.receivedAt)
     put("received_at_guessed", form.dateGuessed)
     put("price_total", if (isArtwork && price != null) price else JSONObject.NULL)
@@ -427,3 +430,13 @@ suspend fun updateArtwork(
     tax: Taxonomy? = null,
     expected: Art? = null,
 ): Boolean = ArtworkCommands.edit(root, artId, form, artists, tags, tax, expected)
+
+suspend fun updateArtworkOutcome(
+    root: File,
+    artId: String,
+    form: ImportForm,
+    artists: ArtistBook,
+    tags: TagBook,
+    tax: Taxonomy? = null,
+    expected: Art? = null,
+): ArtworkCommands.EditOutcome = ArtworkCommands.editWithOutcome(root, artId, form, artists, tags, tax, expected)

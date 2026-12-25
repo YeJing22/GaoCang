@@ -568,7 +568,8 @@ class CoreWindowsAtomicTest {
         assertFalse(afterDelJson.has("artist_prices"))
         val afterDel = parseArt(afterDelJson.toString())!!
         assertEquals(listOf(aC), afterDel.allArtistIds)
-        assertEquals(300L, afterDel.artistShareFor(aC))
+        assertEquals(0L, afterDel.priceTotal)
+        assertEquals(0L, afterDel.artistShareFor(aC))
     }
 
     @Test

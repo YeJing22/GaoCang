@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role as SemanticRole
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -125,14 +128,17 @@ internal fun ArtistScreen(
     val scope = rememberCoroutineScope()
     val entity = artists.byId(artistId)
 
-    val counted = remember(arts) { arts.countedOnly() }
-    val mine = remember(counted, artistId) {
-        counted.filter { artistId in it.allArtistIds }
+    val allMine = remember(arts, artistId) {
+        arts.filter { artistId in it.allArtistIds }
             .sortedByDescending { Dates.sortKey(it.receivedAt) }
     }
-    val artistCounts = remember(counted) {
+    val artworkMine = remember(allMine) { allMine.filter { it.counted } }
+    val nonArtCount = allMine.size - artworkMine.size
+    var excludeSubLib by gridSession.excludeSubLibrary
+    val mine = if (excludeSubLib) artworkMine else allMine
+    val artistCounts = remember(arts) {
         val m = HashMap<String, Int>()
-        counted.forEach { a -> a.allArtistIds.forEach { m[it] = (m[it] ?: 0) + 1 } }
+        arts.forEach { a -> a.allArtistIds.forEach { m[it] = (m[it] ?: 0) + 1 } }
         m
     }
     val mergeTargets = remember(artists.all, artistCounts, artistId) {
@@ -141,8 +147,8 @@ internal fun ArtistScreen(
             .sortedByDescending { artistCounts[it.id] ?: 0 }
             .map { EntityMergeChoice(it.id, it.name, "${artistCounts[it.id] ?: 0} 件", artistCounts[it.id] ?: 0) }
     }
-    // 0 也算「记了价格」（免费稿），只排除 null；合作稿取当前画师的份额
-    val priced = remember(mine, artistId) { mine.mapNotNull { it.artistShareFor(artistId) } }
+    // 0 也算「记了价格」（免费稿），只排除 null；花费仅统计普通稿件
+    val priced = remember(mine, artistId) { mine.filter { it.counted }.mapNotNull { it.artistShareFor(artistId) } }
     val latest = remember(mine) {
         mine.filter { Dates.parse(it.receivedAt) != null }
             .maxByOrNull { Dates.sortKey(it.receivedAt) }?.receivedAt
@@ -207,19 +213,18 @@ internal fun ArtistScreen(
                             onClick = { menuOpen = true },
                             background = Color.Transparent,
                         )
-                        DropdownMenu(
+                        AppDropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
-                            containerColor = CHigh,
                         ) {
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("名称与别名", style = T.bodySm, color = Paper) },
                                 onClick = {
                                     menuOpen = false
                                     renaming = true
                                 },
                             )
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = {
                                     Text(
                                         "合并其他",
@@ -233,7 +238,7 @@ internal fun ArtistScreen(
                                     merging = true
                                 },
                             )
-                            DropdownMenuItem(
+                            AppDropdownMenuItem(
                                 text = { Text("删除", style = T.bodySm, color = Warn) },
                                 onClick = {
                                     menuOpen = false
@@ -259,7 +264,11 @@ internal fun ArtistScreen(
             val hidePrices = LocalHidePrices.current
             Text(
                 buildList {
-                    add("${mine.size} 件")
+                    val countStr = buildString {
+                        append("${mine.size} 件")
+                        if (!excludeSubLib && nonArtCount > 0) append("（含 $nonArtCount 件副库）")
+                    }
+                    add(countStr)
                     if (priced.isNotEmpty()) add("合计 ${if (hidePrices) "¥****" else "¥${priced.sum()}"}")
                     latest?.let { add("最近 ${Dates.datePart(it)}") }
                 }.joinToString("  ·  "),
@@ -311,13 +320,47 @@ internal fun ArtistScreen(
                     } else Modifier,
                 )
             }
+            if (allMine.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .toggleable(value = excludeSubLib, enabled = !selecting, role = SemanticRole.Checkbox) { next ->
+                            excludeSubLib = next
+                        }
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .border(1.dp, if (excludeSubLib) Accent else Outline, RoundedCornerShape(5.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (excludeSubLib) GIcon(GI.Check, Accent, size = 14.dp)
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (nonArtCount > 0) "不含副库（$nonArtCount）" else "不含副库",
+                        color = if (excludeSubLib) Accent else OnMid,
+                        style = T.bodySm,
+                    )
+                }
+            }
         }
 
         if (mine.isEmpty()) {
             Column(Modifier.fillMaxWidth().weight(1f)) {
                 EmptyState(
-                    title = "还没有这个画师的稿件",
-                    sub = "在稿件的「画师」字段里填上 ${entity?.name ?: "这个名字"}，就会出现在这里",
+                    title = if (excludeSubLib && nonArtCount > 0) "该画师暂无普通稿件" else "还没有这个画师的作品",
+                    sub = if (excludeSubLib && nonArtCount > 0) {
+                        "副库中还有 $nonArtCount 件该画师的作品"
+                    } else {
+                        "在作品的「画师」字段里填上 ${entity?.name ?: "这个名字"}，就会出现在这里"
+                    },
+                    action = if (excludeSubLib && nonArtCount > 0) "显示含副库作品" else null,
+                    onAction = if (excludeSubLib && nonArtCount > 0) ({ excludeSubLib = false }) else null,
                 )
             }
         } else if (!gridReady) {
@@ -493,7 +536,7 @@ internal fun ArtistScreen(
         EntityMergeDialog(
             kindLabel = "画师",
             intoName = entity.name,
-            works = mine.size,
+            works = allMine.size,
             targets = mergeTargets,
             onDismiss = { merging = false },
             onConfirm = { from ->
@@ -523,7 +566,7 @@ internal fun ArtistScreen(
     if (confirmDelete && entity != null) {
         EntityDeleteDialog(
             title = "删除画师「${entity.name}」？",
-            detail = "${mine.size} 件稿的画师会变成未填",
+            detail = EntityCommands.artistDeletionSummary(allMine, entity.id, LocalHidePrices.current),
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 confirmDelete = false
@@ -536,14 +579,14 @@ internal fun ArtistScreen(
                     try {
                         val n = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                             OperationJournal.run(r, "entity", "删除画师「${entity.name}」") {
-                                EntityCommands.deleteArtist(r, artists, entity.id)
+                                EntityCommands.deleteArtist(r, artists, entity.id, allMine)
                             }
                         }
                         if (artists.byId(entity.id) != null) {
                             toast(ctx, "删除失败，检查库目录是否可写")
                             return@launch
                         }
-                        toast(ctx, if (n > 0) "已删除，$n 件稿的画师已变成未填" else "已删除")
+                        toast(ctx, if (n > 0) "已删除，已从 $n 件作品中移除该画师" else "已删除")
                         onChanged()
                         onClose()
                     } catch (t: Throwable) {

@@ -21,9 +21,13 @@ internal class TaxonomySummary(arts: List<Art>) {
         val artists = mutableMapOf<String, Int>()
         val spending = mutableMapOf<String, Long>()
         val tagCounts = mutableMapOf<String, Int>()
-        for (art in counted) {
+        for (art in arts) {
             for (id in art.allArtistIds) {
                 artists[id] = artists.getOrDefault(id, 0) + 1
+            }
+        }
+        for (art in counted) {
+            for (id in art.allArtistIds) {
                 art.artistShareFor(id)?.let { spending[id] = spending.getOrDefault(id, 0L) + it }
             }
             for (id in art.tagIds) tagCounts[id] = tagCounts.getOrDefault(id, 0) + 1

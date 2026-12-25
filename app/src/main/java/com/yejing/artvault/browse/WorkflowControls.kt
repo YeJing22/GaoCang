@@ -13,21 +13,24 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role as SemanticRole
 
-internal fun toggleAllGaps(current: Set<Gap>): Set<Gap> =
-    if (current.size == Gap.entries.size) emptySet() else Gap.entries.toSet()
+internal fun toggleAllGaps(current: Set<Gap>, available: Set<Gap> = Gap.entries.toSet()): Set<Gap> =
+    if (current.containsAll(available)) emptySet() else available
 
 @Composable
-internal fun GapPicker(arts: List<Art>, active: Set<Gap>, dismiss: () -> Unit, apply: (Set<Gap>) -> Unit) {
-    var chosen by remember { mutableStateOf(active) }
-    val counts = remember(arts) { Gap.entries.associateWith { arts.gapCount(setOf(it)) } }
-    val total = remember(arts, chosen) { if (chosen.isEmpty()) 0 else arts.gapCount(chosen) }
+internal fun GapPicker(
+    arts: List<Art>, active: Set<Gap>, dismiss: () -> Unit, scope: ArtKind, apply: (Set<Gap>) -> Unit,
+) {
+    val available = remember(scope) { scope.organizableGaps() }
+    var chosen by remember(scope) { mutableStateOf(active.intersect(available)) }
+    val counts = remember(arts, scope) { available.associateWith { arts.gapCount(setOf(it), scope) } }
+    val total = remember(arts, chosen, scope) { if (chosen.isEmpty()) 0 else arts.gapCount(chosen, scope) }
     AlertDialog(
         onDismissRequest = dismiss, containerColor = CardBg,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("待整理", Modifier.weight(1f), color = Paper)
-                val all = chosen.size == Gap.entries.size
-                TextButton(onClick = { chosen = toggleAllGaps(chosen) }) {
+                Text(if (scope == ArtKind.NonArt) "副库待整理" else "待整理", Modifier.weight(1f), color = Paper)
+                val all = chosen.size == available.size
+                TextButton(onClick = { chosen = toggleAllGaps(chosen, available) }) {
                     Text(if (all) "全不选" else "全选", color = Accent)
                 }
             }
@@ -36,7 +39,7 @@ internal fun GapPicker(arts: List<Art>, active: Set<Gap>, dismiss: () -> Unit, a
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("满足任一项即可，重复稿件只计一次", color = Muted)
                 Spacer(Modifier.height(8.dp))
-                Gap.entries.forEach { gap ->
+                available.forEach { gap ->
                     val checked = gap in chosen
                     val count = counts.getValue(gap)
                     HorizontalDivider(color = OutlineSoft)
@@ -59,58 +62,4 @@ internal fun GapPicker(arts: List<Art>, active: Set<Gap>, dismiss: () -> Unit, a
             Text("查看 $total 件", color = if (chosen.isEmpty()) Muted else Accent)
         } },
     )
-}
-
-internal data class BatchPreview(val additions: Int, val overwrites: List<Art>, val unchanged: Int, val clearedShares: Int = 0) {
-    val changes get() = additions + overwrites.size
-    val summary get() = "新增 $additions · 覆盖或移除 ${overwrites.size} · 不变 $unchanged" +
-        if (clearedShares > 0) " · $clearedShares 件将清除原合作分账" else ""
-}
-
-// 预览只解析已有引用，真实写入时才由命令层 ensure 新名字。
-internal fun AssignPatch.preview(targets: List<Art>, artistsBook: ArtistBook, tagBook: TagBook): BatchPreview {
-    val artistKeys = artists?.map { artistsBook.byName(it)?.id ?: "new:$it" }?.distinct()
-    val tagKeys = tags.map { tagBook.byName(it)?.id ?: "new:$it" }.distinct()
-    val overwritten = mutableListOf<Art>()
-    var additions = 0
-    var clearedShares = 0
-    for (a in targets) {
-        var changed = false
-        var replaces = false
-        fun check(old: Any?, next: Any?, filled: Boolean = old != null) {
-            if (old != next) { changed = true; if (filled) replaces = true }
-        }
-        fun group(old: List<String>, keys: List<String>, mode: FieldMode) {
-            val next = when (mode) {
-                FieldMode.Skip -> return
-                FieldMode.Add -> (old + keys).distinct()
-                FieldMode.Remove -> old - keys.toSet()
-                FieldMode.Replace -> keys
-                FieldMode.Clear -> emptyList()
-            }
-            check(old, next, old.isNotEmpty() && mode != FieldMode.Add)
-        }
-        worldId?.let { check(a.worldId, it.ifBlank { null }) }
-        folderId?.let { check(a.folderId, it.ifBlank { null }) }
-        if (hasRoleChange) group(a.roleIds, roleIds, roleMode)
-        if (hasTagChange) group(a.tagIds, tagKeys, tagMode)
-        receivedAt?.let { check(a.receivedAt, it); if (a.dateGuessed) changed = true }
-        if (a.kind == ArtKind.Artwork) {
-            artistKeys?.let {
-                group(a.allArtistIds, it, FieldMode.Replace)
-            }
-            if (a.artistPrices.isNotEmpty() && (
-                    (artistKeys != null && a.allArtistIds.toSet() != artistKeys.toSet()) ||
-                    (priceTotal != null && priceTotal != a.priceTotal) || selfMade == true
-                )) {
-                clearedShares++
-                replaces = true
-            }
-            selfMade?.let { check(a.selfMade, it, a.selfMade) }
-            priceTotal?.let { check(a.priceTotal, it) }
-            platform?.let { check(a.platform, it, a.platform.isNotBlank()) }
-        }
-        if (replaces) overwritten.add(a) else if (changed) additions++
-    }
-    return BatchPreview(additions, overwritten, targets.size - additions - overwritten.size, clearedShares)
 }

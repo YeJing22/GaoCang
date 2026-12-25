@@ -328,10 +328,10 @@ internal fun CaptureScreen(
                 folderId = chosenFolder,
                 roleIds = d.roleIds,
                 title = d.title,
-                artist = if (isArt && !d.selfMade) d.artistList.firstOrNull().orEmpty() else "",
-                artists = if (isArt && !d.selfMade) d.artistList else emptyList(),
+                artist = if (!d.selfMade) d.artistList.firstOrNull().orEmpty() else "",
+                artists = if (!d.selfMade) d.artistList else emptyList(),
                 artistPrices = curShareMap,
-                selfMade = if (isArt) d.selfMade else false,
+                selfMade = d.selfMade,
                 platform = if (isArt) d.platform else "",
                 note = d.note,
                 priceTotal = if (isArt) priceVal else null,
@@ -792,15 +792,15 @@ internal fun CaptureScreen(
                     Label("标题")
                     Field(cur.title, { v -> updateCurrent { it.copy(title = v) } }, "留空则显示为「未命名」")
 
+                    val artistSummary = when {
+                        cur.selfMade -> "自制"
+                        cur.artistList.isEmpty() -> ""
+                        else -> cur.artistList.joinToString(" / ")
+                    }
                     if (isArtwork) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Label(if (cur.artistList.size >= 2 && !cur.selfMade) "画师（合作 ${cur.artistList.size} 人）" else "画师")
-                                val artistSummary = when {
-                                    cur.selfMade -> "自制"
-                                    cur.artistList.isEmpty() -> ""
-                                    else -> cur.artistList.joinToString(" / ")
-                                }
                                 ArtistField(artistSummary, "选填（可多选合作）") { showArtistPicker = true }
                             }
                             Column(Modifier.weight(1f)) {
@@ -808,6 +808,9 @@ internal fun CaptureScreen(
                                 Field(cur.platform, { v -> updateCurrent { it.copy(platform = v) } }, "米画师 / 微博…")
                             }
                         }
+                    } else {
+                        Label(if (cur.artistList.size >= 2 && !cur.selfMade) "画师（选填 · 合作 ${cur.artistList.size} 人）" else "画师（选填）")
+                        ArtistField(artistSummary, "留空则详情页自动隐藏") { showArtistPicker = true }
                     }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

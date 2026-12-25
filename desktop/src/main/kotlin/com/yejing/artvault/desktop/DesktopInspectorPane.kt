@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,13 +41,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yejing.artvault.Art
+import com.yejing.artvault.counted
 import com.yejing.artvault.ArtKind
+import com.yejing.artvault.Gap
+import com.yejing.artvault.matchesGap
 import com.yejing.artvault.ArtistLink
 import com.yejing.artvault.AssignPatch
 import com.yejing.artvault.Dates
 import com.yejing.artvault.FieldMode
 import com.yejing.artvault.ImportForm
 import com.yejing.artvault.artistPool
+import com.yejing.artvault.browse.effectiveSelectionMode
+import com.yejing.artvault.browse.preview
 import com.yejing.artvault.formatDisplayMoney
 import com.yejing.artvault.formatFileSize
 import com.yejing.artvault.tagPool
@@ -73,7 +76,7 @@ fun DesktopInspectorPane(
             .padding(14.dp),
     ) {
         when {
-            state.selectedIds.size > 1 -> BatchAssignInspector(state)
+            state.selectedIds.isNotEmpty() && state.isMultiSelectLocked -> androidx.compose.runtime.key(state.activeTabId) { BatchAssignInspector(state) }
             state.focusedArt != null -> SingleArtInspector(state, state.focusedArt!!)
             else -> IdleVaultInspector(state)
         }
@@ -142,11 +145,11 @@ private data class InspectorResolvedLink(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
-    var verIdx by remember(art.id, art.versions.size) {
-        mutableIntStateOf(art.versions.indexOfFirst { it.isPrimary }.coerceAtLeast(0))
-    }
-    val ver = art.versions.getOrNull(verIdx.coerceIn(0, (art.versions.size - 1).coerceAtLeast(0)))
-    val imgFile = remember(ver?.blob, ver?.ext, state.lib) { ver?.let { state.lib?.image(it) } }
+    var versionId by remember(art.id) { mutableStateOf(art.primary?.id) }
+    val verIdx = art.versionPosition(versionId)
+    val ver = art.versions.getOrNull(verIdx)
+    val original = remember(ver, state.lib, state.dataRevision) { ver?.let { state.lib?.blob(it) } }
+    val imgFile = original ?: ver?.let { state.lib?.thumb(it) }
     val bmp = rememberFullBitmap(imgFile, autoPlay = state.autoPlayGif)
 
     val origTitle = art.title
@@ -202,7 +205,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
         nextPrice: Long? = priceDraft.trim().takeIf { it.isNotEmpty() }?.toLongOrNull(),
         nextPlatform: String = platformDraft,
         nextNote: String = noteDraft,
-        nextReceivedAt: String = dateDraft.ifBlank { art.receivedAt ?: Dates.now() },
+        nextReceivedAt: String = dateDraft,
         nextDateGuessed: Boolean = dateGuessedDraft,
         nextWorldId: String? = art.worldId,
         nextFolderId: String? = art.folderId,
@@ -220,7 +223,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
         platform = nextPlatform,
         note = nextNote,
         priceTotal = nextPrice,
-        receivedAt = nextReceivedAt.ifBlank { Dates.now() },
+        receivedAt = nextReceivedAt,
         dateGuessed = nextDateGuessed,
         tags = nextTags,
         kind = art.kind,
@@ -272,7 +275,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
-                text = if (art.kind == ArtKind.NonArt) "非稿件详情" else "稿件详情",
+                text = if (art.kind == ArtKind.NonArt) "副库作品" else "稿件详情",
                 color = Paper,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -298,10 +301,10 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 filled = art.starred,
                 onClick = { state.toggleStar(art) },
             )
-            DIconButton(
+            if (original != null) DIconButton(
                 icon = DI.FolderOpen,
                 tint = Paper,
-                onClick = { imgFile?.let(DesktopOsActions::revealInExplorer) },
+                onClick = { state.revealOriginal(ver) },
             )
             DIconButton(
                 icon = DI.Trash,
@@ -319,6 +322,10 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
 
         Spacer(Modifier.height(8.dp))
 
+        if (state.filter.gaps.singleOrNull() == Gap.NoArtist && art.matchesGap(Gap.NoArtist, state.gapScope)) {
+            DButton("填画师", { showArtistPicker = true }, modifier = Modifier.fillMaxWidth(), primary = true, icon = DI.Person)
+            Spacer(Modifier.height(8.dp))
+        }
         val singleScroll = rememberScrollState()
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(
@@ -346,7 +353,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     )
                 }
                 if (ver != null) {
-                    val sz = imgFile?.takeIf { it.isFile }?.length()?.let(::formatFileSize).orEmpty()
+                    val sz = original?.length()?.let(::formatFileSize) ?: if (imgFile?.isFile == true) "仅缩略图" else "原图未同步"
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -374,7 +381,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     DChip(
                         text = "${v.label.ifBlank { "版本${idx + 1}" }}${if (v.isPrimary) "★" else ""}",
                         selected = idx == verIdx,
-                        onClick = { verIdx = idx },
+                        onClick = { versionId = v.id },
                     )
                 }
                 DChip("管理版本…", false) { state.showVersionManagerFor = art.id }
@@ -385,15 +392,17 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                DButton("定位", icon = DI.FolderOpen, compact = true, onClick = {
-                    imgFile?.let(DesktopOsActions::revealInExplorer)
+                DButton("定位", icon = DI.FolderOpen, compact = true, enabled = original != null, onClick = {
+                    state.revealOriginal(ver)
                 })
-                DButton("复制文件", compact = true, onClick = {
-                    val n = DesktopOsActions.copyArtsToClipboard(listOf(art), state.lib)
-                    if (n > 0) state.showToast("已复制原图文件到剪贴板（微信/QQ/PS可直接粘贴）")
+                DButton("复制文件", compact = true, enabled = original != null, onClick = {
+                    if (ver != null) state.copyOriginals(listOf(art), ver)
+                })
+                DButton(if (art.reference) "取消参考" else "设为参考", compact = true, onClick = {
+                    state.markSelection(listOf(art), true, !art.reference)
                 })
                 DButton("📌 贴图", compact = true, onClick = { state.pinArtWindow(art.id, verIdx) })
-                DButton("对照", compact = true, onClick = { state.openDualCompare(art.id) })
+                DButton("对照", compact = true, onClick = { state.openDualCompare(art.id, versionId = art.versions.getOrNull(verIdx)?.id) })
             }
 
             Spacer(Modifier.height(4.dp))
@@ -416,7 +425,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 onCommit = { flushTextDraftsIfDirty("修改标题") },
             )
 
-            // ── 普通稿件专属：价格 / 平台 / 画师弹窗选择 ──
+            // ── 普通稿件专属：价格 / 平台 ──
             if (art.kind == ArtKind.Artwork) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
@@ -440,7 +449,11 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                         } else {
                             DTextField(
                                 value = priceDraft,
-                                onValueChange = { priceDraft = it.filter(Char::isDigit) },
+                                onValueChange = { text ->
+                                val digits = text.filter(Char::isDigit)
+                                if (digits.isBlank() || digits.toLongOrNull() != null) priceDraft = digits
+                                else state.showToast("金额超出范围")
+                            },
                                 placeholder = "未记价",
                                 commitOnBlur = true,
                                 onCommit = { flushTextDraftsIfDirty("修改价格") },
@@ -458,81 +471,81 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                         )
                     }
                 }
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    DSectionLabel(
-                        if (origArtists.size >= 2 && !art.selfMade) "画师（合作 ${origArtists.size} 人）" else "画师",
-                        Modifier.weight(1f),
-                    )
-                    artistHomes.take(2).forEach { (nm, home) ->
-                        val chipLbl = if (origArtists.size >= 2) "$nm·${ArtistLink.label(home)}↗" else "${ArtistLink.label(home)} ↗"
-                        DChip(chipLbl, false) {
-                            DesktopOsActions.openUrlInBrowser(home)
-                        }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                DSectionLabel(
+                    if (origArtists.size >= 2 && !art.selfMade) "画师（合作 ${origArtists.size} 人）" else "画师",
+                    Modifier.weight(1f),
+                )
+                artistHomes.take(2).forEach { (nm, home) ->
+                    val chipLbl = if (origArtists.size >= 2) "$nm·${ArtistLink.label(home)}↗" else "${ArtistLink.label(home)} ↗"
+                    DChip(chipLbl, false) {
+                        DesktopOsActions.openUrlInBrowser(home)
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CHigh)
-                        .border(1.dp, Outline, RoundedCornerShape(8.dp))
-                        .clickable { showArtistPicker = true }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val disp = when {
-                        art.selfMade -> "自制"
-                        origArtists.isNotEmpty() -> origArtists.joinToString(" / ")
-                        else -> "点击选择或新建画师（支持多人合作）…"
-                    }
-                    Text(
-                        disp,
-                        color = if (!art.selfMade && origArtists.isEmpty()) Muted else Paper,
-                        fontSize = 12.5.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DIcon(DI.ChevronDown, Muted, size = 14.dp)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CHigh)
+                    .border(1.dp, Outline, RoundedCornerShape(8.dp))
+                    .clickable { showArtistPicker = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val disp = when {
+                    art.selfMade -> "自制"
+                    origArtists.isNotEmpty() -> origArtists.joinToString(" / ")
+                    else -> "点击选择或新建画师（支持多人合作）…"
                 }
-                if (!art.selfMade && origArtists.size >= 2) {
-                    DesktopArtistSharesCard(
-                        artists = origArtists,
-                        shareTexts = sharesDraft,
-                        totalPriceText = priceDraft,
-                        hidePrices = state.hidePrices,
-                        commitOnBlur = true,
-                        onShareChange = { nm, digits ->
-                            sharesDraft = if (digits.isEmpty()) sharesDraft - nm else sharesDraft + (nm to digits)
-                        },
-                        onShareCommit = { flushTextDraftsIfDirty("修改合作画师分账") },
-                        onSplitEvenly = {
-                            val total = priceDraft.trim().toLongOrNull() ?: return@DesktopArtistSharesCard
-                            val even = com.yejing.artvault.splitMoneyEvenly(total, origArtists)
-                            sharesDraft = even.mapValues { it.value.toString() }
-                            state.editArtAutoSave(
-                                art,
-                                buildBaseForm(nextArtistPrices = even),
-                                "均摊合作画师金额",
-                            )
-                        },
-                        onSyncTotalFromSum = { sum ->
-                            priceDraft = sum.toString()
-                            state.editArtAutoSave(
-                                art,
-                                buildBaseForm(nextPrice = sum),
-                                "同步分账合计到总价",
-                            )
-                        },
-                    )
-                }
+                Text(
+                    disp,
+                    color = if (!art.selfMade && origArtists.isEmpty()) Muted else Paper,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                DIcon(DI.ChevronRight, Muted, size = 14.dp)
+            }
+            if (art.kind == ArtKind.Artwork && !art.selfMade && origArtists.size >= 2) {
+                DesktopArtistSharesCard(
+                    artists = origArtists,
+                    shareTexts = sharesDraft,
+                    totalPriceText = priceDraft,
+                    hidePrices = state.hidePrices,
+                    commitOnBlur = true,
+                    onShareChange = { nm, digits ->
+                        sharesDraft = if (digits.isEmpty()) sharesDraft - nm else sharesDraft + (nm to digits)
+                    },
+                    onShareCommit = { flushTextDraftsIfDirty("修改合作画师分账") },
+                    onSplitEvenly = {
+                        val total = priceDraft.trim().toLongOrNull() ?: return@DesktopArtistSharesCard
+                        val even = com.yejing.artvault.splitMoneyEvenly(total, origArtists)
+                        sharesDraft = even.mapValues { it.value.toString() }
+                        state.editArtAutoSave(
+                            art,
+                            buildBaseForm(nextArtistPrices = even),
+                            "均摊合作画师金额",
+                        )
+                    },
+                    onSyncTotalFromSum = { sum ->
+                        priceDraft = sum.toString()
+                        state.editArtAutoSave(
+                            art,
+                            buildBaseForm(nextPrice = sum),
+                            "同步分账合计到总价",
+                        )
+                    },
+                )
             }
 
             // ── 收稿时间（统一日历时间弹窗 + 待矫时「就是这个」一键确认） ──
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DSectionLabel("收稿时间", Modifier.weight(1f))
-                if (dateGuessedDraft) {
+                if (dateGuessedDraft && dateDraft.isNotBlank()) {
                     DChip("推断时间 · 就是这个", selected = true, accentColor = Amber) {
-                        val confirmed = dateDraft.takeIf { it.isNotBlank() } ?: Dates.now()
+                        val confirmed = dateDraft
                         dateDraft = confirmed
                         dateGuessedDraft = false
                         state.editArtAutoSave(
@@ -609,7 +622,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
             }
 
             // ── 归档文件夹 / 非稿件分类（点选即存） ──
-            DSectionLabel(if (art.kind == ArtKind.NonArt) "非稿件分类" else "归档文件夹")
+            DSectionLabel(if (art.kind == ArtKind.NonArt) "副库文件夹" else "归档文件夹")
             val availFolders = if (art.kind == ArtKind.NonArt) state.folders.nonArtFolders else state.folders.artworkFolders
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (art.kind == ArtKind.Artwork) {
@@ -630,7 +643,7 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                 }
             }
 
-            // ── 角色（按世界观分组折叠：默认展开当前世界观与已有跨世界观角色，点击组标题可跨世界观选人，点选即存） ──
+            // ── 角色（跨世界观选择，确认后一次保存） ──
             DSectionLabel("角色 (${art.roleIds.size})")
             if (state.tax.roles.isEmpty()) {
                 Text("暂无可选角色，可在左侧世界观树右键新建", color = Muted, fontSize = 11.5.sp)
@@ -640,10 +653,8 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
                     activeWorldId = art.worldId,
                     selectedRoleIds = art.roleIds.toSet(),
                     contextKey = art.id,
-                    onToggleRole = { r ->
-                        val on = r.id in art.roleIds
-                        val nextR = if (on) art.roleIds - r.id else art.roleIds + r.id
-                        state.editArtAutoSave(art, buildBaseForm(nextRoleIds = nextR), "修改角色")
+                    onConfirm = { roles ->
+                        state.editArtAutoSave(art, buildBaseForm(nextRoleIds = roles.included.toList()), "修改角色")
                     },
                 )
             }
@@ -791,8 +802,8 @@ private fun SingleArtInspector(state: DesktopVaultState, art: Art) {
 
         Spacer(Modifier.height(8.dp))
         DButton(
-            text = if (isDirty) "保存修改" else "✓ 保存",
-            primary = isDirty,
+            text = if (isDirty) "保存修改" else "无待保存修改",
+            primary = isDirty, enabled = isDirty && !state.writing,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 state.editArt(art, buildBaseForm(), "保存稿件信息")
@@ -878,7 +889,12 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
         val set = ids.toSet()
         state.arts.filter { it.id in set }
     }
-    val totalSpend = remember(pickedArts) { pickedArts.mapNotNull { it.priceTotal }.sum() }
+    val totalSpend = remember(pickedArts) {
+        pickedArts.filter { it.counted }.mapNotNull { it.priceTotal }.takeIf { it.isNotEmpty() }?.sum()
+    }
+    val hidden = remember(state.selectedIds, state.filteredArts) {
+        ids.size - state.filteredArts.count { it.id in state.selectedIds }
+    }
     val allArtwork = remember(pickedArts) { pickedArts.all { it.kind == ArtKind.Artwork } }
     val allNonArt = remember(pickedArts) { pickedArts.isNotEmpty() && pickedArts.all { it.kind == ArtKind.NonArt } }
 
@@ -921,10 +937,12 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
 
     val draftPatch = AssignPatch(
         worldId = worldId,
-        folderId = folderId,
-        roleMode = roleMode,
+        folderId = folderId?.takeIf { id ->
+            if (id.isEmpty()) allArtwork else state.folders.byId(id)?.isNonArt == allNonArt && (allArtwork || allNonArt)
+        },
+        roleMode = effectiveSelectionMode(roleMode, roleIds),
         roleIds = roleIds.toList(),
-        tagMode = tagMode,
+        tagMode = effectiveSelectionMode(tagMode, chosenTags),
         tags = chosenTags,
         artist = if (setSelfMade == true) "" else null,
         artists = when {
@@ -933,11 +951,15 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
             else -> null
         },
         selfMade = setSelfMade,
-        platform = platformStr.trim().takeIf { it.isNotEmpty() },
+        platform = platformStr.trim().takeIf { allArtwork && it.isNotEmpty() },
         receivedAt = dateStr.trim().takeIf { it.isNotEmpty() },
-        priceTotal = priceStr.trim().takeIf { it.isNotEmpty() }?.toLongOrNull(),
+        priceTotal = priceStr.trim().takeIf { allArtwork && it.isNotEmpty() }?.toLongOrNull(),
     )
 
+    val preview = remember(draftPatch, pickedArts, state.artists, state.tags, state.dataRevision) {
+        draftPatch.preview(pickedArts, state.artists, state.tags)
+    }
+    val badPrice = allArtwork && priceStr.isNotBlank() && draftPatch.priceTotal == null
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -951,7 +973,8 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
             DIconButton(DI.SidebarCollapse, tint = Muted, size = 26.dp, iconSize = 13.5.dp, onClick = { state.toggleInspector() })
         }
         Text(
-            "合计已记金额 ${if (state.hidePrices) "¥****" else "¥$totalSpend"} · 未选项目保持原值不动",
+            (if (totalSpend == null) "未记金额" else "合计 ${if (state.hidePrices) "¥****" else "¥$totalSpend"}") +
+                if (hidden > 0) " · 含当前不可见的 $hidden 件" else " · 未选字段保持不变",
             color = Muted,
             fontSize = 11.5.sp,
         )
@@ -1000,7 +1023,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("所选条目含有的字段（点 × 立即批量去掉）", color = OnMid, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("所选条目的字段（点 × 确认移除）", color = OnMid, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         if (pickedArts.any { it.worldId != null }) {
                             DChip("清世界观", false) {
                                 state.requestConfirm(
@@ -1009,7 +1032,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                                     confirmLabel = "确认清空",
                                     danger = true,
                                 ) {
-                                    state.applyBatchAssign(ids, AssignPatch(worldId = ""))
+                                    state.applyBatchAssign(pickedArts, AssignPatch(worldId = ""))
                                 }
                             }
                         }
@@ -1026,7 +1049,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                                             confirmLabel = "确认移除",
                                             danger = true,
                                         ) {
-                                            state.applyBatchAssign(ids, AssignPatch(roleMode = FieldMode.Remove, roleIds = listOf(r.id)))
+                                            state.applyBatchAssign(pickedArts, AssignPatch(roleMode = FieldMode.Remove, roleIds = listOf(r.id)))
                                         }
                                     },
                                 )
@@ -1045,7 +1068,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                                             confirmLabel = "确认移除",
                                             danger = true,
                                         ) {
-                                            state.applyBatchAssign(ids, AssignPatch(tagMode = FieldMode.Remove, tags = listOf(tName)))
+                                            state.applyBatchAssign(pickedArts, AssignPatch(tagMode = FieldMode.Remove, tags = listOf(tName)))
                                         }
                                     },
                                 )
@@ -1075,7 +1098,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                     }
                 }
             } else if (allNonArt && state.folders.nonArtFolders.isNotEmpty()) {
-                DSectionLabel("非稿件分类")
+                DSectionLabel("副库文件夹")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     DChip("不改", folderId == null) { folderId = null }
                     state.folders.nonArtFolders.forEach { f ->
@@ -1102,9 +1125,7 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                     selectedRoleIds = roleIds,
                     allowedRoleIds = if (roleMode == FieldMode.Remove) presentRoleIdSet else null,
                     contextKey = roleMode,
-                    onToggleRole = { r ->
-                        roleIds = if (r.id in roleIds) roleIds - r.id else roleIds + r.id
-                    },
+                    onConfirm = { roleIds = it.included },
                 )
             }
 
@@ -1139,35 +1160,35 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
                         chosenTags.joinToString("、") { "#$it" }
                     }
                     Text(label, color = if (chosenTags.isEmpty()) Muted else Accent, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    DIcon(DI.ChevronDown, Muted, size = 14.dp)
+                    DIcon(DI.ChevronRight, Muted, size = 14.dp)
                 }
             }
 
-            if (allArtwork) {
-                DSectionLabel("画师 / 价格 / 平台")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CHigh)
-                        .border(1.dp, Outline, RoundedCornerShape(8.dp))
-                        .clickable { showArtistPicker = true }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val artistDisp = when {
-                        setSelfMade == true -> "设为：自制"
-                        artistTouched && artistList.isEmpty() -> "清空画师"
-                        artistTouched -> "画师：${artistList.joinToString(" / ")}"
-                        else -> "画师：不改（点击选择，支持多选合作）"
-                    }
-                    Text(artistDisp, color = if (!artistTouched && setSelfMade == null) Muted else Paper, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    if (artistTouched || setSelfMade != null) {
-                        Text("重置", color = Muted, fontSize = 11.sp, modifier = Modifier.clickable {
-                            artistTouched = false; artistList = emptyList(); setSelfMade = null
-                        })
-                    }
+            DSectionLabel(if (allArtwork) "画师 / 价格 / 平台" else "画师")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CHigh)
+                    .border(1.dp, Outline, RoundedCornerShape(8.dp))
+                    .clickable { showArtistPicker = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val artistDisp = when {
+                    setSelfMade == true -> "设为：自制"
+                    artistTouched && artistList.isEmpty() -> "清空画师"
+                    artistTouched -> "画师：${artistList.joinToString(" / ")}"
+                    else -> "画师：不改（点击选择，支持多选合作）"
                 }
+                Text(artistDisp, color = if (!artistTouched && setSelfMade == null) Muted else Paper, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                if (artistTouched || setSelfMade != null) {
+                    Text("重置", color = Muted, fontSize = 11.sp, modifier = Modifier.clickable {
+                        artistTouched = false; artistList = emptyList(); setSelfMade = null
+                    })
+                }
+            }
+            if (allArtwork) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DTextField(priceStr, { priceStr = it.filter(Char::isDigit) }, "单件价格 ¥ (不改)", modifier = Modifier.weight(1f))
                     DTextField(platformStr, { platformStr = it }, "平台 (不改)", modifier = Modifier.weight(1f))
@@ -1197,38 +1218,63 @@ private fun BatchAssignInspector(state: DesktopVaultState) {
         }
 
         Spacer(Modifier.height(8.dp))
+        if (badPrice || !draftPatch.isEmpty) {
+            Text(
+                if (badPrice) "金额超出范围" else preview.summary,
+                color = if (badPrice || preview.clearedShares > 0) Warn else OnMid,
+                fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
         DButton(
-            text = if (draftPatch.isEmpty) "在上方选择要批量修改的项" else "应用批量修改 (${ids.size} 件)",
+            text = when {
+                draftPatch.isEmpty -> "请选择要修改的字段"
+                preview.changes == 0 -> "所选条目已符合条件"
+                else -> "核对修改 · ${preview.changes} 件"
+            },
             primary = true,
-            enabled = !draftPatch.isEmpty,
+            enabled = !badPrice && preview.changes > 0 && pickedArts.size == ids.size,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
+                fun FieldMode.action() = when (this) {
+                    FieldMode.Skip -> "保持"
+                    FieldMode.Add -> "追加"
+                    FieldMode.Remove -> "移除"
+                    FieldMode.Replace -> "覆盖"
+                    FieldMode.Clear -> "清空"
+                }
                 val summaryLines = buildList {
-                    worldId?.let { add(if (it.isEmpty()) "• 清空世界观" else "• 世界观 → ${state.tax.worldName(it) ?: it}") }
-                    folderId?.let { add(if (it.isEmpty()) "• 归档 → 未分类" else "• 归档 → ${state.folders.byId(it)?.name ?: it}") }
-                    if (roleMode != FieldMode.Skip) add("• 角色：${roleMode.name} (${roleIds.size} 个)")
-                    if (tagMode != FieldMode.Skip) add("• 标签：${tagMode.name} (${chosenTags.size} 个)")
-                    if (setSelfMade == true) add("• 画师 → 自制") else if (artistTouched) add(if (artistList.isEmpty()) "• 清空画师" else "• 画师 → ${artistList.joinToString(" / ")}")
-                    priceStr.trim().takeIf { it.isNotEmpty() }?.let { add("• 单件价格 → ¥$it") }
-                    platformStr.trim().takeIf { it.isNotEmpty() }?.let { add("• 平台 → $it") }
-                    dateStr.trim().takeIf { it.isNotEmpty() }?.let { add("• 收稿时间 → $it") }
+                    draftPatch.worldId?.let { add(if (it.isEmpty()) "清空世界观" else "世界观 → ${state.tax.worldName(it) ?: it}") }
+                    draftPatch.folderId?.let { add(if (it.isEmpty()) "归档 → 未分类" else "归档 → ${state.folders.byId(it)?.name ?: it}") }
+                    if (draftPatch.hasRoleChange) add("${draftPatch.roleMode.action()}角色 " +
+                        roleIds.joinToString("、") { id -> state.tax.roles.find { it.id == id }?.name ?: id })
+                    if (draftPatch.hasTagChange) add("${draftPatch.tagMode.action()}标签 " + chosenTags.joinToString("、"))
+                    if (setSelfMade == true) add("画师 → 自制") else if (artistTouched) add(if (artistList.isEmpty()) "清空画师" else "画师 → ${artistList.joinToString(" / ")}")
+                    draftPatch.priceTotal?.let { add("单件价格 → " + if (state.hidePrices) "¥****" else "¥$it") }
+                    draftPatch.platform?.let { add("平台 → $it") }
+                    draftPatch.receivedAt?.let { add("收稿时间 → $it") }
                 }.joinToString("\n")
-                val snapPatch = draftPatch
-                val clearSplitCount = countBatchSplitClears(pickedArts, snapPatch, state.artists)
-                val splitWarn = if (clearSplitCount > 0) {
-                    "\n\n⚠ 注意：本次修改画师或单件价格将清除 $clearSplitCount 件合作稿的既有分账（画师集合与总价均未变的稿件会自动保留分账）。"
-                } else ""
                 state.requestConfirm(
-                    title = "确认批量修改 ${ids.size} 件条目",
-                    message = "即将对所选 ${ids.size} 件条目应用以下修改：\n$summaryLines$splitWarn\n\n未选字段保持原值不动，修改后可按 Ctrl+Z 一键撤销。",
-                    confirmLabel = "确认应用 (${ids.size} 件)",
+                    title = "核对批量修改 · 共 ${ids.size} 件",
+                    message = buildString {
+                        append(preview.summary)
+                        if (hidden > 0) append("\n包含当前视角外的 $hidden 件。")
+                        append("\n\n$summaryLines")
+                        if (preview.overwrites.isNotEmpty()) {
+                            append("\n\n将覆盖或移除已有值的稿件\n")
+                            append(preview.overwrites.joinToString("、", limit = 12, truncated = "…") { it.title.ifBlank { "未命名" } })
+                        }
+                        append("\n\n可按 Ctrl+Z 撤销，核对后被其他设备改动的稿件将跳过。")
+                    },
+                    confirmLabel = "应用修改 · ${preview.changes} 件",
+                    danger = preview.clearedShares > 0,
                 ) {
-                    state.applyBatchAssign(ids, snapPatch)
-                    worldId = null; folderId = null
-                    roleMode = FieldMode.Skip; roleIds = emptySet()
-                    tagMode = FieldMode.Skip; chosenTags = emptyList()
-                    artistTouched = false; artistList = emptyList(); setSelfMade = null
-                    priceStr = ""; platformStr = ""; dateStr = ""
+                    state.applyBatchAssign(pickedArts, draftPatch) {
+                        worldId = null; folderId = null
+                        roleMode = FieldMode.Skip; roleIds = emptySet()
+                        tagMode = FieldMode.Skip; chosenTags = emptyList()
+                        artistTouched = false; artistList = emptyList(); setSelfMade = null
+                        priceStr = ""; platformStr = ""; dateStr = ""
+                    }
                 }
             },
         )
@@ -1326,33 +1372,5 @@ private fun BatchModeChips(mode: FieldMode, onChange: (FieldMode) -> Unit) {
         DChip("移除", mode == FieldMode.Remove) { onChange(FieldMode.Remove) }
         DChip("覆盖", mode == FieldMode.Replace) { onChange(FieldMode.Replace) }
         DChip("清空", mode == FieldMode.Clear, excluded = mode == FieldMode.Clear) { onChange(FieldMode.Clear) }
-    }
-}
-
-/** 统计本次批量修改会清空既有合作分账的稿件数量（与 core ArtworkCommands.applyPatch 口径完全一致） */
-internal fun countBatchSplitClears(
-    arts: List<Art>,
-    patch: AssignPatch,
-    artists: com.yejing.artvault.ArtistBook,
-): Int {
-    val artistNames = (patch.artists ?: listOfNotNull(patch.artist))
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-    val touchesArtist = patch.selfMade == true || patch.artists != null || patch.artist != null
-    val hasNewArtist = touchesArtist && patch.selfMade != true && artistNames.any { artists.byName(it) == null }
-    val targetArtistIds = if (touchesArtist && patch.selfMade != true && !hasNewArtist) {
-        artistNames.mapNotNull { artists.byName(it)?.id }.toSet()
-    } else emptySet()
-
-    return arts.count { a ->
-        if (a.kind != ArtKind.Artwork || a.artistPrices.isEmpty()) return@count false
-        val artistClears = when {
-            patch.selfMade == true -> true
-            patch.artists != null || patch.artist != null ->
-                hasNewArtist || targetArtistIds != a.allArtistIds.toSet()
-            else -> false
-        }
-        val priceClears = patch.priceTotal != null && a.priceTotal != patch.priceTotal
-        artistClears || priceClears
     }
 }

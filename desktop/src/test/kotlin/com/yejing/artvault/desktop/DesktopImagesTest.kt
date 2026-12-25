@@ -1,5 +1,6 @@
 package com.yejing.artvault.desktop
 
+import com.yejing.artvault.browse.preview
 import org.jetbrains.skia.Color
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Paint
@@ -133,13 +134,24 @@ class DesktopImagesTest {
             id = "01JTEST02", title = "阿绫:中秋贺图", receivedAt = "2026-09-15",
             priceTotal = null, platform = "", versions = listOf(ver),
         )
-        val exported = DesktopOsActions.prepareNamedExportFiles(listOf(art1, art2), lib)
+        val dir = tmp.newFolder("transfers")
+        val exported = DesktopOsActions.prepareNamedExportFiles(listOf(art1, art2), lib, directory = dir)
         assertEquals(2, exported.size)
         assertEquals("2026-09-15_阿绫_中秋贺图.png", exported[0].name)
         assertEquals("2026-09-15_阿绫_中秋贺图_2.png", exported[1].name)
         assertTrue(exported.all { it.isFile && it.length() == pngBytes.size.toLong() })
-        // 原 blob 完好无损
-        assertTrue(lib.blob(ver)?.isFile == true)
+        exported.first().writeText("edited by another application")
+        assertTrue(lib.blob(ver)!!.readBytes().contentEquals(pngBytes))
+        assertTrue(exported.last().readBytes().contentEquals(pngBytes))
+        val other = ver.copy(id = "v2", blob = "e".repeat(64), label = "背景版", isPrimary = false)
+        val multiple = art1.copy(versions = listOf(ver, other))
+        lib.thumb(other).apply { parentFile.mkdirs(); writeBytes(pngBytes) }
+        assertTrue(DesktopOsActions.prepareNamedExportFiles(listOf(multiple), lib, other, dir).isEmpty())
+        val alt = File(vault, "blobs/ee/${other.blob}.png").apply { parentFile.mkdirs(); writeText("alternative") }
+        val extra = DesktopOsActions.prepareNamedExportFiles(listOf(multiple), lib, other, dir).single()
+        assertTrue(extra.name.endsWith("_背景版.png"))
+        assertEquals(alt.readText(), extra.readText())
+        assertNotNull(kotlinx.coroutines.runBlocking { DesktopImages.importPreview(srcPng) })
     }
 
     @Test
@@ -153,7 +165,7 @@ class DesktopImagesTest {
     }
 
     @Test
-    fun `countBatchSplitClears matches core split preservation rules`() {
+    fun `batch preview matches core split preservation rules`() {
         val vault = tmp.newFolder("split_warn_vault")
         com.yejing.artvault.VaultLocator.initVault(vault)
         val artists = com.yejing.artvault.ArtistBook.load(vault)
@@ -171,41 +183,26 @@ class DesktopImagesTest {
             versions = emptyList(),
         )
 
+        val tags = com.yejing.artvault.TagBook.load(vault)
         // 相同画师集合（仅调换顺序）+ 相同价格 → 不清除分账
         assertEquals(
             0,
-            countBatchSplitClears(
-                listOf(art),
-                com.yejing.artvault.AssignPatch(artists = listOf("画师乙", "画师甲"), priceTotal = 300L),
-                artists,
-            ),
+            com.yejing.artvault.AssignPatch(artists = listOf("画师乙", "画师甲"), priceTotal = 300L).preview(listOf(art), artists, tags).clearedShares,
         )
         // 改变画师集合 → 清除分账
         assertEquals(
             1,
-            countBatchSplitClears(
-                listOf(art),
-                com.yejing.artvault.AssignPatch(artists = listOf("画师甲")),
-                artists,
-            ),
+            com.yejing.artvault.AssignPatch(artists = listOf("画师甲")).preview(listOf(art), artists, tags).clearedShares,
         )
         // 改变总价 → 清除分账
         assertEquals(
             1,
-            countBatchSplitClears(
-                listOf(art),
-                com.yejing.artvault.AssignPatch(priceTotal = 350L),
-                artists,
-            ),
+            com.yejing.artvault.AssignPatch(priceTotal = 350L).preview(listOf(art), artists, tags).clearedShares,
         )
         // 设为自制 → 清除分账
         assertEquals(
             1,
-            countBatchSplitClears(
-                listOf(art),
-                com.yejing.artvault.AssignPatch(selfMade = true),
-                artists,
-            ),
+            com.yejing.artvault.AssignPatch(selfMade = true).preview(listOf(art), artists, tags).clearedShares,
         )
     }
 
@@ -223,5 +220,21 @@ class DesktopImagesTest {
         assertNotNull(bmp)
         assertEquals(512, bmp!!.width)
         assertEquals(128, bmp.height)
+    }
+    @Test fun mixedDropKeepsUserFilesAndPrunesInternalImages() {
+        val parent = tmp.newFolder("photos")
+        val root = File(parent, "vault").apply { mkdirs() }
+        val file = File(parent, "art.jpg").apply { writeText("test") }
+        val internal = File(root, "thumbs/preview.webp").apply { parentFile.mkdirs(); writeText("thumb") }
+        val blobs = File(root, "blobs").apply { mkdirs() }
+        File(blobs, "shared.png").writeText("original")
+        val more = File(parent, "more").apply { mkdirs() }
+        val second = File(more, "another.png").apply { writeText("second") }
+        val result = DesktopOsActions.resolveImportSources(listOf(file, internal, parent, more, blobs), root)
+        assertEquals(setOf(file.canonicalFile, second.canonicalFile), result.images.toSet())
+        assertNotNull(result.warning)
+        assertEquals(more, DesktopOsActions.resolveImportSources(listOf(more), root).folder)
+        assertNotNull(DesktopOsActions.resolveImportSources(listOf(root), root).warning)
+        assertTrue(DesktopOsActions.resolveImportSources(listOf(internal), root).images.isEmpty())
     }
 }

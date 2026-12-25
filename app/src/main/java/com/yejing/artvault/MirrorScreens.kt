@@ -1,6 +1,7 @@
 package com.yejing.artvault
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -407,7 +409,14 @@ fun MirrorPreviewScreen(
     onConfirmSync: (Mirror.DryRunReport) -> Unit,
     onClose: () -> Unit,
 ) {
-    BackHandler { onClose() }
+    val stopFlag = remember { AtomicBoolean(false) }
+    BackHandler {
+        stopFlag.set(true)
+        onClose()
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { stopFlag.set(true) }
+    }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var deepHash by remember { mutableStateOf(false) }
@@ -416,7 +425,6 @@ fun MirrorPreviewScreen(
     var hashTotal by remember { mutableIntStateOf(0) }
     var report by remember { mutableStateOf<Mirror.DryRunReport?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    val stopFlag = remember { AtomicBoolean(false) }
 
     LaunchedEffect(root, fields, policies, autoCleanExtra, deepHash) {
         stopFlag.set(false)
@@ -427,15 +435,9 @@ fun MirrorPreviewScreen(
         hashTotal = 0
         val res = runCatching {
             withContext(Dispatchers.IO) {
-                val freshArts = lib.load()
-                val freshTax = Taxonomy(File(root, "meta/taxonomy.json")).load()
-                val freshFolders = FolderBook.load(root)
                 Mirror.dryRun(
                     root = root,
                     lib = lib,
-                    arts = freshArts,
-                    tax = freshTax,
-                    folders = freshFolders,
                     fields = fields,
                     policies = policies,
                     autoCleanExtra = autoCleanExtra,
@@ -448,8 +450,10 @@ fun MirrorPreviewScreen(
                 )
             }
         }
+        val err = res.exceptionOrNull()
+        if (err is kotlinx.coroutines.CancellationException) throw err
         report = res.getOrNull()
-        errorText = res.exceptionOrNull()?.let { it.message ?: it::class.simpleName }
+        errorText = err?.let { it.message ?: it::class.simpleName }
         running = false
     }
 
@@ -814,6 +818,7 @@ private fun PreviewCollapsibleGroup(
     defaultExpanded: Boolean,
 ) {
     var expanded by remember(title, paths.size) { mutableStateOf(defaultExpanded) }
+    val chevronRot by rememberAppFloatAsState(if (expanded) 90f else 0f, MotionSpring)
     val showLimit = 10
     Column(
         Modifier
@@ -821,6 +826,7 @@ private fun PreviewCollapsibleGroup(
             .clip(RoundedCornerShape(16.dp))
             .background(CardBg)
             .border(1.dp, if (accent == Warn) Warn.copy(alpha = 0.35f) else OutlineSoft, RoundedCornerShape(16.dp))
+            .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 420f))
             .padding(14.dp),
     ) {
         Row(
@@ -829,7 +835,12 @@ private fun PreviewCollapsibleGroup(
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (expanded) "▾" else "▸", style = T.bodySm, color = Muted)
+            Text(
+                "▸",
+                style = T.bodySm,
+                color = Muted,
+                modifier = Modifier.graphicsLayer { rotationZ = chevronRot },
+            )
             Spacer(Modifier.width(6.dp))
             Text(title, style = T.bodySm, color = Paper, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text(

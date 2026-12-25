@@ -257,8 +257,8 @@ internal fun FormWorld(tax: Taxonomy, value: String?, initiallyOpen: Boolean = f
 }
 
 @Composable
-internal fun NonArtCategory(options: List<FolderEntity>, value: String?, change: (String?) -> Unit) {
-    ChoiceField("非稿件分类", options.map { it.id to it.name }, value, null, change = change)
+internal fun NonArtCategory(options: List<FolderEntity>, value: String?, initiallyOpen: Boolean = false, change: (String?) -> Unit) {
+    ChoiceField("副库文件夹", options.map { it.id to it.name }, value, null, initiallyOpen = initiallyOpen, change = change)
 }
 
 @Composable
@@ -289,7 +289,8 @@ internal fun NewArchiveAction(folders: FolderBook, change: (String) -> Unit) {
     androidx.compose.material3.TextButton(enabled = !saving, onClick = { adding = true }) {
         androidx.compose.material3.Text(if (saving) "创建中…" else "＋ 新建归档文件夹", color = Accent)
     }
-    if (adding) TextPromptDialog(
+    TextPromptDialog(
+        visible = adding,
         title = "新建归档文件夹", hint = "导出目录名称", onDismiss = { adding = false },
         onConfirm = { name ->
             adding = false

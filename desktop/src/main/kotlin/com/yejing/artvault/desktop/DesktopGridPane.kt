@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -33,11 +34,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +51,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -76,6 +74,7 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -83,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
@@ -92,9 +92,9 @@ import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.Dates
 import com.yejing.artvault.Filter
-import com.yejing.artvault.FilterPreset
 import com.yejing.artvault.FilterPresets
-import com.yejing.artvault.Gap
+import com.yejing.artvault.GalleryScope
+import com.yejing.artvault.organizableGaps
 import com.yejing.artvault.KindFilter
 import com.yejing.artvault.SYS_NON_ART_DERIVED
 import com.yejing.artvault.Sort
@@ -107,7 +107,6 @@ import com.yejing.artvault.formatDisplayMoney
 import com.yejing.artvault.groupByInitialJvm
 import com.yejing.artvault.tagPool
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -154,10 +153,9 @@ fun DesktopGridPane(
     state: DesktopVaultState,
     searchFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
+    controlsInset: Dp = 0.dp,
 ) {
-    val visibleArts = remember(state.arts, state.filter, state.nav, state.dataRevision) {
-        state.filteredArts
-    }
+    val visibleArts = state.filteredArts
     val visibleIds = remember(visibleArts) { visibleArts.map { it.id } }
 
     // 统计每件条目被关联（入链 + 出链）的总数，在卡片右下角展示关联角标
@@ -173,9 +171,16 @@ fun DesktopGridPane(
     val activeTab = state.activeTab
     val showFilterPanel = activeTab.showFilterPanel
     var showBatchConvertNonArt by remember { mutableStateOf(false) }
-    val gridState = activeTab.gridState
-    val staggeredState = activeTab.staggeredState
-    val scope = rememberCoroutineScope()
+    var toArtwork by remember { mutableStateOf<List<Art>?>(null) }
+    val scroll = activeTab.scroll()
+    val gridState = scroll.grid
+    val staggeredState = scroll.masonry
+    LaunchedEffect(activeTab.focusSearch) {
+        if (activeTab.focusSearch) {
+            searchFocusRequester.requestFocus()
+            activeTab.focusSearch = false
+        }
+    }
 
     val rows = remember(visibleArts, state.filter.sort, state.expandVersions) {
         val out = ArrayList<GridRow>(visibleArts.size + 24)
@@ -199,10 +204,39 @@ fun DesktopGridPane(
         out
     }
 
-    // 排序/筛选大变化时回到顶部（遵循 AGENTS.md：防止网格锚定旧 key 飞走）
-    LaunchedEffect(state.filter.sort, state.nav, state.filter.worldId, state.filter.folderId, state.filter.kind) {
-        gridState.scrollToItem(0)
-        staggeredState.scrollToItem(0)
+    // 按 ID 定位，避免月份分隔行、展开的版本和编辑后重新排序造成偏移。
+    LaunchedEffect(scroll, scroll.reveal, state.lightboxArtId, state.gridViewMode) {
+        val id = scroll.reveal ?: return@LaunchedEffect
+        if (state.lightboxArtId != null) return@LaunchedEffect
+        val index = visibleIds.indexOf(id)
+        if (index >= 0) when (state.gridViewMode) {
+            DesktopGridViewMode.Masonry -> {
+                val layout = staggeredState.layoutInfo
+                val cell = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                if (cell == null || cell.offset.y < 0 || cell.offset.y + cell.size.height > layout.viewportEndOffset - layout.afterContentPadding) {
+                    staggeredState.scrollToItem(index)
+                }
+            }
+            DesktopGridViewMode.Table -> {
+                val layout = scroll.table.layoutInfo
+                val cell = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                if (cell == null || cell.offset < 0 || cell.offset + cell.size > layout.viewportEndOffset - layout.afterContentPadding) {
+                    scroll.table.scrollToItem(index)
+                }
+            }
+            else -> {
+                val position = rows.indexOfFirst {
+                    (it is GridRow.Card && it.art.id == id) || (it is GridRow.ExpandedGroup && it.art.id == id)
+                }
+                val layout = gridState.layoutInfo
+                val cell = layout.visibleItemsInfo.firstOrNull { it.index == position }
+                if (position >= 0 && (cell == null || cell.offset.y < 0 ||
+                    cell.offset.y + cell.size.height > layout.viewportEndOffset - layout.afterContentPadding)) {
+                    gridState.scrollToItem(position)
+                }
+            }
+        }
+        if (scroll.reveal == id) scroll.reveal = null
     }
 
     // 橡皮筋拉框（Marquee）状态
@@ -225,11 +259,8 @@ fun DesktopGridPane(
         }
     }
 
-    val floatingTopPad = when {
-        showFilterPanel -> 220.dp
-        state.nav == DesktopNav.ToClean -> 104.dp
-        else -> 66.dp
-    }
+    val headerDensity = LocalDensity.current
+    var floatingTopPad by remember { mutableStateOf(98.dp) }
 
     Box(modifier.fillMaxSize()) {
         // ── 顶部真正悬浮于滚动画布之上的液态玻璃工具胶囊（L2 + zIndex 置顶） ──
@@ -237,6 +268,7 @@ fun DesktopGridPane(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .onSizeChanged { floatingTopPad = with(headerDensity) { it.height.toDp() + 5.dp } }
                 .zIndex(10f),
         ) {
             Box(
@@ -264,11 +296,25 @@ fun DesktopGridPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (state.filter.kind != KindFilter.Artwork) {
-                            FilterTokenPill(state.filter.kind.label) {
-                                state.filter = state.filter.copy(kind = KindFilter.Artwork)
-                            }
+                    if (state.filter.hasExplicitKind) {
+                        FilterTokenPill(state.filter.kind.label) { state.filter = state.filter.chooseKind(null) }
+                    }
+                    state.filter.artistId?.let { id ->
+                        FilterTokenPill(if (id == com.yejing.artvault.SELF_MADE_ARTIST) "自制" else state.artists.byId(id)?.name ?: "画师档案缺失") {
+                            state.filter = state.filter.copy(artistId = null)
                         }
+                    }
+                    if (state.filter.starredOnly) FilterTokenPill("只看星标") { state.filter = state.filter.copy(starredOnly = false) }
+                    if (state.filter.requireAnyPet || state.filter.excludePets) {
+                        FilterTokenPill(if (state.filter.requireAnyPet) "含任意附属" else "不含附属") {
+                            state.filter = state.filter.copy(requireAnyPet = false, excludePets = false)
+                        }
+                    }
+                    state.filter.excludedFolderIds.forEach { id ->
+                        FilterTokenPill("排除 " + (state.folders.byId(id)?.name ?: "未分类")) {
+                            state.filter = state.filter.copy(excludedFolderIds = state.filter.excludedFolderIds - id)
+                        }
+                    }
                         state.filter.folderId?.let { fid ->
                             val fn = if (fid == UNSORTED_FOLDER) "未分类" else state.folders.byId(fid)?.name ?: "归档"
                             FilterTokenPill("📁 $fn") { state.filter = state.filter.copy(folderId = null) }
@@ -409,7 +455,7 @@ fun DesktopGridPane(
                                 onClick = {
                                     importMenu = false
                                     val picked = DesktopOsActions.pickImageFiles()
-                                    if (picked.isNotEmpty()) state.pendingImportFiles = picked
+                                    if (picked.isNotEmpty()) state.beginImport(picked)
                                 },
                             )
                             DropdownMenuItem(
@@ -452,12 +498,19 @@ fun DesktopGridPane(
                             onDismissRequest = { moreMenu = false },
                             modifier = Modifier.background(CardBg),
                         ) {
+                        if (state.nav != DesktopNav.ToClean) {
+                            DropdownMenuItem(
+                                text = { Text("跟随当前视角", color = if (!state.filter.hasExplicitKind) Accent else Paper, fontSize = 12.sp) },
+                                onClick = { moreMenu = false; state.filter = state.filter.chooseKind(null) },
+                            )
                             KindFilter.entries.forEach { k ->
+                                val chosen = state.filter.hasExplicitKind && state.filter.kind == k
                                 DropdownMenuItem(
-                                    text = { Text("类型：${k.label}${if (state.filter.kind == k) " ✓" else ""}", color = if (state.filter.kind == k) Accent else Paper, fontSize = 12.sp) },
-                                    onClick = { moreMenu = false; state.filter = state.filter.copy(kind = k) },
+                                    text = { Text("类型 · ${k.label}${if (chosen) " ✓" else ""}", color = if (chosen) Accent else Paper, fontSize = 12.sp) },
+                                    onClick = { moreMenu = false; state.filter = state.filter.chooseKind(k) },
                                 )
                             }
+                        }
                             if (state.gridViewMode != DesktopGridViewMode.Table) {
                                 DropdownMenuItem(
                                     text = { Text("网格放大 / 减少列数 (${state.gridColumns} → ${(state.gridColumns - 1).coerceAtLeast(2)} 列)", color = Paper, fontSize = 12.sp) },
@@ -495,14 +548,6 @@ fun DesktopGridPane(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("生成当前海报 (${visibleArts.size} 件)", color = if (visibleArts.isNotEmpty()) Accent else Muted, fontSize = 12.sp) },
-                                enabled = visibleArts.isNotEmpty(),
-                                onClick = {
-                                    moreMenu = false
-                                    state.openPoster(visibleArts, state.filter)
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text(if (state.isMultiSelectLocked) "退出多选模式…" else "开启多选模式", color = Paper, fontSize = 12.sp) },
                                 onClick = {
                                     moreMenu = false
@@ -517,13 +562,7 @@ fun DesktopGridPane(
                                     onClick = {
                                         moreMenu = false
                                         state.focusArtIfUnlocked(lastId)
-                                        if (state.gridViewMode == DesktopGridViewMode.Masonry) {
-                                            val idx = visibleArts.indexOfFirst { it.id == lastId }
-                                            if (idx >= 0) scope.launch { staggeredState.animateScrollToItem(idx) }
-                                        } else {
-                                            val idx = rows.indexOfFirst { it is GridRow.Card && it.art.id == lastId }
-                                            if (idx >= 0) scope.launch { gridState.animateScrollToItem(idx) }
-                                        }
+                                        scroll.reveal = lastId
                                     },
                                 )
                             }
@@ -548,49 +587,52 @@ fun DesktopGridPane(
                 }
             }
 
-            // ── 待整理缺口快捷条 ──
-            if (state.nav == DesktopNav.ToClean) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    DChip(
-                        text = "全部缺口",
-                        selected = state.filter.gaps.isEmpty() || state.filter.gaps.size == Gap.entries.size,
-                        onClick = { state.filter = state.filter.copy(gaps = emptySet()) },
-                    )
-                    Gap.entries.forEach { gap ->
-                        val on = gap in state.filter.gaps
+            Column(Modifier.fillMaxWidth().padding(end = controlsInset)) {
+                // ── 待整理缺口快捷条 ──
+                if (state.nav == DesktopNav.Gallery) GalleryScopeLine(state, visibleArts.size)
+                if (state.nav == DesktopNav.ToClean) {
+                    val available = state.gapScope.organizableGaps()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .background(Ink.copy(alpha = 0.96f), RoundedCornerShape(10.dp))
+                            .horizontalScroll(rememberScrollState()).padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         DChip(
-                            text = gap.label,
-                            selected = on,
-                            onClick = {
-                                val next = if (on) state.filter.gaps - gap else state.filter.gaps + gap
-                                state.filter = state.filter.copy(gaps = next)
-                            },
+                            text = if (state.gapScope == ArtKind.NonArt) "副库 · 全部缺口" else "稿件 · 全部缺口",
+                            selected = state.filter.gaps.isEmpty() || state.filter.gaps == available,
+                            onClick = { state.filter = state.filter.copy(gaps = emptySet()) },
                         )
+                        available.forEach { gap ->
+                            val on = gap in state.filter.gaps
+                            DChip(
+                                text = gap.label,
+                                selected = on,
+                                onClick = {
+                                    val next = if (state.filter.gaps == available) setOf(gap) else if (on) state.filter.gaps - gap else state.filter.gaps + gap
+                                    state.filter = state.filter.copy(gaps = next)
+                                },
+                            )
+                        }
                     }
                 }
-            }
 
-            // ── 可折叠高级多维筛选面板 ──
-            if (showFilterPanel) {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).glassSurface(level = 2, shape = RoundedCornerShape(14.dp), elevation = 10.dp)) {
-                    DesktopFilterBar(state = state)
+                // ── 可折叠高级多维筛选面板 ──
+                if (showFilterPanel) {
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).glassSurface(level = 2, shape = RoundedCornerShape(14.dp), elevation = 10.dp)) {
+                        androidx.compose.runtime.key(state.activeTabId) { DesktopFilterBar(state = state) }
+                    }
                 }
             }
         }
 
         // ── 中央全高画布（滚动时彩色稿件直接从悬浮玻璃工具胶囊底下穿过） ──
         if (visibleArts.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(top = floatingTopPad)) {
+            Box(Modifier.fillMaxSize().padding(top = floatingTopPad, end = controlsInset)) {
                 DEmptyState(
                     title = if (state.arts.isEmpty()) "稿仓还是空的" else "当前条件下没有匹配的条目",
-                    subtitle = if (state.arts.isEmpty()) "直接把图片或文件夹拖进窗口，或按 Ctrl+V 粘贴图片即可入库" else "试试放宽筛选条件或点击右上角清空筛选",
-                    actionLabel = if (state.arts.isEmpty()) "扫描文件夹入库" else "清空筛选",
+                    subtitle = if (state.arts.isEmpty()) "直接把图片或文件夹拖进窗口，或按 Ctrl+V 粘贴图片即可入库" else if (state.filter.isEmpty) "当前视角下暂时没有作品" else "试试放宽筛选条件或清空筛选",
+                    actionLabel = if (state.arts.isEmpty())  "扫描文件夹入库" else if (state.filter.isEmpty) "查看全部" else "清空筛选",
                     onAction = {
                         if (state.arts.isEmpty()) {
                             DesktopOsActions.pickDirectory("选择待导入的图片文件夹")?.let { dir ->
@@ -598,7 +640,8 @@ fun DesktopGridPane(
                                 if (err != null) state.showToast(err) else state.pendingScanFolder = dir
                             }
                         } else {
-                            state.filter = Filter(sort = state.filter.sort)
+                            if (state.filter.isEmpty) state.switchScope(GalleryScope.All)
+                            else state.filter = Filter(sort = state.filter.sort)
                         }
                     },
                 )
@@ -648,7 +691,7 @@ fun DesktopGridPane(
                                     return@awaitEachGesture
                                 }
                             }
-                            val origin = startPos!!
+                            val origin = startPos
                             val hitCardId = cardBounds.entries.firstOrNull { it.value.contains(origin) }?.key
                             val baseSel = state.selectedIds
                             var draggingMarquee = false
@@ -861,107 +904,6 @@ fun DesktopGridPane(
                     )
                 }
 
-                // 底部居中液态玻璃多选浮坞（L2，精简为最多 5 个动作，次要操作收进 ⋯）
-                if (state.selectedIds.size > 1 || state.multiSelectMode) {
-                    val selList = remember(state.selectedIds) { state.selectedIds.toList() }
-                    val selArts = remember(state.selectedIds, state.arts) {
-                        state.arts.filter { it.id in state.selectedIds }
-                    }
-                    val selSpend = remember(selArts) { selArts.filter { it.counted }.mapNotNull { it.priceTotal }.takeIf { it.isNotEmpty() }?.sum() }
-                    val hasArtwork = remember(selArts) { selArts.any { it.kind == ArtKind.Artwork } }
-                    var dockMore by remember { mutableStateOf(false) }
-
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 16.dp, start = 16.dp, end = 16.dp)
-                            .glassSurface(level = 2, shape = RoundedCornerShape(999.dp), highlighted = true, elevation = 16.dp)
-                            .padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "已选 ${selList.size} 件" + if (selSpend != null) " · ${if (state.hidePrices) "¥****" else "¥$selSpend"}" else "",
-                            color = Accent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (selList.size == 2) {
-                            DButton("对照", icon = DI.Columns, onClick = { state.openDualCompare(selList[0], selList[1]) })
-                        }
-                        if (selList.size >= 2) {
-                            DButton("合并", icon = DI.Merge, onClick = { state.requestMerge(state.selectedIds) })
-                        }
-                        if (selList.isNotEmpty()) {
-                            DButton("生成海报", onClick = {
-                                state.openPoster(selArts, state.filter)
-                            })
-                            DButton("复制文件", onClick = {
-                                val n = DesktopOsActions.copyArtsToClipboard(selArts, state.lib)
-                                if (n > 0) state.showToast("已复制 $n 个原图文件到剪贴板（微信/QQ/PS可直接粘贴）")
-                            })
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(AccentC)
-                                    .onPointerEvent(PointerEventType.Press) { state.externalDragHandleArmed = true }
-                                    .onPointerEvent(PointerEventType.Release) { state.externalDragHandleArmed = false }
-                                    .onPointerEvent(PointerEventType.Exit) {
-                                        if (!it.buttons.isPrimaryPressed) state.externalDragHandleArmed = false
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                            ) {
-                                Text("📤 拖出", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        Box {
-                            DIconButton(DI.More, tint = OnMid, size = 28.dp, iconSize = 15.dp, onClick = { dockMore = true })
-                            DropdownMenu(expanded = dockMore, onDismissRequest = { dockMore = false }, modifier = Modifier.background(CardBg)) {
-                                DropdownMenuItem(
-                                    text = { Text("全选当前 (${visibleArts.size} 件)", color = Paper, fontSize = 12.sp) },
-                                    onClick = { dockMore = false; state.selectAllVisible() },
-                                )
-                                if (selList.isNotEmpty()) {
-                                    if (selList.size == 2) {
-                                        DropdownMenuItem(
-                                            text = { Text("互相关联这 2 件…", color = Accent, fontSize = 12.sp) },
-                                            onClick = {
-                                                dockMore = false
-                                                state.showLinkPairFor = selList[0] to selList[1]
-                                            },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (selList.size == 2) "关联到其他条目…" else "批量建立双向关联…",
-                                                color = Paper,
-                                                fontSize = 12.sp,
-                                            )
-                                        },
-                                        onClick = { dockMore = false; state.showLinkDialogFor = selList },
-                                    )
-                                    if (hasArtwork && state.folders.nonArtFolders.isNotEmpty()) {
-                                        DropdownMenuItem(
-                                            text = { Text("批量转为非稿件…", color = Paper, fontSize = 12.sp) },
-                                            onClick = { dockMore = false; showBatchConvertNonArt = true },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text("移入回收站 (${selList.size} 件)", color = Warn, fontSize = 12.sp) },
-                                        onClick = { dockMore = false; state.showDeleteConfirmFor = selList },
-                                    )
-                                }
-                            }
-                        }
-                        if (state.isMultiSelectLocked) {
-                            DButton("退出多选", danger = true, compact = true, onClick = { state.requestExitMultiSelect() })
-                        } else {
-                            DIconButton(DI.Close, tint = OnMid, size = 28.dp, iconSize = 13.dp, onClick = { state.clearSelection() })
-                        }
-                    }
-                }
-
                 // 右下角 Ctrl+滚轮缩放列数短暂玻璃提示
                 state.zoomToastText?.let { zt ->
                     Box(
@@ -976,11 +918,153 @@ fun DesktopGridPane(
                 }
             }
         }
+
+        // 底部居中液态玻璃多选浮坞（L2，精简为最多 5 个动作，次要操作收进 ⋯）
+        if (state.selectedIds.size > 1 || state.multiSelectMode) {
+            val selList = remember(state.selectedIds) { state.selectedIds.toList() }
+            val selArts = remember(state.selectedIds, state.arts) {
+                state.arts.filter { it.id in state.selectedIds }
+            }
+            val selSpend = remember(selArts) { selArts.filter { it.counted }.mapNotNull { it.priceTotal }.takeIf { it.isNotEmpty() }?.sum() }
+            val hasArtwork = remember(selArts) { selArts.any { it.kind == ArtKind.Artwork } }
+            val hasSubLibrary = selArts.any { !it.counted }
+            val hiddenCount = selList.size - visibleArts.count { it.id in state.selectedIds }
+            var dockMore by remember { mutableStateOf(false) }
+
+            BoxWithConstraints(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(start = 12.dp, end = controlsInset + 12.dp, bottom = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val compact = maxWidth < 396.dp
+                val wide = maxWidth >= 565.dp
+                Row(
+                    modifier = Modifier
+                        .glassSurface(level = 2, shape = RoundedCornerShape(999.dp), highlighted = true, elevation = 16.dp)
+                        .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        modifier = Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        text = buildString {
+                            append("已选 ${selList.size} 件")
+                            if (hiddenCount > 0) append(" · 范围外 $hiddenCount")
+                            if (wide && selSpend != null) append(if (state.hidePrices) " · ¥****" else " · ¥$selSpend")
+                        },
+                        color = Accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (!compact && selList.size == 2) {
+                        DButton("对照", icon = DI.Columns, onClick = { state.openDualCompare(selList[0], selList[1]) })
+                    }
+                    if (!compact && selList.size >= 2) {
+                        DButton("合并", icon = DI.Merge, onClick = { state.requestMerge(state.selectedIds) })
+                    }
+                    if (!compact && selList.isNotEmpty()) {
+                        DButton("复制文件", onClick = {
+                            state.copyOriginals(selArts)
+                        })
+                        if (wide) Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(AccentC)
+                                .onPointerEvent(PointerEventType.Press) { state.externalDragHandleArmed = true }
+                                .onPointerEvent(PointerEventType.Release) { state.externalDragHandleArmed = false }
+                                .onPointerEvent(PointerEventType.Exit) {
+                                    if (!it.buttons.isPrimaryPressed) state.externalDragHandleArmed = false
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            Text("📤 拖出", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Box {
+                        DIconButton(DI.More, tint = OnMid, size = 28.dp, iconSize = 15.dp, onClick = { dockMore = true })
+                        DropdownMenu(expanded = dockMore, onDismissRequest = { dockMore = false }, modifier = Modifier.background(CardBg)) {
+                            DropdownMenuItem(
+                                enabled = visibleArts.isNotEmpty(),
+                                text = { Text("全选当前 (${visibleArts.size} 件)", color = Paper, fontSize = 12.sp) },
+                                onClick = { dockMore = false; state.selectAllVisible() },
+                            )
+                            if (selList.isNotEmpty()) {
+                                if (compact) {
+                                    if (selList.size == 2) DropdownMenuItem(
+                                        text = { Text("并排对照", color = Paper, fontSize = 12.sp) },
+                                        onClick = { dockMore = false; state.openDualCompare(selList[0], selList[1]) },
+                                    )
+                                    if (selList.size >= 2) DropdownMenuItem(
+                                        text = { Text("合并…", color = Paper, fontSize = 12.sp) },
+                                        onClick = { dockMore = false; state.requestMerge(state.selectedIds) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("复制原图文件", color = Paper, fontSize = 12.sp) },
+                                        onClick = { dockMore = false; state.copyOriginals(selArts) },
+                                    )
+                                }
+                                if (hiddenCount in 1 until selList.size) DropdownMenuItem(
+                                    text = { Text("只保留当前可见的选择", color = Paper, fontSize = 12.sp) },
+                                    onClick = { dockMore = false; state.keepVisibleSelection() },
+                                )
+                                val markStar = selArts.any { !it.starred }
+                                val markReference = selArts.any { !it.reference }
+                                DropdownMenuItem(
+                                    text = { Text(if (markStar) "批量设为星标" else "批量取消星标", color = Paper, fontSize = 12.sp) },
+                                    onClick = { dockMore = false; state.markSelection(selArts, false, markStar) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (markReference) "批量设为常用参考" else "批量取消常用参考", color = Paper, fontSize = 12.sp) },
+                                    onClick = { dockMore = false; state.markSelection(selArts, true, markReference) },
+                                )
+                                if (hasSubLibrary) DropdownMenuItem(
+                                    text = { Text("批量转为稿件…", color = Paper, fontSize = 12.sp) },
+                                    onClick = { dockMore = false; toArtwork = selArts.filterNot { it.counted } },
+                                )
+                                if (selList.size == 2) {
+                                    DropdownMenuItem(
+                                        text = { Text("互相关联这 2 件…", color = Accent, fontSize = 12.sp) },
+                                        onClick = {
+                                            dockMore = false
+                                            state.showLinkPairFor = selList[0] to selList[1]
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (selList.size == 2) "关联到其他条目…" else "批量建立双向关联…",
+                                            color = Paper,
+                                            fontSize = 12.sp,
+                                        )
+                                    },
+                                    onClick = { dockMore = false; state.showLinkDialogFor = selList },
+                                )
+                                if (hasArtwork && state.folders.nonArtFolders.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("批量转入副库…", color = Paper, fontSize = 12.sp) },
+                                        onClick = { dockMore = false; showBatchConvertNonArt = true },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("移入回收站 (${selList.size} 件)", color = Warn, fontSize = 12.sp) },
+                                    onClick = { dockMore = false; state.showDeleteConfirmFor = selList },
+                                )
+                            }
+                        }
+                    }
+                    DButton("退出多选", danger = true, compact = true, onClick = { state.requestExitMultiSelect() })
+                }
+            }
+        }
     }
 
+    toArtwork?.let { selected ->
+        ConvertToArtworkDialog(state, selected) { toArtwork = null }
+    }
     if (showBatchConvertNonArt) {
-        val selArtworkIds = remember(state.selectedIds, state.arts) {
-            state.arts.filter { it.id in state.selectedIds && it.kind == ArtKind.Artwork }.map { it.id }
+        val selArtworks = remember(state.selectedIds, state.arts) {
+            state.arts.filter { it.id in state.selectedIds && it.kind == ArtKind.Artwork }
         }
         val pricedCount = remember(state.selectedIds, state.arts) {
             state.arts.count { it.id in state.selectedIds && it.kind == ArtKind.Artwork && it.priceTotal != null }
@@ -996,10 +1080,10 @@ fun DesktopGridPane(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("批量转为非稿件 (${selArtworkIds.size} 件)", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("批量转为非稿件 (${selArtworks.size} 件)", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
                     buildString {
-                        append("保留世界观、角色、标签、备注、时间与双向关联；不再计入约稿花费统计。")
+                        append("保留世界观、角色、画师、标签、备注、时间与双向关联；不再计入约稿花费统计。")
                         if (pricedCount > 0) append("\n注意：其中 $pricedCount 件记有价格，转换后价格将清空（可按 Ctrl+Z 撤销）。")
                     },
                     color = OnMid,
@@ -1015,7 +1099,8 @@ fun DesktopGridPane(
                     Spacer(Modifier.width(8.dp))
                     DButton("确认转换", primary = true, enabled = targetFid != null, onClick = {
                         val fid = targetFid ?: return@DButton
-                        state.batchConvertToNonArt(selArtworkIds, fid)
+                        val folder = state.folders.byId(fid) ?: return@DButton
+                        state.batchConvertToNonArt(selArtworks, folder)
                         showBatchConvertNonArt = false
                     })
                 }
@@ -1142,6 +1227,11 @@ private fun DesktopArtCard(
                 }
             }
 
+            if (art.isReference(state.references.keys)) {
+                Text(if (art.reference) "常用" else "设定", color = OnAccent, fontSize = 10.5.sp, modifier = Modifier
+                    .align(Alignment.BottomStart).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Accent)
+                    .padding(horizontal = 6.dp, vertical = 2.dp))
+            }
             // 右上角：非稿件分类 / 多版本 / 关联角标
             Row(
                 modifier = Modifier.align(Alignment.TopEnd).padding(7.dp),
@@ -1306,8 +1396,7 @@ private fun DesktopArtCard(
                 text = { Text("在资源管理器中显示原图", color = Paper, fontSize = 12.5.sp) },
                 onClick = {
                     contextMenuOpen = false
-                    val f = primary?.let { state.lib?.image(it) }
-                    if (f != null) DesktopOsActions.revealInExplorer(f)
+                    state.revealOriginal(primary)
                 },
             )
             DropdownMenuItem(
@@ -1333,10 +1422,7 @@ private fun DesktopArtCard(
                     val targets = if (art.id in state.selectedIds && state.selectedIds.size > 1) {
                         state.arts.filter { it.id in state.selectedIds }
                     } else listOf(art)
-                    val n = DesktopOsActions.copyArtsToClipboard(targets, state.lib)
-                    if (n > 0) {
-                        state.showToast("已复制 $n 个原图文件到剪贴板")
-                    }
+                    state.copyOriginals(targets)
                 },
             )
             DropdownMenuItem(
@@ -1345,6 +1431,10 @@ private fun DesktopArtCard(
                     contextMenuOpen = false
                     state.toggleStar(art)
                 },
+            )
+            DropdownMenuItem(
+                text = { Text(if (art.reference) "取消常用参考" else "设为常用参考", color = Paper, fontSize = 12.5.sp) },
+                onClick = { contextMenuOpen = false; state.markSelection(listOf(art), true, !art.reference) },
             )
             DropdownMenuItem(
                 text = { Text("管理版本 (${art.versions.size})…", color = Paper, fontSize = 12.5.sp) },
@@ -1392,7 +1482,6 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
     val presets = remember(state.filterPresets, state.dataRevision) { state.filterPresets.all }
     var savePresetDialog by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("") }
-    var roleExcludeTapMode by remember { mutableStateOf(false) }
     var collapsedTagGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pickingDateBound by remember { mutableStateOf<Boolean?>(null) } // true=from, false=to
 
@@ -1421,18 +1510,19 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
         }
     }
 
-    Column(
+    val filterScroll = rememberScrollState()
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(270.dp)
+            .height(286.dp)
             .background(CardBg)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
     ) {
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .fillMaxSize()
+                .padding(end = 10.dp)
+                .verticalScroll(filterScroll),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 世界观
@@ -1450,66 +1540,22 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
                 }
             }
 
-            // 归档文件夹（点一次包含，再点排除，第三次清空；或 Alt+点直接排除）
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("归档目录", color = Muted, fontSize = 11.5.sp, modifier = Modifier.width(64.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    DChip("不限", f.folderId == null && f.excludedFolderIds.isEmpty()) {
-                        state.filter = f.copy(folderId = null, excludedFolderIds = emptySet())
-                    }
-                    val allFlds = listOf(UNSORTED_FOLDER to "未分类") + state.folders.all.map { it.id to it.name }
-                    allFlds.forEach { (fid, fname) ->
-                        val inc = f.folderId == fid
-                        val exc = fid in f.excludedFolderIds
-                        DChip(
-                            text = if (exc) "不含 $fname" else fname,
-                            selected = inc,
-                            excluded = exc,
-                        ) {
-                            state.filter = when {
-                                inc -> f.copy(folderId = null, excludedFolderIds = f.excludedFolderIds + fid)
-                                exc -> f.copy(excludedFolderIds = f.excludedFolderIds - fid)
-                                else -> f.copy(folderId = fid, excludedFolderIds = f.excludedFolderIds - fid)
-                            }
-                        }
-                    }
-                }
-            }
+            // 画师、附属角色、标签逻辑和文件夹范围
+            GalleryCriteria(state)
 
             // 角色（支持同框/任一 + 包含/排除模式切换）
             if (state.tax.roles.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Column(Modifier.width(64.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("角色", color = Muted, fontSize = 11.5.sp)
-                        DChip(if (roleExcludeTapMode) "点选排除" else "点选包含", selected = roleExcludeTapMode, excluded = roleExcludeTapMode) {
-                            roleExcludeTapMode = !roleExcludeTapMode
-                        }
-                        if (f.roleIds.size >= 2) {
-                            DChip(f.roleMode.short, true) { state.filter = f.copy(roleMode = f.roleMode.next()) }
-                        }
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("角色", color = Muted, fontSize = 11.5.sp, modifier = Modifier.width(64.dp))
                     Box(Modifier.weight(1f)) {
                         DesktopWorldRolePicker(
-                            tax = state.tax,
-                            activeWorldId = f.worldId,
-                            selectedRoleIds = f.roleIds,
-                            excludedRoleIds = f.excludedRoleIds,
-                            onToggleRole = { r ->
-                                val inc = r.id in f.roleIds
-                                val exc = r.id in f.excludedRoleIds
-                                state.filter = if (roleExcludeTapMode) {
-                                    f.copy(
-                                        roleIds = f.roleIds - r.id,
-                                        excludedRoleIds = if (exc) f.excludedRoleIds - r.id else f.excludedRoleIds + r.id,
-                                    )
-                                } else {
-                                    f.copy(
-                                        roleIds = if (inc) f.roleIds - r.id else f.roleIds + r.id,
-                                        excludedRoleIds = f.excludedRoleIds - r.id,
-                                    )
-                                }
-                            },
+                            tax = state.tax, activeWorldId = f.worldId, selectedRoleIds = f.roleIds,
+                            excludedRoleIds = f.excludedRoleIds, allowExclusion = true,
+                            onConfirm = { state.filter = f.copy(roleIds = it.included, excludedRoleIds = it.excluded) },
                         )
+                    }
+                    if (f.roleIds.isNotEmpty()) {
+                        DChip(f.roleMode.short, true) { state.filter = f.copy(roleMode = f.roleMode.next()) }
                     }
                 }
             }
@@ -1572,7 +1618,7 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
             }
 
             // 日期区间 + 价格区间
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("日期/价格", color = Muted, fontSize = 11.5.sp, modifier = Modifier.width(64.dp))
                 DChip(f.dateFrom?.let { "自 $it" } ?: "起始日期…", selected = f.dateFrom != null) {
                     pickingDateBound = true
@@ -1589,7 +1635,12 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
                 DTextField(
                     value = minPriceStr,
                     onValueChange = {
-                        minPriceStr = it.filter(Char::isDigit)
+                        val digits = it.filter(Char::isDigit)
+                        if (digits.isNotEmpty() && digits.toLongOrNull() == null) {
+                            state.showToast("金额超出范围")
+                            return@DTextField
+                        }
+                        minPriceStr = digits
                         state.filter = state.filter.copy(priceMin = minPriceStr.toLongOrNull())
                     },
                     placeholder = "最低 ¥",
@@ -1599,7 +1650,12 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
                 DTextField(
                     value = maxPriceStr,
                     onValueChange = {
-                        maxPriceStr = it.filter(Char::isDigit)
+                        val digits = it.filter(Char::isDigit)
+                        if (digits.isNotEmpty() && digits.toLongOrNull() == null) {
+                            state.showToast("金额超出范围")
+                            return@DTextField
+                        }
+                        maxPriceStr = digits
                         state.filter = state.filter.copy(priceMax = maxPriceStr.toLongOrNull())
                     },
                     placeholder = "最高 ¥",
@@ -1607,19 +1663,19 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
                 )
             }
 
+            f.rangeProblem()?.let { Text(it, color = Warn, fontSize = 12.sp) }
+
             // 高级条件（紧凑摘要 + 独立条件构建弹窗入口）
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("高级条件", color = Muted, fontSize = 11.5.sp, modifier = Modifier.width(64.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     val activeGroups = f.activeRuleGroups
-                    activeGroups.forEachIndexed { idx, g ->
+                    activeGroups.sections().forEach { section ->
+                        val g = section.group
                         val sum = com.yejing.artvault.FilterRuleEngine.summarizeGroup(g, state.tax, state.tags)
-                        val prefix = when {
-                            g.exclude -> "但排除："
-                            activeGroups.size > 1 && idx > 0 -> "或 "
-                            else -> ""
+                        DChip("${section.title} · $sum", selected = !g.exclude, excluded = g.exclude) {
+                            state.showAdvancedFilterDialog = true
                         }
-                        DChip("$prefix$sum", selected = !g.exclude, excluded = g.exclude) { state.showAdvancedFilterDialog = true }
                     }
                     DChip(
                         text = if (activeGroups.isEmpty()) "＋ 添加高级条件…" else "编辑条件 (${activeGroups.size}组)…",
@@ -1674,6 +1730,7 @@ private fun DesktopFilterBar(state: DesktopVaultState) {
                 }
             }
         }
+        DVerticalScrollbar(filterScroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
     }
 
     if (savePresetDialog) {

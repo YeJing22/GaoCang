@@ -182,6 +182,9 @@ class WriteOutcomesTest {
                 if (field == "tag_ids") put(field, JSONArray().put("missing")) else put(field, "missing")
             }
             val raw = f.readText()
+            val outcome = ArtworkCommands.editWithOutcome(root, "a", ImportForm(title = "new"), artists, tags, expected = parseArt(raw))
+            assertFalse(outcome.ok)
+            assertTrue(outcome.error.orEmpty().contains("一致性检查"))
             assertFalse(ArtworkCommands.edit(root, "a", ImportForm(title = "new"), artists, tags, expected = parseArt(raw)))
             assertEquals(raw, f.readText())
         }
@@ -218,5 +221,49 @@ class WriteOutcomesTest {
             CsvExport.exportLedger(root, emptyList(), Taxonomy(null), VaultNames(ArtistBook.load(root), TagBook.load(root)),
                 FolderBook.load(root), File(blocked, "result.csv"))
         }
+    }
+
+    @Test fun nonArtSupportsOptionalArtistsAndPreservesThemAcrossConversion() = runBlocking {
+        val artists = ArtistBook.load(root)
+        val tags = TagBook.load(root)
+        val folders = FolderBook.load(root).also { it.ensureSystem() }
+        val nonArtFolder = checkNotNull(folders.ensureNonArt("企划赠图"))
+        val artFolder = checkNotNull(folders.ensure("正稿归档"))
+        val f = seed("g") {
+            put("kind", ArtKind.NonArt.wire)
+            put("folder_id", nonArtFolder)
+        }
+        val emptyNonArt = checkNotNull(parseArt(f.readText()))
+        assertFalse(emptyNonArt.matchesGap(Gap.NoArtist))
+        assertTrue(ArtworkCommands.edit(root, "g", ImportForm(
+            title = "赠图",
+            artist = "老师A",
+            artists = listOf("老师A"),
+            folderId = nonArtFolder,
+            kind = ArtKind.NonArt,
+        ), artists, tags))
+        val withArtist = checkNotNull(parseArt(f.readText()))
+        val artistId = checkNotNull(artists.byName("老师A")?.id)
+        assertEquals(listOf(artistId), withArtist.allArtistIds)
+        assertNull(withArtist.priceTotal)
+        assertEquals("", withArtist.platform)
+        assertEquals(1, ArtworkCommands.assign(root, listOf("g"), AssignPatch(artists = listOf("老师B"), selfMade = false, priceTotal = 200L), artists, tags))
+        val assigned = checkNotNull(parseArt(f.readText()))
+        val artistB = checkNotNull(artists.byName("老师B")?.id)
+        assertEquals(listOf(artistB), assigned.allArtistIds)
+        assertNull(assigned.priceTotal)
+        assertTrue(ArtworkCommands.convertToArtwork(root, "g", artFolder))
+        val asArtwork = checkNotNull(parseArt(f.readText()))
+        assertEquals(ArtKind.Artwork, asArtwork.kind)
+        assertEquals(artFolder, asArtwork.folderId)
+        assertEquals(listOf(artistB), asArtwork.allArtistIds)
+        assertTrue(ArtworkCommands.commit(root, "g", JSONObject(f.readText()).put("price_total", 300).put("platform", "米画师")))
+        assertTrue(ArtworkCommands.convertToNonArt(root, "g", nonArtFolder))
+        val backToNonArt = checkNotNull(parseArt(f.readText()))
+        assertEquals(ArtKind.NonArt, backToNonArt.kind)
+        assertEquals(nonArtFolder, backToNonArt.folderId)
+        assertEquals(listOf(artistB), backToNonArt.allArtistIds)
+        assertNull(backToNonArt.priceTotal)
+        assertEquals("", backToNonArt.platform)
     }
 }

@@ -267,10 +267,8 @@ suspend fun inspectVaultCore(
         val dupV = vIds.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }
         dupV.keys.forEach { addArt("版本 id 重复", "稿件 $label 的版本 $it 出现 ${dupV[it]} 次") }
 
-        if (a.kind == ArtKind.Artwork) {
-            a.allArtistIds.forEach { aid ->
-                if (artists.byId(aid) == null) addArt("画师引用悬空", "稿件 $label → artist_id=$aid 不存在")
-            }
+        a.allArtistIds.forEach { aid ->
+            if (artists.byId(aid) == null) addArt("画师引用悬空", "稿件 $label → artist_id=$aid 不存在")
         }
         a.worldId?.let { if (tax.worlds.none { w -> w.id == it }) addArt("世界观引用悬空", "稿件 $label → world_id=$it 不存在") }
         a.roleIds.forEach { id ->

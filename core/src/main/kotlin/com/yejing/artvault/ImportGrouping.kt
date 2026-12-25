@@ -1,7 +1,7 @@
 package com.yejing.artvault
 
 /** 有序选图的显式切分方案：每一个切分点（cut）代表一件新作品的起点。 */
-internal data class ImportGrouping(val size: Int, val cuts: Set<Int>) {
+data class ImportGrouping(val size: Int, val cuts: Set<Int>) {
     init {
         require(size > 0 && 0 in cuts && cuts.all { it in 0 until size })
     }
@@ -25,7 +25,7 @@ internal data class ImportGrouping(val size: Int, val cuts: Set<Int>) {
     }
 }
 
-internal data class FrameHint(val name: String, val width: Int, val height: Int)
+data class FrameHint(val name: String, val width: Int, val height: Int)
 
 private val differenceSuffix = Regex(
     "(?:[ _()（）【】.-]*(透明(?:底|背景)?|白底|黑底|无背景|有背景|带背景|线稿|上色|成图|差分[0-9]*|transparent|white|lineart)[)）】]*)$",
@@ -36,7 +36,7 @@ private val differenceSuffix = Regex(
  * 仅对相邻、尺寸相同且去掉常见差分后缀后主干一致的文件给出合并建议；
  * 绝不擅自自动合并，需用户主动点选「按文件名试分」确认。
  */
-internal fun suggestGrouping(items: List<FrameHint>): ImportGrouping? {
+fun suggestGrouping(items: List<FrameHint>): ImportGrouping? {
     if (items.size < 2) return null
     val cuts = mutableSetOf(0)
     fun base(item: FrameHint) = item.name.substringBeforeLast('.').trim().lowercase()
