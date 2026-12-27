@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>稿仓 GaoCang · 跨端离线约稿收藏与整理工具</title>
-  <meta name="description" content="稿仓 GaoCang 最新版 Android 安装包与 Windows 绿色便携版一键加速下载。纯离线零联网，多版本胶片条、手机端晒稿海报、OC 世界观与收稿回顾。" />
+  <meta name="description" content="稿仓 GaoCang 安卓与 Windows 正式版下载。Android v0.4.0beta 新增稿库体检、元数据备份和单件稿件救援。" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
@@ -91,7 +91,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 44px;
+      margin-bottom: 32px;
     }
 
     .brand-mini {
@@ -146,7 +146,7 @@
       width: 76px;
       height: 76px;
       border-radius: 20px;
-      margin-bottom: 18px;
+      margin-bottom: 12px;
       box-shadow: 0 12px 28px rgba(46, 107, 107, 0.24);
     }
 
@@ -265,6 +265,38 @@
 
     .util-btn:hover { color: var(--brand); }
     .util-sep { opacity: 0.45; user-select: none; }
+
+    /* 测试版与正式版单独展示，发布新的正式版时收起旧测试入口。 */
+    .beta-release {
+      max-width: 604px;
+      margin: 24px auto 0;
+      padding: 18px 20px;
+      text-align: left;
+      border: 1px solid var(--brand-line);
+      background: var(--card);
+      border-radius: var(--r-lg);
+      box-shadow: var(--shadow-sm);
+    }
+    .beta-heading, .beta-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+    }
+    .beta-heading h2 { font-size: 17px; line-height: 1.4; }
+    .beta-label {
+      background: var(--brand-soft);
+      color: var(--brand);
+      border-radius: 7px;
+      padding: 2px 8px;
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .beta-release p { margin: 9px 0 13px; color: var(--mid); font-size: 14px; }
+    .beta-actions .dl-btn { min-width: 0; padding: 10px 15px; font-size: 14px; }
+    .beta-meta { font-size: 12px; color: var(--mid); margin-top: 12px; }
+    .beta-meta code { display: block; overflow-wrap: anywhere; padding: 6px 0; user-select: all; }
+    .beta-meta summary { cursor: pointer; }
 
     /* ── 第二屏：6 宫格特色功能 Bento ── */
     .section {
@@ -655,6 +687,8 @@
       .hero { margin-bottom: 44px; }
       .hero h1 { font-size: 30px; }
       .hero-sub { font-size: 14.5px; }
+      .beta-release { padding: 16px; }
+      .beta-actions { justify-content: center; }
       .dl-btn { width: 100%; }
       .bento-grid { grid-template-columns: 1fr; }
       .changelog-card { padding: 18px 16px; }
@@ -687,12 +721,12 @@
       <div>
         <span class="hero-ver-row">
           <span class="hero-ver-dot"></span>
-          <span id="verText">v0.4.0</span>
+          <span>正式版</span><span id="verText">v0.4.0</span>
           <span id="dateText"></span>
         </span>
       </div>
       <h1>稿仓 GaoCang</h1>
-      <p class="hero-sub">纯离线、跨端的约稿收藏与整理工具，所有原图与记录完全归你本地所有。</p>
+      <p class="hero-sub">离线收藏与整理约稿，原图和记录都留在你的设备上。</p>
 
       <div id="ctaRow" class="cta-row">
         <a id="apkBtn" class="dl-btn" href="#" rel="noopener">
@@ -700,7 +734,7 @@
             <rect x="5" y="2" width="14" height="20" rx="3"></rect>
             <line x1="12" y1="18" x2="12.01" y2="18"></line>
           </svg>
-          <span>下载 Android 版</span>
+          <span>下载 Android 正式版</span>
           <span id="apkSize" class="dl-btn-meta">19.0 MB</span>
         </a>
 
@@ -722,6 +756,27 @@
         <span class="util-sep">|</span>
         <button id="openHelpBtn" class="util-btn" type="button">下载或安装遇到问题？</button>
       </div>
+
+      <section id="androidBeta" class="beta-release" aria-labelledby="betaTitle">
+        <div class="beta-heading">
+          <span class="beta-label">Android 测试版</span>
+          <h2 id="betaTitle">v0.4.0beta · 稿库体检与数据救援</h2>
+        </div>
+        <p>合并失败时可直接定位异常文件，查找备份并预览恢复内容。<br />升级前请暂停同步，另存完整稿库。元数据备份不含原图。</p>
+        <div class="beta-actions">
+          <a id="betaApkBtn" class="dl-btn primary" href="https://github.com/YeJing22/GaoCang/releases/download/v0.4.0beta/GaoCang-v0.4.0beta.apk" rel="noopener">
+            下载测试版 APK <span class="dl-btn-meta">19.2 MB</span>
+          </a>
+          <a href="https://github.com/YeJing22/GaoCang/releases/tag/v0.4.0beta" class="section-head-link" target="_blank" rel="noopener">更新说明 ↗</a>
+          <a href="https://github.com/YeJing22/GaoCang/blob/v0.4.0beta/docs/android-vault-rescue.md" class="section-head-link" target="_blank" rel="noopener">救援指南 ↗</a>
+        </div>
+        <details class="beta-meta">
+          <summary>构建 12 · Android 11 及以上 · arm64-v8a · 安装与校验</summary>
+          <p>可覆盖安装同签名的 v0.4.0，升级后无法直接降级覆盖。请勿为排障卸载应用或清除数据。</p>
+          SHA-256
+          <code>c64577d6f928696deac19ce80f149667f2de72e2a9333b628b932a9eff618ec2</code>
+        </details>
+      </section>
     </section>
 
     <!-- 第二屏：6 宫格 Bento 特色亮点 -->
@@ -916,6 +971,8 @@
       var isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
       var ctaRow = document.getElementById("ctaRow");
       var apkBtn = document.getElementById("apkBtn");
+      var betaApkBtn = document.getElementById("betaApkBtn");
+      var betaApkUrl = betaApkBtn.href;
       var winBtn = document.getElementById("winBtn");
 
       if (isMobile) {
@@ -1205,6 +1262,8 @@
 
       function updateView() {
         var r = state.release;
+        document.getElementById("androidBeta").hidden = r.tag_name !== "v0.4.0";
+        betaApkBtn.href = buildMirroredUrl(betaApkUrl, state.mirrorIdx);
         var curM = MIRRORS[state.mirrorIdx] || MIRRORS[0];
         document.getElementById("curMirrorLabel").textContent = curM.label;
         document.getElementById("verText").textContent = r.tag_name || "最新版";
