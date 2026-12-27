@@ -55,7 +55,8 @@ internal object JournalTransaction {
             val actual = read(f)
             val expected = if (record.done) change.before else change.after
             val next = if (record.done) change.after else change.before
-            check(actual == expected || (!initial && id != null && sameArtwork(actual, expected))) {
+            checkVault(actual == expected || (!initial && id != null && sameArtwork(actual, expected)),
+                if (record.kind == "merge") VaultProblem.CHANGED else VaultProblem.METADATA) {
                 "${f.name} 已有其他改动，为避免覆盖已停止"
             }
             val output = if (id != null && next != null) {
@@ -82,7 +83,7 @@ internal object JournalTransaction {
         OperationJournal.applyPrepared(root) {
             tx.forEachIndexed { i, change ->
                 val f = file(root, change.path)
-                check(read(f) == change.before) { "${f.name} 已变化" }
+                checkVault(read(f) == change.before, if (merge) VaultProblem.CHANGED else VaultProblem.METADATA) { "${f.name} 已变化" }
                 val id = artId(change.path)
                 val next = change.after
                 val ok = when {
@@ -92,11 +93,13 @@ internal object JournalTransaction {
                     )
                     else -> restore(f, next)
                 }
-                check(ok && read(f) == next) { "${f.name} 未能完整写入" }
+                checkVault(ok && read(f) == next, VaultProblem.WRITE) { "${f.name} 未能完整写入" }
                 if (id != null) VaultChanges.mark(root, id)
                 progress(i + 1, tx.size)
             }
-            check(tx.all { read(file(root, it.path)) == it.after }) { "资料在提交前发生变化" }
+            checkVault(tx.all { read(file(root, it.path)) == it.after }, if (merge) VaultProblem.CHANGED else VaultProblem.METADATA) {
+                "资料在提交前发生变化"
+            }
         }
     }
 

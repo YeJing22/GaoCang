@@ -265,7 +265,7 @@ fun QuarantineScreen(
                                             onChanged()
                                             toast(ctx, "已挂回「$origTitle」")
                                         } else {
-                                            toast(ctx, "挂回失败，请稍后重试")
+                                            toast(ctx, "挂回失败，请核对同名文件和存储权限")
                                         }
                                     }
                                 }
@@ -296,7 +296,7 @@ fun QuarantineScreen(
                                             onChanged()
                                             toast(ctx, "已搬回并新建稿件")
                                         } else {
-                                            toast(ctx, "搬回失败，检查存储权限")
+                                            toast(ctx, "搬回失败，请核对同名文件和存储权限")
                                         }
                                     }
                                 }
@@ -340,7 +340,7 @@ fun QuarantineScreen(
                                     onChanged()
                                     toast(ctx, "已搬回并新建稿件")
                                 } else {
-                                    toast(ctx, "搬回失败，检查存储权限")
+                                    toast(ctx, "搬回失败，请核对同名文件和存储权限")
                                 }
                             }
                         },

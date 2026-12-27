@@ -73,6 +73,7 @@ import com.yejing.artvault.Accent
 import com.yejing.artvault.AccentC
 import com.yejing.artvault.AccentC2
 import com.yejing.artvault.Amber
+import com.yejing.artvault.AmberC
 import com.yejing.artvault.Art
 import com.yejing.artvault.ArtKind
 import com.yejing.artvault.CHigh
@@ -162,6 +163,9 @@ fun BrowseScreen(
     /** 多选导出：只往「相册」目录复制副本，不动库数据 */
     onExport: (List<Art>) -> Unit,
     onSelectingChange: (Boolean) -> Unit,
+    healthNotice: String? = null,
+    onCheckVault: () -> Unit = {},
+    onHideNotice: () -> Unit = {},
     /**
      * 选稿模式（取字套用 / 关联原稿 / 转为制品）：网格里点哪张就是选哪张。
      *
@@ -568,6 +572,22 @@ fun BrowseScreen(
 
         if (pickHint != null && !selecting) {
             PickBanner(pickHint, onCancelPick)
+        }
+        if (!selecting && pickHint == null && healthNotice != null && !demo) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(AmberC),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.weight(1f).clickable(onClick = onCheckVault).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(healthNotice, style = T.bodySm, color = Paper,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("去体检 ›", style = T.bodySm, color = Accent)
+                }
+                Text("关闭", style = T.micro, color = Muted,
+                    modifier = Modifier.clickable(onClick = onHideNotice).padding(12.dp))
+            }
         }
 
         // ── 活跃条件/队列提示条：平时无条件时完全不占位，保持首屏清爽 ──

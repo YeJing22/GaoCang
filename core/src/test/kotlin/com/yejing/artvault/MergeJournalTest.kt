@@ -177,7 +177,9 @@ class MergeJournalTest {
         val p = previewMerge(vault, listOf("A", "B"), "B")
         put("C") { links("A" to "原图") }
         val changed = snapshot()
-        assertFalse(mergeArts(vault, p, MergeChoices()).ok)
+        val stale = mergeArts(vault, p, MergeChoices())
+        assertFalse(stale.ok)
+        assertEquals(VaultProblem.CHANGED, stale.problem)
         assertEquals(changed, snapshot())
         assertTrue(join().ok)
         val goodC = file("C").readText()

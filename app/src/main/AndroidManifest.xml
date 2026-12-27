@@ -18,6 +18,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <application
+        android:name=".GaoCangApplication"
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="false"
         android:icon="@mipmap/ic_launcher_clear"
@@ -53,6 +54,17 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/screen_sense_config" />
         </service>
+
+        <!-- 只向用户选定的接收方临时授权单个异常记录副本。 -->
+        <provider
+            android:name=".IssueFileProvider"
+            android:authorities="${applicationId}.issuefiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/issue_file_paths" />
+        </provider>
 
         <!-- Shizuku 授权与 Binder 接收（可选，用于启动时自动拉起屏幕取字无障碍） -->
         <provider

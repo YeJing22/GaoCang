@@ -9,6 +9,8 @@ import java.nio.file.StandardCopyOption
 import java.util.Locale
 
 interface VaultLogger {
+    /** 只传固定操作名和可选的记录文件名，不传用户输入、目录或操作历史标题。 */
+    fun failure(operation: String, error: Throwable, record: String?) {}
     fun d(tag: String, msg: String) {}
     fun w(tag: String, msg: String) {}
     fun e(tag: String, msg: String, err: Throwable? = null) {
@@ -24,6 +26,12 @@ object VaultLog {
     fun d(tag: String, msg: String) = delegate.d(tag, msg)
     fun w(tag: String, msg: String) = delegate.w(tag, msg)
     fun e(tag: String, msg: String, err: Throwable? = null) = delegate.e(tag, msg, err)
+
+    fun failure(operation: String, error: Throwable, record: String? = null) {
+        if (error is java.util.concurrent.CancellationException) return
+        // 诊断失败不能改变原操作的返回值、回滚或抛出的异常。
+        runCatching { delegate.failure(operation, error, record) }
+    }
 }
 
 /**
@@ -175,6 +183,7 @@ fun writeRawAtomic(f: File, text: String, durable: Boolean = false): Boolean {
         writeTemporary(tmp, text, durable)
         replaceFileAtomic(tmp, f)
     }.onFailure {
+        VaultLog.failure("写入临时文件", it, f.name)
         runCatching { tmp.delete() }
     }.getOrDefault(false)
 }

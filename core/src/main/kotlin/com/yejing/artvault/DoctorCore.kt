@@ -15,7 +15,26 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-data class HealthIssue(val kind: String, val detail: String, val artId: String? = null)
+data class HealthIssue(
+    val kind: String,
+    val detail: String,
+    val artId: String? = null,
+    /** 来自稿件目录的实际文件名。无法解析时不能用作可跳转的稿件 ID。 */
+    val artworkFileName: String? = null,
+    val versionId: String? = null,
+    /** 只为核验失败且成功读到原始字节的文件生成，不写入报告或日志。 */
+    val failedRecord: FailedRecord? = null,
+    val problem: VaultProblem = healthProblem(kind),
+)
+
+data class FailedRecord(val size: Long, val digest: String)
+
+enum class HealthPriority(val label: String) {
+    RECOVERY("先确认写入状态"), CURRENT("本次合并遇到的问题"), FIRST("优先处理"),
+    RELATED("可能相关"), LATER("建议核对"),
+}
+
+data class HealthGroup(val priority: HealthPriority, val kind: String, val problem: VaultProblem)
 
 data class HealthReport(
     val rootPath: String,
@@ -23,25 +42,47 @@ data class HealthReport(
     val blobCount: Int,
     val issues: List<HealthIssue>,
     val repairPlan: ReferenceRepairPlan? = null,
+    val fileCount: Int? = null,
+    /** 仅本轮首个核验失败的脱敏堆栈，不借用其他稿库的诊断。 */
+    val trace: String? = null,
+    val protectedCount: Int = 0,
 ) {
     val safeToRepair get() = issues.none { it.kind == "同步冲突" || it.kind == "资料未能核验" }
     val ok: Boolean get() = issues.isEmpty()
+    val kindCount get() = issues.distinctBy { it.kind }.size
     val hasDangling: Boolean get() = issues.any { it.kind.endsWith("引用悬空") }
     val hasDimMismatch: Boolean get() = issues.any { it.kind == "版本尺寸不符" }
     val hasOneWayLinks: Boolean get() = issues.any { it.kind == "单向关联待补齐" }
 
-    fun text(): String = buildString {
+    /** 仅调整展示顺序。当前问题按实际异常文件匹配，不按标题或用户所选稿件猜测。 */
+    fun groups(focusFile: String? = null): Map<HealthGroup, List<HealthIssue>> {
+        val unreadable = issues.any { it.artworkFileName != null }
+        return issues.groupBy { issue ->
+            val priority = when {
+                issue.problem == VaultProblem.RECOVERY -> HealthPriority.RECOVERY
+                focusFile != null && issue.artworkFileName == focusFile -> HealthPriority.CURRENT
+                unreadable && issue.problem == VaultProblem.COUNT -> HealthPriority.RELATED
+                issue.problem.category == ProblemCategory.INPUT -> HealthPriority.LATER
+                else -> HealthPriority.FIRST
+            }
+            HealthGroup(priority, issue.kind, issue.problem)
+        }.entries.sortedWith(compareBy(
+            { it.key.priority }, { it.key.kind != "资料未能核验" && it.key.kind != "同步冲突" }, { it.key.problem.code }
+        )).associate { it.toPair() }
+    }
+
+    fun text(focusFile: String? = null): String = buildString {
         appendLine("稿仓 · 一致性检查")
         appendLine("库：$rootPath")
         appendLine("$artCount 件稿件 · $blobCount 个 blob")
         if (ok) {
             appendLine("结果：全部通过")
         } else {
-            val grouped = issues.groupBy { it.kind }
-            appendLine("结果：${issues.size} 个问题，分 ${grouped.size} 类")
-            grouped.forEach { (kind, list) ->
+            val grouped = groups(focusFile)
+            appendLine("结果：${issues.size} 个问题，分 $kindCount 类")
+            grouped.forEach { (group, list) ->
                 appendLine()
-                appendLine("【$kind】${list.size} 条")
+                appendLine("【${group.kind}】${list.size} 条 · ${group.problem.code} · ${group.priority.label}")
                 list.forEach { appendLine("  - ${it.detail}") }
             }
         }
@@ -134,16 +175,24 @@ suspend fun inspectVaultCore(
         }
     }
     fun cachedSize(f: File): Pair<Int, Int>? = sizeCache[f.absolutePath]
-    fun add(kind: String, detail: String, artId: String? = null) {
-        if (issues.count { it.kind == kind } < cap) issues += HealthIssue(kind, detail, artId)
+    fun add(kind: String, detail: String, artId: String? = null, versionId: String? = null) {
+        if (issues.count { it.kind == kind } < cap) issues += HealthIssue(kind, detail, artId, versionId = versionId)
     }
 
     val artworkDir = File(root, "meta/artworks")
-    fun unverified(message: String) { issues += HealthIssue("资料未能核验", message) }
+    var scanTrace: String? = null
+    fun unverified(message: String, problem: VaultProblem = VaultProblem.METADATA) {
+        issues += HealthIssue("资料未能核验", message, problem = problem)
+    }
     val conflicts = runCatching { syncConflicts(root) }
-        .onFailure { unverified(it.message ?: "无法枚举元数据目录") }.getOrDefault(emptyList())
+        .onFailure { unverified("无法枚举元数据目录", it.vaultProblem(VaultProblem.METADATA)) }.getOrDefault(emptyList())
     conflicts.forEach { path -> issues += HealthIssue("同步冲突", "$path\n${compareConflict(root, path)}") }
-    if (OperationJournal.recoveryPending(root)) unverified("有未恢复的写入记录")
+    if (OperationJournal.recoveryPending(root)) unverified("有未恢复的写入记录", VaultProblem.RECOVERY)
+    val protectedCount = runCatching { rescueProtectedBlobs(root).size }.getOrElse {
+        VaultLog.failure("体检 · 核对原图保护", VaultFailure(VaultProblem.PROTECTION, "保护记录异常", it))
+        unverified("无法确认救援中保留的原图，已暂停清理", VaultProblem.PROTECTION)
+        0
+    }
     for (name in listOf("folders", "tags", "taxonomy", "filter_presets")) {
         val f = File(root, "meta/$name.json")
         val doc = MetaDocument.open(f)
@@ -153,15 +202,36 @@ suspend fun inspectVaultCore(
         for (file in File(root, "meta/artists").jsonRecords(optional = true, ignoreConflicts = true)) {
             if (!MetaDocument.open(file).valid) unverified("画师档案 ${file.name} 无法解析或 ID 不符")
         }
-        val records = artworkDir.jsonRecords(ignoreConflicts = true).map { checkedArt(it.readText(), it.nameWithoutExtension) }
-        if (records.associateBy { it.id } != arts.associateBy { it.id }) {
+        val files = artworkDir.jsonRecords(ignoreConflicts = true)
+        val records = files.mapNotNull { file ->
+            var bytes: ByteArray? = null
+            try {
+                file.verifyArtwork("一致性检查 · 核对稿件") {
+                    val original = file.readBytes()
+                    bytes = original
+                    checkedArt(original.strictText(), file.nameWithoutExtension)
+                }
+            } catch (e: ArtworkVerificationException) {
+                if (scanTrace == null) scanTrace = e.diagnosticTrace()
+                // 只读体检继续列出其他坏档。每个失败都必须阻止后续修复，不能当成零引用。
+                val record = bytes?.let { FailedRecord(it.size.toLong(), sha256OfStream(it.inputStream())) }
+                issues += HealthIssue("资料未能核验", e.message ?: "无法读取 ${file.name}",
+                    artworkFileName = file.name, failedRecord = record, problem = e.problem)
+                null
+            }
+        }
+        if (records.size == files.size && records.associateBy { it.id } != arts.associateBy { it.id }) {
             unverified("稿件与当前列表不同，请刷新后重新体检")
         }
         if (conflicts.none { it.startsWith("meta/artworks/.trash/") }) visitTrashRecords(root, slot = {}, version = { _, _ -> })
-    }.onFailure { unverified(it.message ?: "稿件或回收记录无法读取") }
+    }.onFailure {
+        VaultLog.failure("一致性检查 · 核对资料", it)
+        unverified(if (it is VaultFailure) it.message ?: it.problem.title else "稿件或回收记录无法读取",
+            it.vaultProblem(VaultProblem.METADATA))
+    }
     val jsonCount = artworkDir.listFiles { f -> f.isFile && f.extension == "json" && !f.isSyncConflict }?.size ?: 0
     if (jsonCount != arts.size) {
-        add("稿件文件数与解析数不一致", "目录 $jsonCount 个 .json，实际解析出 ${arts.size} 件（有槽没有版本，或 JSON 坏了）")
+        add("稿件文件数与解析数不一致", "目录中有 $jsonCount 个 .json，图库读取到 ${arts.size} 件稿件")
     }
 
     val blobCount = runCatching {
@@ -282,21 +352,22 @@ suspend fun inspectVaultCore(
         }
 
         a.versions.forEach { v ->
+            val versionId = v.id.takeIf { it.isNotBlank() && it !in dupV }
             if (v.blob.isBlank()) {
-                addArt("版本缺少 blob", "稿件 $label 版本「${v.label}」没有 blob")
+                add("版本缺少 blob", "稿件 $label 版本「${v.label}」没有 blob", a.id, versionId)
                 return@forEach
             }
             val b = File(File(blobDir, v.blob.take(2)), "${v.blob}.${v.ext}")
             if (!b.isFile) {
-                addArt("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}")
+                add("原图缺失", "稿件 $label 版本「${v.label}」→ blobs/${v.blob.take(2)}/${v.blob}.${v.ext}", a.id, versionId)
             } else {
                 val real = cachedSize(b)
                 if (real != null && (v.w != real.first || v.h != real.second)) {
-                    addArt("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}")
+                    add("版本尺寸不符", "稿件 $label 版本「${v.label}」记为 ${v.w}×${v.h}，原图实际 ${real.first}×${real.second}", a.id, versionId)
                 }
             }
             if (!File(thumbDir, "${v.blob}.w640.webp").isFile) {
-                addArt("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp")
+                add("缩略图缺失", "稿件 $label 版本「${v.label}」→ thumbs/${v.blob}.w640.webp", a.id, versionId)
             }
         }
 
@@ -317,6 +388,9 @@ suspend fun inspectVaultCore(
         artCount = arts.size,
         blobCount = blobCount,
         issues = issues,
+        fileCount = jsonCount,
+        trace = scanTrace,
+        protectedCount = protectedCount,
     )
 }
 

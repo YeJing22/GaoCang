@@ -114,7 +114,11 @@ internal sealed interface OverlaySnap {
     }
     data object Doctor : OverlaySnap {
         override val routeKey = "doctor"
-        override val rank = 35
+        override val rank = 65
+    }
+    data object Backups : OverlaySnap {
+        override val routeKey = "backups"
+        override val rank = 45
     }
     data object MirrorPreview : OverlaySnap {
         override val routeKey = "mirrorPreview"

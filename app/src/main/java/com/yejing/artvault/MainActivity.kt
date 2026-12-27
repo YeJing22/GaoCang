@@ -116,7 +116,6 @@ private fun openAllFilesSettings(ctx: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        CrashLog.install(applicationContext)
         val appPrefs = Prefs(applicationContext)
         val store = VaultStore(applicationContext, appPrefs).also { it.start(lifecycleScope) }
         ThemeState.apply(appPrefs.themePreset)
@@ -219,6 +218,19 @@ private fun Root(
 
     var screen by remember { mutableStateOf<Screen?>(null) }
     val libraryKey = screen?.root
+    val healthKey = remember(libraryKey) { libraryKey?.let { sha256OfStream(it.absolutePath.byteInputStream()) } }
+    val backupRoot = libraryKey ?: screen?.blockedRoot
+    val backupSession = remember(backupRoot) {
+        backupRoot?.let { BackupSession(ctx.applicationContext, it, healthKey ?: sha256OfStream(it.absolutePath.byteInputStream())) }
+    }
+    var foregroundVisit by remember { mutableIntStateOf(0) }
+    var lastHealth by remember(healthKey) { mutableStateOf(healthKey?.let(prefs::lastHealth)) }
+    var healthHint by remember(libraryKey) { mutableStateOf<VaultProblem?>(null) }
+    val health = remember(screen, lastHealth, healthHint) {
+        val loaded = screen
+        if (loaded?.root == null) VaultHealth() else vaultHealth(loaded.stamp, loaded.index.byId.keys, lastHealth, healthHint, loaded.partial)
+    }
+    var hideHealthNotice by remember(libraryKey, health.notice) { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     /** 从「分类 → 标签」点标签跳去稿库看稿后，再切回分类 tab 时恢复到标签子页与原滚动位置 */
     var resumeTagPage by remember(libraryKey) { mutableStateOf(false) }
@@ -312,7 +324,13 @@ private fun Root(
     val rolePage = remember(libraryKey, roleViewId) { RolePageState() }
     val artistGrid = remember(libraryKey, artistView) { GridSession() }
     val folderGrid = remember(libraryKey, folderView) { GridSession() }
-    val linkedSession = remember(libraryKey, linkedArtId) { DetailSession() }
+    var linkedSession by remember(libraryKey) { mutableStateOf(DetailSession()) }
+    fun openLinkedArt(id: String, versionId: String? = null) {
+        if (id != linkedArtId || versionId != null) {
+            linkedSession = DetailSession().apply { if (versionId != null) versions[id] = versionId }
+        }
+        linkedArtId = id
+    }
     var retryNotice by remember(libraryKey) { mutableStateOf<String?>(null) }
     var batchAttempt by remember(libraryKey) { mutableIntStateOf(0) }
     // 顺序加载器跨库常驻，交接时再核对 root。
@@ -336,6 +354,14 @@ private fun Root(
     fun restoreFor(source: BatchSource) = restoreIds?.takeIf { source == batchSource }
     var initialGap by remember(libraryKey) { mutableStateOf<Pair<String, Gap>?>(null) }
     var mergeTargets by remember(libraryKey) { mutableStateOf<List<Art>?>(null) }
+    var mergePrimary by remember(libraryKey) { mutableStateOf<String?>(null) }
+    var mergeSource by remember(libraryKey) { mutableStateOf<BatchSource?>(null) }
+    var mergeFailure by remember(libraryKey) { mutableStateOf<MergeInspection?>(null) }
+    fun startMerge(targets: List<Art>, source: BatchSource?, primary: String? = null) {
+        mergeSource = source
+        mergePrimary = primary
+        mergeTargets = targets
+    }
     /** 待确认删除的稿件：删除不可撤（只进 .trash），所以一定要走这一步确认 */
     var deleteTargets by remember(libraryKey) { mutableStateOf<List<Art>?>(null) }
     /** 多选导出（稿库及所有二级页共用）：弹出双模式导出选择面板 */
@@ -372,6 +398,17 @@ private fun Root(
     }
     /** 一致性检查弹窗（「我的 → 数据」里进） */
     var showDoctor by remember(libraryKey) { mutableStateOf(false) }
+    var showBackups by remember(libraryKey) { mutableStateOf(false) }
+    var inspectAutoOpen by remember(libraryKey) { mutableStateOf(false) }
+    var inspection by remember(libraryKey) { mutableStateOf<MergeInspection?>(null) }
+    fun inspectMerge(request: MergeInspection) {
+        if (request.draft.root != screen?.root) return
+        inspection = request
+        inspectAutoOpen = request.event.fileName != null
+        mergeTargets = null
+        mergeFailure = null
+        showDoctor = true
+    }
     /** 相似 / 重复图检测二级页 */
     var showSimilar by remember(libraryKey) { mutableStateOf(false) }
     /** 卡片与列表显示独立二级页 */
@@ -414,6 +451,38 @@ private fun Root(
      * sheet 一关就离开组合，进度会跟着丢，而写入还在继续。
      */
     var busy by remember { mutableStateOf<Busy?>(null) }
+    fun closeDoctor(returnToPreview: Boolean = true) {
+        if (!showDoctor || busy != null) return
+        val draft = inspection?.draft
+        if (draft == null) {
+            showDoctor = false
+            return
+        }
+        busy = Busy("正在核对所选稿件")
+        scope.launch {
+            try {
+                // 当前 screen 可能还没消费体检修复后的 tick。只按原顺序重新读取这批 ID。
+                val current = withContext(Dispatchers.IO) {
+                    draft.ids.mapNotNull { readArtworkFile(File(ArtworkCommands.dir(draft.root), "$it.json")) }
+                        .associateBy { it.id }
+                }
+                if (screen?.root != draft.root || inspection?.draft !== draft) return@launch
+                val selected = draft.resolve(screen?.root, current)
+                draft.source?.takeIf { it != BatchSource.Library }?.let {
+                    batchSource = it
+                    restoreIds = current.keys
+                }
+                showDoctor = false
+                inspection = null
+                inspectAutoOpen = false
+                tick++
+                if (selected == null) toast(ctx, "部分稿件已变化，请重新选择")
+                else if (returnToPreview) startMerge(selected, draft.source, draft.primaryId)
+            } finally {
+                busy = null
+            }
+        }
+    }
     var undoBar by remember(libraryKey) { mutableStateOf<UndoState?>(null) }
     var mirrorCount by remember { mutableIntStateOf(0) }
     /** 镜像进度：2230 个版本要复制几分钟，得让用户看到在动 */
@@ -564,15 +633,11 @@ private fun Root(
     }
 
     if (screen?.recoveryBlocked == true) {
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("上次操作尚未恢复") },
-            text = { Text("检测到无法核验的写入记录，已保留现场并暂停打开稿库。请确认文件可读，或在同步结束后重试。") },
-            confirmButton = { TextButton(onClick = { tick++ }) { Text("重试恢复") } },
-            dismissButton = { TextButton(onClick = { (ctx as? android.app.Activity)?.finish() }) { Text("关闭") } },
-        )
+        EmergencyBackup(backupSession, retry = { tick++ }, close = { (ctx as? android.app.Activity)?.finish() })
         return
     }
+
+    AutomaticMetadataBackup(backupSession, health, foregroundVisit)
 
     // 系统授权和外部同步可能只改变实体表，回前台时一并比对。
     val owner = LocalLifecycleOwner.current
@@ -581,6 +646,7 @@ private fun Root(
             when (e) {
                 Lifecycle.Event.ON_RESUME -> {
                     SenseHandoff.appVisible = true
+                    foregroundVisit++
                     val cur = screen
                     if (cur != null) {
                         scope.launch {
@@ -762,6 +828,7 @@ private fun Root(
         showMedia -> OverlaySnap.Media
         linksViewOnTop && linksViewArtId != null -> OverlaySnap.LinksTop(linksViewArtId!!)
         linkedArtId != null -> OverlaySnap.Linked(linkedArtId!!, linkedSession)
+        showDoctor && s0.root != null && inspection != null -> OverlaySnap.Doctor
         linksViewArtId != null -> OverlaySnap.Links(linksViewArtId!!)
         roleGraphTarget != null -> OverlaySnap.RoleGraph(roleGraphTarget!!.first, roleGraphTarget!!.second)
         roleViewId != null -> OverlaySnap.Role(roleViewId!!, roleOpenId, rolePage)
@@ -774,6 +841,7 @@ private fun Root(
         showMirrorRules -> OverlaySnap.MirrorRules
         showMirrorPreview && s0.root != null -> OverlaySnap.MirrorPreview
         showDoctor && s0.root != null -> OverlaySnap.Doctor
+        showBackups && s0.root != null -> OverlaySnap.Backups
         showQuarantine && s0.root != null -> OverlaySnap.Quarantine
         showSimilar -> OverlaySnap.Similar
         else -> null
@@ -834,7 +902,8 @@ private fun Root(
                 is OverlaySnap.Detail -> detailId = null
                 OverlaySnap.MirrorRules -> showMirrorRules = false
                 OverlaySnap.MirrorPreview -> showMirrorPreview = false
-                OverlaySnap.Doctor -> showDoctor = false
+                OverlaySnap.Doctor -> closeDoctor()
+                OverlaySnap.Backups -> showBackups = false
                 OverlaySnap.CardDisplay -> showCardDisplay = false
                 OverlaySnap.VisionIndex -> showVisionIndex = false
                 OverlaySnap.Search -> closeSearch()
@@ -860,6 +929,8 @@ private fun Root(
     val portraits = rememberPortraits(if (s0?.demo == true) null else s0?.root, s0?.tax)
     CompositionLocalProvider(
         LocalArtworkIndex provides s0?.index,
+        LocalVaultHealth provides health,
+        LocalBackupSession provides backupSession,
         LocalPortraits provides portraits,
         LocalConvertSelection provides { req: ConvertRequest ->
             if (!req.toArtwork && s0?.folders?.nonArtFolders.isNullOrEmpty()) {
@@ -999,7 +1070,7 @@ private fun Root(
                 linkedArtId = null
                 clearScrollIfClosed(prev)
             } else {
-                linkedArtId = artId
+                openLinkedArt(artId)
             }
         }
 
@@ -1352,7 +1423,10 @@ private fun Root(
                                 }
                             },
                             onAssign = { beginAssign(BatchSource.Library, it) },
-                            onMerge = { mergeTargets = it },
+                            onMerge = { startMerge(it, BatchSource.Library) },
+                            healthNotice = health.notice?.takeUnless { hideHealthNotice },
+                            onCheckVault = { showDoctor = true },
+                            onHideNotice = { hideHealthNotice = true },
                             onDelete = { deleteTargets = it },
                             onBatchLink = { list -> if (list.size == 2) linkTwoTargets = list[0] to list[1] },
                             onExport = { exportBatch(it, s) },
@@ -1460,7 +1534,7 @@ private fun Root(
                                     onAssign = { beginAssign(BatchSource.Review, it) },
                                     restoreIds = restoreFor(BatchSource.Review),
                                     onRestored = { restoreIds = null },
-                                    onMerge = { mergeTargets = it },
+                                    onMerge = { startMerge(it, BatchSource.Review) },
                                     onDelete = { deleteTargets = it },
                                     onExport = { exportBatch(it, s) },
                                     onOpenArtist = {
@@ -1493,6 +1567,7 @@ private fun Root(
                                     quarantineTick = tick,
                                     onOpenHistory = { showHistory = true },
                                     onOpenDoctor = { showDoctor = true },
+                                    onBackups = { showBackups = true },
                                     onOpenSimilar = { showSimilar = true },
                                     onOpenVisionIndex = { showVisionIndex = true },
                                     onOpenFolderScan = { requestFolderScan(s) },
@@ -1682,7 +1757,7 @@ private fun Root(
             restoreIds = restoreFor(BatchSource.Folder),
             onRestored = { restoreIds = null },
             onAssign = { beginAssign(BatchSource.Folder, it) },
-            onMerge = { mergeTargets = it },
+            onMerge = { startMerge(it, BatchSource.Folder) },
             onDelete = { deleteTargets = it },
             onExport = { exportBatch(it, s) },
             onAddVersion = { id ->
@@ -1812,7 +1887,7 @@ private fun Root(
                 lib = s.lib,
                 tax = s.tax,
                 onChanged = { tick++ },
-                onOpenArt = { linkedArtId = it },
+                onOpenArt = { openLinkedArt(it) },
                 onClose = {
                     showQuarantine = false
                     tick++
@@ -2217,7 +2292,7 @@ private fun Root(
                 onRestored = { restoreIds = null },
                 pageState = snap.page,
                 onAssign = { beginAssign(BatchSource.Role, it) },
-                onMerge = { mergeTargets = it },
+                onMerge = { startMerge(it, BatchSource.Role) },
                 onDelete = { list -> deleteTargets = list },
                 onExport = { exportBatch(it, s) },
                 onOpenArt = ::openArtFromDetail,
@@ -2292,7 +2367,7 @@ private fun Root(
                 restoreIds = restoreFor(BatchSource.Artist),
                 onRestored = { restoreIds = null },
                 onAssign = { beginAssign(BatchSource.Artist, it) },
-                onMerge = { mergeTargets = it },
+                onMerge = { startMerge(it, BatchSource.Artist) },
                 onDelete = { list -> deleteTargets = list },
                 onExport = { exportBatch(it, s) },
                 onOpenArt = ::openArtFromDetail,
@@ -2512,7 +2587,7 @@ private fun Root(
                 },
                 onMergeGroup = { primary, groupArts ->
                     if (s.root == null) toast(ctx, "演示库不能合并")
-                    else mergeTargets = listOf(primary) + groupArts.filterNot { it.id == primary.id }
+                    else startMerge(listOf(primary) + groupArts.filterNot { it.id == primary.id }, null, primary.id)
                 },
                 onClose = { showSimilar = false },
             )
@@ -2579,7 +2654,10 @@ private fun Root(
                                     },
                                     shouldStop = { mirrorStop.get() },
                                 )
-                            }.getOrElse { Mirror.Result(error = it.message ?: "请重新核对同步计划") }
+                            }.getOrElse {
+                                VaultLog.failure("执行相册同步", it)
+                                Mirror.Result(error = it.message ?: "请重新核对同步计划")
+                            }
                             mirrorBusy = false
                             busy = null
                             mirrorCount = withContext(Dispatchers.IO) { Mirror.lastCount(r) }
@@ -2602,16 +2680,37 @@ private fun Root(
                 onClose = { showMirrorPreview = false },
             )
 
+            OverlaySnap.Backups -> if (s.root != null && backupSession != null) BackupPage(
+                session = backupSession,
+                onChanged = { tick++ },
+                onCheck = { showDoctor = true },
+                onBack = { showBackups = false },
+            )
+
             OverlaySnap.Doctor -> if (s.root != null) DoctorScreen(
                 root = s.root,
+                lib = s.lib,
+                focusFile = inspection?.event?.fileName,
+                autoOpen = inspectAutoOpen,
+                onFocusHandled = { inspectAutoOpen = false },
+                fromMerge = inspection != null,
+                incident = inspection?.event,
+                onLeaveMerge = { closeDoctor(false) },
+                onReport = { report ->
+                    if (healthKey != null && screen?.root == s.root) {
+                        prefs.recordHealth(healthKey, report)
+                        lastHealth = report.issues.size to !report.safeToRepair
+                        healthHint = null
+                    }
+                },
                 arts = s.arts,
                 artists = s.artists,
                 tags = s.tags,
                 folders = s.folders,
                 tax = s.tax,
-                onClose = { showDoctor = false },
+                onClose = { closeDoctor() },
                 onChanged = { tick++ },
-                onOpenArt = { linkedArtId = it },
+                onOpenArt = ::openLinkedArt,
             )
 
             is OverlaySnap.Poster -> PosterScreen(
@@ -2735,6 +2834,11 @@ private fun Root(
                 lib = s.lib,
                 root = root,
                 artists = s.artists,
+                initialPrimaryId = mergePrimary,
+                onInspect = { event, primaryId ->
+                    if (root == null || mergeTargets == null) return@MergeSheet
+                    inspectMerge(MergeInspection(MergeDraft(root, tg.map { it.id }, primaryId, mergeSource), event))
+                },
                 onConfirm = { preview, choices ->
                     if (mergeTargets == null || busy != null) return@MergeSheet
                     mergeTargets = null
@@ -2756,17 +2860,31 @@ private fun Root(
                             } finally {
                                 busy = null
                             }
-                            toast(
-                                ctx,
-                                if (r.ok) "已合并成 ${r.versions} 个版本"
-                                else "合并失败：${r.error ?: "未知原因"}"
-                            )
+                            if (r.ok) toast(ctx, "已合并成 ${r.versions} 个版本")
+                            else if (root == screen?.root) {
+                                val problem = r.problem ?: VaultProblem.UNKNOWN
+                                val event = DiagnosticEvent("合并提交", problem,
+                                    if (problem == VaultProblem.RECOVERY) "恢复未完成，已保留保护记录" else "未确认提交成功，请核对稿库",
+                                    r.trace, count = tg.size, versions = preview.versionCount)
+                                if (problem.category == ProblemCategory.INTEGRITY) healthHint = problem
+                                mergeFailure = MergeInspection(MergeDraft(root, tg.map { it.id }, preview.primaryId, mergeSource), event)
+                            }
                             tick++
                         }
                     }
                 },
                 onDismiss = { mergeTargets = null },
             )
+        }
+
+        mergeFailure?.let { request ->
+            MergeFailureDialog(request.event, inspect = { inspectMerge(request) },
+                retry = {
+                    val selected = request.draft.resolve(screen?.root, screen?.index?.byId.orEmpty())
+                    mergeFailure = null
+                    if (selected == null) toast(ctx, "部分稿件已变化，请重新选择")
+                    else startMerge(selected, request.draft.source, request.draft.primaryId)
+                }, close = { mergeFailure = null })
         }
 
         AppDialogHost(

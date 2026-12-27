@@ -9,18 +9,45 @@ internal val File.isSyncConflict: Boolean get() = name.contains(".sync-conflict-
 internal val String.validRecordId: Boolean get() = isNotBlank() && all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
 /** 容错浏览允许跳过坏记录，但只接受与正式文件名一致的 ID。 */
-fun readArtworkFile(file: File): Art? = runCatching {
+fun readArtworkFile(file: File): Art? = readLibraryRow(file, null)
+
+/** 同一份原文同时用于容错展示和缓存核验，避免冷启动为每个文件再次读盘。 */
+internal fun readLibraryRow(file: File, onPartial: ((String) -> Unit)?): Art? = runCatching {
     if (!file.isFile || file.extension != "json" || !file.nameWithoutExtension.validRecordId ||
         Files.isSymbolicLink(file.toPath())) return null
-    parseArt(file.readText())?.takeIf { it.id == file.nameWithoutExtension }
-}.onFailure { VaultLog.e("GaoCangIO", "读取失败 ${file.name}", it) }.getOrNull()
+    val obj = JSONObject(file.readBytes().strictText())
+    val art = parseArt(obj)?.takeIf { it.id == file.nameWithoutExtension }
+    if (onPartial != null && (art == null || runCatching {
+            obj.checkArtworkShape()
+            check(art.versions.size == obj.getJSONArray("versions").length())
+        }.isFailure)) onPartial(file.nameWithoutExtension)
+    art
+}.onFailure {
+    onPartial?.invoke(file.nameWithoutExtension)
+    VaultLog.e("GaoCangRead", file.name, it)
+}.getOrNull()
+
+class ArtworkVerificationException internal constructor(val fileName: String, problem: VaultProblem, cause: Exception) :
+    VaultFailure(problem, "无法核验稿件 $fileName，${problem.title}", cause)
+
+/** 严格核验时保留文件上下文。Android 的 JSON 异常可能带出整个文件，禁止直接拼进提示。 */
+internal inline fun <T> File.verifyArtwork(operation: String, read: () -> T): T = try {
+    read()
+} catch (e: Exception) {
+    if (e is java.util.concurrent.CancellationException) throw e
+    val problem = e.vaultProblem(VaultProblem.ART_JSON)
+    val failure = ArtworkVerificationException(name, problem, e)
+    VaultLog.failure(operation, failure, name)
+    throw failure
+}
 
 /** 写入、回放和回收用严格读取。浏览用的容错解析会跳过坏版本，不能用来证明零引用。 */
 internal fun File.jsonRecords(optional: Boolean = false, ignoreConflicts: Boolean = false): List<File> {
     if (optional && Files.notExists(toPath())) return emptyList()
-    val files = listFiles() ?: error("无法读取目录 $name")
+    val files = listFiles() ?: throw VaultFailure(VaultProblem.IO, "无法读取目录 $name")
     return files.filter { it.extension == "json" && !(ignoreConflicts && it.isSyncConflict) }.onEach {
-        check(!it.isSyncConflict && it.isFile && !Files.isSymbolicLink(it.toPath())) { "无法核验 ${it.name}" }
+        if (it.isSyncConflict) throw VaultFailure(VaultProblem.CONFLICT, "存在同步冲突，请先核对 ${it.name}")
+        if (!it.isFile || Files.isSymbolicLink(it.toPath())) throw VaultFailure(VaultProblem.METADATA, "无法核验 ${it.name}")
     }
 }
 
@@ -30,7 +57,7 @@ internal fun String.checkedId(): String {
 }
 
 /** 容错解析可以跳过异常行，写入时不能让这些行跟着归一化消失。保留旧库缺少版本 ID 的兼容路径。 */
-internal fun JSONObject.checkArtworkShape() {
+private fun JSONObject.checkVersions() {
     val versions = getJSONArray("versions")
     check(versions.length() > 0) { "稿件没有可用版本" }
     for (i in 0 until versions.length()) {
@@ -38,12 +65,16 @@ internal fun JSONObject.checkArtworkShape() {
         check((v.get("blob") as? String)?.validRecordId == true) { "版本原图标识无效" }
         if (!v.isNull("ext")) check((v.get("ext") as? String)?.let { it.isEmpty() || it.validRecordId } == true)
     }
+}
+
+internal fun JSONObject.checkArtworkShape() {
+    verifyPart(VaultProblem.VERSION) { checkVersions() }
     for (key in listOf("character_ids", "tag_ids", "artist_ids", "world_ids")) validateStrings(key)
     for (key in listOf("world_id", "folder_id", "artist_id", "source_art_id")) {
         check(isNull(key) || get(key) is String) { "$key 引用格式异常" }
     }
     if (!isNull("artist_prices")) getJSONObject("artist_prices")
-    if (!isNull("links")) {
+    if (!isNull("links")) verifyPart(VaultProblem.LINKS) {
         val rows = getJSONArray("links")
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
@@ -85,15 +116,19 @@ internal fun checkOperationConflicts(root: File, changes: List<FileChange>) {
     if (changes.isEmpty()) return
     val targets = changes.mapTo(hashSetOf()) { it.path.substringBeforeLast('.').lowercase() }
     val conflict = syncConflicts(root).firstOrNull { it.lowercase().substringBefore(".sync-conflict-") in targets }
-    check(conflict == null) { "存在同步冲突，请先核对 $conflict" }
+    if (conflict != null) throw VaultFailure(VaultProblem.CONFLICT, "存在同步冲突，请先核对 $conflict")
 }
 
 internal fun checkedArt(raw: String, fileId: String? = null): Art {
     val obj = JSONObject(raw)
+    if (fileId != null) verifyPart(VaultProblem.ART_ID) { check(obj.strOrNull("id") == fileId.checkedId()) }
     obj.checkArtworkShape()
-    val art = checkNotNull(parseArt(raw)) { "稿件缺少有效版本" }
-    check(obj.strOrNull("id") == art.id.checkedId() && (fileId == null || art.id == fileId)) { "稿件 ID 与文件名不符" }
-    check(obj.getJSONArray("versions").length() == art.versions.size) { "稿件包含无法读取的版本" }
+    val art = parseArt(raw) ?: throw VaultFailure(VaultProblem.VERSION, "稿件缺少有效版本")
+    verifyPart(VaultProblem.ART_ID) {
+        check(obj.strOrNull("id") == art.id.checkedId() && (fileId == null || art.id == fileId))
+    }
+    if (obj.getJSONArray("versions").length() != art.versions.size)
+        throw VaultFailure(VaultProblem.VERSION, "稿件包含无法读取的版本")
     return art
 }
 
@@ -108,14 +143,14 @@ internal fun visitTrashRecords(
 ) {
     val trash = File(ArtworkCommands.dir(root), ".trash")
     for (file in trash.jsonRecords(optional = true)) {
-        if (file.absolutePath !in skipPaths) slot(checkedArt(file.readText()))
+        if (file.absolutePath !in skipPaths) slot(checkedArt(file.readBytes().strictText()))
     }
     val dir = File(trash, "versions")
     if (Files.notExists(dir.toPath())) return
     for (file in dir.listFiles() ?: error("单版本回收记录无法读取")) {
         if (file.extension != "pending" && file.extension != "json" || file.absolutePath in skipPaths) continue
         check(!file.isSyncConflict && file.isFile && !Files.isSymbolicLink(file.toPath())) { "单版本记录异常" }
-        val o = JSONObject(file.readText())
+        val o = JSONObject(file.readBytes().strictText())
         check(o.strOrNull("type") == "version") { "单版本记录无效" }
         val owner = checkNotNull(o.strOrNull("art_id")).checkedId()
         val sha = checkNotNull(o.getJSONObject("version").strOrNull("blob")).checkedId()
@@ -127,7 +162,8 @@ internal fun protectedBlobs(root: File): Set<String>? = runCatching {
     check(!OperationJournal.recoveryPending(root)) { "尚有未恢复的写入" }
     val used = hashSetOf<String>()
     fun add(art: Art) { art.versions.forEach { used += it.blob } }
-    for (f in ArtworkCommands.dir(root).jsonRecords()) add(checkedArt(f.readText(), f.nameWithoutExtension))
+    for (f in ArtworkCommands.dir(root).jsonRecords()) add(checkedArt(f.readBytes().strictText(), f.nameWithoutExtension))
+    used += rescueProtectedBlobs(root)
     visitTrashRecords(root, slot = ::add, version = { _, sha -> used += sha })
     used
 }.onFailure { VaultLog.w("GaoCangIO", "未能核验全部原图引用，已暂停清理。${it.message}") }.getOrNull()
@@ -143,14 +179,14 @@ internal fun checkMergeDependencies(root: File, tx: List<FileChange>) {
     }
     fun versions(map: Map<String, Art>) = map.values.flatMap { it.versions }
         .groupingBy { it.blob to it.ext }.eachCount()
-    check((before.values + after.values).all { art ->
+    checkVault((before.values + after.values).all { art ->
         art.versions.all { it.id.isNotBlank() } && art.versions.distinctBy { it.id }.size == art.versions.size
-    }) { "存在缺失或重复的版本 ID，请先在版本管理中核对保存" }
+    }, VaultProblem.VERSION) { "存在缺失或重复的版本 ID，请先在版本管理中核对保存" }
     val images = versions(before)
     check(images == versions(after)) { "合并前后原图引用不一致" }
     for ((sha, ext) in images.keys) {
         val file = File(root, "blobs/${sha.take(2)}/$sha.${ext.checkedId()}")
-        check(file.isFile) { "原图缺失，请先检查稿库" }
+        if (!file.isFile) throw VaultFailure(VaultProblem.ORIGINAL, "原图缺失，请先检查稿库")
     }
 
     val removed = before.keys - after.keys
@@ -161,38 +197,38 @@ internal fun checkMergeDependencies(root: File, tx: List<FileChange>) {
     for (f in ArtworkCommands.dir(root).jsonRecords()) {
         if (f.nameWithoutExtension in before) continue
         check(f.nameWithoutExtension !in after) { "原稿 ID 已被占用" }
-        val obj = JSONObject(f.readText())
+        val obj = JSONObject(f.readBytes().strictText())
         obj.checkArtworkShape()
         check(obj.strOrNull("id") == f.nameWithoutExtension) { "有稿件 ID 与文件名不一致" }
-        check(ArtworkCommands.readLinksFromJson(obj).none { it.targetId in moved }) {
+        checkVault(ArtworkCommands.readLinksFromJson(obj).none { it.targetId in moved }, VaultProblem.CHANGED) {
             "预览后新增了指向来源的关联，请刷新后重试"
         }
         unrelated.add(f.nameWithoutExtension)
     }
     val trashed = hashSetOf<String>()
     visitTrashRecords(root, slot = { art ->
-        check(art.id !in moved && art.links.none { it.targetId in moved }) {
+        checkVault(art.id !in moved && art.links.none { it.targetId in moved }, VaultProblem.LINKS) {
             "回收站仍有依赖来源稿件的记录，请先核对"
         }
         trashed.add(art.id)
     }, version = { owner, _ ->
-        check(owner !in moved) { "来源稿件还有已删除的版本，请先从回收站恢复或处理" }
+        if (owner in moved) throw VaultFailure(VaultProblem.LINKS, "来源稿件还有已删除的版本，请先从回收站恢复或处理")
     })
     for (art in after.values) {
-        check(art.links.all { it.targetId in after || it.targetId in unrelated || it.targetId in trashed }) {
+        checkVault(art.links.all { it.targetId in after || it.targetId in unrelated || it.targetId in trashed }, VaultProblem.LINKS) {
             "关联目标已缺失，无法安全写入"
         }
     }
     checkEntityReferences(root, before.values + after.values)
 }
 
-private fun checkEntityReferences(root: File, arts: Collection<Art>) {
+internal fun checkEntityReferences(root: File, arts: Collection<Art>) {
     fun checkRefs(file: String, key: String, ids: List<String>, type: String) {
         if (ids.isEmpty()) return
         val f = File(root, "meta/$file.json")
         val arr = if (f.isFile) JSONObject(f.readText()).optJSONArray(key) else null
         val valid = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optJSONObject(it)?.strOrNull("id") }.toSet()
-        check(ids.all { it in valid }) { "${type}档案已发生变化，请先核对" }
+        checkVault(ids.all { it in valid }, VaultProblem.REFERENCE) { "${type}档案已发生变化，请先核对" }
     }
     checkRefs("tags", "tags", arts.flatMap { it.tagIds }, "标签")
     checkRefs("folders", "folders", arts.mapNotNull { it.folderId }, "归档")
@@ -200,6 +236,6 @@ private fun checkEntityReferences(root: File, arts: Collection<Art>) {
     checkRefs("taxonomy", "worlds", arts.mapNotNull { it.worldId }, "世界观")
     for (id in arts.flatMap { it.allArtistIds }.distinct()) {
         val f = File(root, "meta/artists/${id.checkedId()}.json")
-        check(f.isFile && JSONObject(f.readText()).strOrNull("id") == id) { "画师档案已发生变化，请先核对" }
+        checkVault(f.isFile && JSONObject(f.readText()).strOrNull("id") == id, VaultProblem.REFERENCE) { "画师档案已发生变化，请先核对" }
     }
 }

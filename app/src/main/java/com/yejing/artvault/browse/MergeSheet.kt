@@ -31,17 +31,23 @@ import java.io.File
 
 /** 普通多选和相似图共用，确认时提交预览绑定的原文和用户选择。 */
 @Composable
-fun SheetDragHandleScope.MergeSheet(
+internal fun SheetDragHandleScope.MergeSheet(
     targets: List<Art>,
     root: File?,
     lib: Library,
     artists: ArtistBook,
+    initialPrimaryId: String?,
+    onInspect: (DiagnosticEvent, String) -> Unit,
     onConfirm: (MergePreview, MergeChoices) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var primaryId by remember(targets) { mutableStateOf(targets.first().id) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var primaryId by remember(targets, initialPrimaryId) {
+        mutableStateOf(initialPrimaryId?.takeIf { id -> targets.any { it.id == id } } ?: targets.first().id)
+    }
     var preview by remember(root, targets, primaryId) { mutableStateOf<MergePreview?>(null) }
     var error by remember(root, targets, primaryId) { mutableStateOf<String?>(null) }
+    var incident by remember(root, targets, primaryId) { mutableStateOf<DiagnosticEvent?>(null) }
     LaunchedEffect(root, targets, primaryId) {
         if (root == null) {
             error = "演示库不能合并"
@@ -49,7 +55,18 @@ fun SheetDragHandleScope.MergeSheet(
         }
         runCatching { previewMerge(root, targets.map { it.id }, primaryId) }
             .onSuccess { preview = it }
-            .onFailure { error = it.message ?: "无法读取稿件资料" }
+            .onFailure { failure ->
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                if (failure is IllegalArgumentException) {
+                    error = failure.message ?: "请重新选择稿件"
+                    return@onFailure
+                }
+                if (failure !is ArtworkVerificationException) VaultLog.failure("合并预览", failure)
+                val cause = failure.vaultProblem()
+                incident = DiagnosticEvent("合并预览", cause, "未开始写入", failure.diagnosticTrace(),
+                    (failure as? ArtworkVerificationException)?.fileName, targets.size, targets.sumOf { it.versions.size })
+                error = "${cause.code} · ${cause.title}\n本次合并尚未修改稿件。${cause.nextStep()}"
+            }
     }
     val plan = preview
     val hide = LocalHidePrices.current
@@ -174,15 +191,30 @@ fun SheetDragHandleScope.MergeSheet(
             }
         }
         Spacer(Modifier.height(Space.m))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            val event = incident
+            val inspect = event?.takeIf { it.problem.category == ProblemCategory.INTEGRITY }
             PrimaryButton(
-                text = if (error != null) "关闭" else "合并 ${targets.size} 件",
+                text = when {
+                    inspect != null -> if (inspect.fileName != null) "全库体检并定位文件" else "进行全库体检"
+                    error != null -> "关闭"
+                    else -> "合并 ${targets.size} 件"
+                },
                 enabled = ready || error != null,
                 onClick = {
-                    if (error != null) onDismiss()
+                    if (inspect != null) onInspect(inspect, primaryId)
+                    else if (error != null) onDismiss()
                     else if (plan != null && ready) onConfirm(plan, MergeChoices(price, labels))
                 },
             )
+            if (event != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Text("复制诊断信息", style = T.bodySm, color = Accent,
+                        modifier = Modifier.clickable { copyFeedback(ctx, event) }.padding(12.dp))
+                    if (inspect != null) Text("稍后处理", style = T.bodySm, color = OnMid,
+                        modifier = Modifier.clickable(onClick = onDismiss).padding(12.dp))
+                }
+            }
         }
     }
 }

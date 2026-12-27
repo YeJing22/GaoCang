@@ -56,7 +56,7 @@ object ArtworkCommands {
         if (!f.isFile || java.nio.file.Files.isSymbolicLink(f.toPath())) return null
         val text = f.readText()
         text to JSONObject(text).also { check(it.strOrNull("id") == id); it.checkArtworkShape() }
-    }.getOrNull()
+    }.onFailure { VaultLog.failure("读取稿件原文", it, "$id.json") }.getOrNull()
 
     fun read(root: File, id: String): JSONObject? = source(root, id)?.second
 
@@ -152,15 +152,24 @@ object ArtworkCommands {
         createOnly: Boolean = false,
         flagOnly: Boolean = false,
     ): Boolean = synchronized(mutationLock) {
-        if (!canWriteArtwork(root, id) || o.strOrNull("id") != id ||
-            runCatching { o.checkArtworkShape() }.isFailure) return false
+        if (!canWriteArtwork(root, id) || o.strOrNull("id") != id) return false
+        runCatching { o.checkArtworkShape() }.getOrElse {
+            VaultLog.failure("校验待写稿件", it, "$id.json")
+            return false
+        }
         val file = artworkFile(root, id)
         val current = runCatching {
-            if (java.nio.file.Files.notExists(file.toPath())) null else file.readText()
-        }.getOrElse { return false }
+            if (java.nio.file.Files.notExists(file.toPath())) null else file.readBytes().decodeToString(throwOnInvalidSequence = true)
+        }.getOrElse {
+            VaultLog.failure("写入前读取稿件", it, file.name)
+            return false
+        }
         if (createOnly && current != null || origText != null && current != origText) return false
         if (current != null) {
-            val previous = runCatching { JSONObject(current).apply { checkArtworkShape() } }.getOrNull() ?: return false
+            val previous = runCatching { JSONObject(current).apply { checkArtworkShape() } }.getOrElse {
+                VaultLog.failure("写入前核对稿件", it, file.name)
+                return false
+            }
             if (previous.strOrNull("id") != id || java.nio.file.Files.isSymbolicLink(file.toPath())) return false
             if (bumpRev && origText == null && previous.optLong("rev", 1L) != o.optLong("rev", 1L)) return false
         }
@@ -173,6 +182,21 @@ object ArtworkCommands {
         val ok = writeJsonChecked(file, o, current, durable)
         if (ok) VaultChanges.mark(root, id, flagOnly)
         return ok
+    }
+
+    /** 只有救援事务允许原文件不可解析。普通 commit 仍然必须核对旧记录的完整结构。 */
+    internal fun commit(root: File, write: RescueWrite) = synchronized(mutationLock) {
+        val id = write.guard.id
+        check(canWriteArtwork(root, id) && OperationJournal.isWriting(root))
+        check(write.before.recordDigest() == write.guard.before && write.after.recordDigest() == write.guard.after)
+        if (!write.rollback) {
+            val text = write.after.strictText()
+            checkedArt(text, id)
+            val row = JSONObject(text)
+            normalize(row)
+            check(row.toString(2) == text) { "恢复内容与预览不一致" }
+        }
+        replaceRescueBytes(root, write)
     }
 
     /**
@@ -352,6 +376,7 @@ object ArtworkCommands {
                 EditOutcome(false, "稿件写入失败，请检查目录权限或是否发生同步变更")
             }
         }.getOrElse { err ->
+            VaultLog.failure("编辑稿件", err, "$artId.json")
             EditOutcome(false, err.message?.takeIf { it.isNotBlank() } ?: "未保存，请检查稿件或分类状态")
         }
     }

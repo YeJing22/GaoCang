@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.time.Instant
 import java.time.ZoneId
 
@@ -174,26 +176,39 @@ object Purge {
         }.sortedByDescending { it.modifiedAt }
     }
 
-    /** 将隔离区文件原子移回 `blobs/` 与 `thumbs/`（若正式位已存在则清理隔离副本，绝不覆盖损坏原图）。 */
-    private fun moveBackToStorage(root: File, item: QuarantineItem): Boolean {
-        val bucket = item.sha.take(2)
-        val dstBlobDir = File(root, "blobs/$bucket").apply { mkdirs() }
-        val dstBlob = File(dstBlobDir, "${item.sha}.${item.ext}")
-        val blobOk = if (dstBlob.isFile) {
-            runCatching { item.blobFile.delete() }
+    /** 先核对两对文件。同步留下的空文件也算重名，不能据此丢掉隔离区中的唯一完整副本。 */
+    private fun moveBackToStorage(root: File, item: QuarantineItem): Boolean = synchronized(ArtworkCommands.mutationLock) {
+        runCatching {
+            check(!OperationJournal.recoveryPending(root) && item.sha.validRecordId && item.ext.validRecordId)
+            val bucket = item.sha.take(2)
+            val blobs = File(root, "blobs").safeDirectory()
+            val bin = File(blobs, TRASH_DIR).safeDirectory()
+            val source = item.blobFile
+            check(source.nameWithoutExtension == item.sha && source.extension.equals(item.ext, ignoreCase = true))
+            check(source.canonicalFile.toPath().startsWith(bin.canonicalFile.toPath()))
+            val dst = File(blobs.createChildDirectory(bucket), "${item.sha}.${item.ext}")
+            val pairs = mutableListOf(source to dst)
+            val thumb = File(root, "thumbs/$TRASH_DIR/${item.sha}.w640.webp")
+            if (!Files.notExists(thumb.toPath(), NOFOLLOW_LINKS)) {
+                val thumbs = File(root, "thumbs").safeDirectory()
+                File(thumbs, TRASH_DIR).safeDirectory()
+                pairs += thumb to File(thumbs, thumb.name)
+            }
+            fun identical(from: File, to: File): Boolean {
+                if (!Files.isRegularFile(to.toPath(), NOFOLLOW_LINKS) || from.length() != to.length()) return false
+                val hash = fileDigest(from)
+                return hash == fileDigest(to) && (from != source || hash == item.sha)
+            }
+            for ((from, to) in pairs) {
+                check(Files.isRegularFile(from.toPath(), NOFOLLOW_LINKS))
+                check(Files.notExists(to.toPath(), NOFOLLOW_LINKS) || identical(from, to)) { "隔离区与正式文件内容不一致" }
+            }
+            for ((from, to) in pairs) {
+                if (Files.notExists(to.toPath(), NOFOLLOW_LINKS)) Files.move(from.toPath(), to.toPath())
+                else check(identical(from, to) && from.delete())
+            }
             true
-        } else {
-            moveFileSafe(item.blobFile, dstBlob)
-        }
-        if (!blobOk) return false
-
-        val srcThumb = File(root, "thumbs/$TRASH_DIR/${item.sha}.w640.webp")
-        if (srcThumb.isFile) {
-            val dstThumb = File(root, "thumbs/${item.sha}.w640.webp").apply { parentFile?.mkdirs() }
-            if (dstThumb.isFile) runCatching { srcThumb.delete() }
-            else moveFileSafe(srcThumb, dstThumb)
-        }
-        return true
+        }.onFailure { VaultLog.failure("核对隔离区文件", it) }.getOrDefault(false)
     }
 
     /**

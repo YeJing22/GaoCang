@@ -1,0 +1,61 @@
+allprojects { p ->
+    def work = p.rootProject.file(".tmp/doctor-qa")
+    p.layout.buildDirectory.set(new File(work, "out/" + p.name))
+    p.pluginManager.withPlugin("com.android.application") {
+        // Windows 开发机首轮 Gradle 下载可能在数 MB 时中断。只有经 Maven Central
+        // 发布的校验值确认完整的测试包才会以 .jar 后缀出现，不匹配 .part。
+        def localTestJars = [
+            ["org.bouncycastle", "bcprov-jdk18on", "1.86", "2af190b300cbb0b35e248ccf5f4a06b6072030aeb3da7a98ec73abe5b4cb371f"],
+            ["org.conscrypt", "conscrypt-openjdk-uber", "2.8.0", "4022024808c54211275c7d58ed81e4e13ed8ba170351588cba19f6b947478668"],
+            ["com.ibm.icu", "icu4j", "79.1", "e9625cd26b59e7929978f649d0e7152a99a3de35"],
+        ].collect { g,m,v,digest ->
+            def jar = new File(work, "dependencies/" + g.replace(".", "/") + "/$m/$v/$m-${v}.jar")
+            if (jar.isFile()) {
+                def algorithm = digest.length() == 40 ? "SHA-1" : "SHA-256"
+                def actual = java.security.MessageDigest.getInstance(algorithm).digest(jar.bytes).encodeHex().toString()
+                if (actual != digest) throw new GradleException("Unexpected checksum " + jar.name)
+            }
+            [g, m, jar]
+        }
+            .findAll { it[2].isFile() }
+        // SDK 35 的 android-all-instrumented 已内置对应的运行库及 ICU 数据。
+        p.configurations.configureEach { c ->
+            c.exclude group: "org.robolectric", module: "nativeruntime-dist-compat"
+            if (c.name.contains("UnitTest")) {
+                localTestJars.each { g,m,f -> c.exclude group: g, module: m }
+            }
+        }
+        p.androidComponents.finalizeDsl { android ->
+            def layoutData = new File(System.getenv("ProgramFiles") ?: "", "Android/Android Studio/plugins/design-tools/resources/layoutlib/data")
+            if (new File(layoutData, "fonts/fonts.xml").isFile()) {
+                def fontJar = p.tasks.register("doctorFontsJar", org.gradle.api.tasks.bundling.Jar) { jar ->
+                    jar.archiveFileName.set("doctor-test-fonts.jar")
+                    jar.destinationDirectory.set(new File(work, "fonts"))
+                    jar.from(layoutData) { include "fonts/**" }
+                }
+                p.dependencies.add("testRuntimeOnly", p.files(fontJar))
+            }
+            android.sourceSets.getByName("test").java.srcDir(p.rootProject.file("tools/doctor-qa/src"))
+            android.testOptions.unitTests.includeAndroidResources = true
+            p.dependencies.add("testImplementation", "org.robolectric:robolectric:4.18.1")
+            p.dependencies.add("testImplementation", "androidx.compose.ui:ui-test-junit4:1.12.1")
+            p.dependencies.add("testImplementation", "androidx.test.espresso:espresso-core:3.5.0")
+            p.dependencies.add("debugImplementation", "androidx.compose.ui:ui-test-manifest:1.12.1")
+            localTestJars.each { g,m,f -> p.dependencies.add("testImplementation", p.files(f)) }
+        }
+        p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+            maxHeapSize = "3g"
+            // Android Studio 自带的排版字体，仅在这些 UI 测试的类路径中使用。
+            def sdk = new File(System.getProperty("user.home"), ".m2/repository/org/robolectric/android-all-instrumented/15-robolectric-14663667-2-i7")
+            if (new File(sdk,"android-all-instrumented-15-robolectric-14663667-2-i7.jar").isFile()) {
+                systemProperty "robolectric.dependency.dir", sdk.absolutePath
+                systemProperty "robolectric.offline", "true"
+            } else {
+                systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"
+            }
+            systemProperty "robolectric.graphicsMode", "NATIVE"
+            systemProperty "gaocang.screens", new File(work,"screens").absolutePath
+            testLogging { events "failed", "passed"; exceptionFormat "full"; showStandardStreams = true }
+        }
+    }
+}

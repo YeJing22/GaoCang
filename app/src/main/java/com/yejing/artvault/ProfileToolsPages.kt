@@ -114,12 +114,14 @@ internal fun MaintenanceSettingsPage(
     onOpenQuarantine: () -> Unit,
     quarantineTick: Int,
     onOpenDoctor: () -> Unit,
+    onBackups: () -> Unit,
     lib: Library?,
     arts: List<Art>,
     hasCrash: Boolean,
     purgeTick: Int,
     showIsolation: () -> Unit,
     emptyIsolation: () -> Unit,
+    viewDiagnostics: () -> Unit,
     viewCrash: () -> Unit,
     back: () -> Unit,
 ) {
@@ -204,8 +206,18 @@ internal fun MaintenanceSettingsPage(
         }
 
         SubGroupCard {
+            LocalBackupSession.current?.let { session ->
+                SettingRow(
+                    "元数据备份",
+                    sub = session.autoMessage ?: "手动保存、校验备份与撤回恢复",
+                    trailing = { ValuePill(if (session.automatic) "自动开启 ›" else "管理 ›", warn = session.autoMessage != null) },
+                    onClick = onBackups,
+                )
+                SubGroupDivider()
+            }
             SettingRow(
                 "一致性检查",
+                sub = if (root != null) LocalVaultHealth.current.status else null,
                 trailing = { ValuePill("体检 ›") },
                 enabled = root != null,
                 onClick = if (root != null) onOpenDoctor else null,
@@ -221,6 +233,13 @@ internal fun MaintenanceSettingsPage(
                 },
                 enabled = root != null && lib != null && !demo,
                 onClick = if (root != null && lib != null && !demo) onOpenQuarantine else null,
+            )
+            SubGroupDivider()
+            SettingRow(
+                "诊断日志",
+                sub = "出错时自动记录，最近 12 条仅保存在本机",
+                trailing = { ValuePill("查看 ›") },
+                onClick = viewDiagnostics,
             )
             SubGroupDivider()
             SettingRow(

@@ -402,6 +402,7 @@ object Mirror {
                 }
                 manifest[it2.key] = it2.rel
             }.onFailure {
+                VaultLog.failure("相册导出", it)
                 failed++
                 failedPaths += it2.rel
             }
@@ -701,7 +702,9 @@ object Mirror {
             dryRun(root, lib, source.arts, source.tax, source.folders, approved.fields, approved.policies,
                 approved.autoCleanExtra, approved.deepHashed, shouldStop = shouldStop)
         }.getOrElse {
-            return@withContext if (shouldStop()) Result(cancelled = true) else Result(error = it.message ?: "无法核验同步计划")
+            if (shouldStop()) return@withContext Result(cancelled = true)
+            VaultLog.failure("核验相册同步计划", it)
+            return@withContext Result(error = it.message ?: "无法核验同步计划")
         }
         if (actual != approved || !saved.current()) return@withContext Result(error = "稿件或相册已变化，请重新预览")
         val next = linkedMapOf<String, String>()
@@ -732,7 +735,10 @@ object Mirror {
                     }
                 }
                 next[item.key] = item.rel
-            }.onFailure { failures += item.rel }
+            }.onFailure {
+                VaultLog.failure("相册同步", it)
+                failures += item.rel
+            }
             if (i % 20 == 0 || i == approved.items.lastIndex) onProgress?.invoke(i + 1, approved.items.size)
         }
         val stopped = shouldStop()

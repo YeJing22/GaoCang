@@ -206,6 +206,7 @@ internal suspend fun runFolderBatchImport(
                 }
             }
         }.onFailure { e ->
+            VaultLog.failure("文件夹导入", e)
             failed++
             if (firstErr == null) firstErr = e.message ?: e::class.simpleName
         }

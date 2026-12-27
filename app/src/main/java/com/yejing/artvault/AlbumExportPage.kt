@@ -358,6 +358,7 @@ internal fun AlbumExportSettingsPage(
                                 }
                                 session.verifying = false
                                 val r = result.getOrElse {
+                                    VaultLog.failure("相册校验", it)
                                     session.verifyReport = null
                                     toast(ctx, it.message ?: "无法核验，请先体检")
                                     return@launch
@@ -392,7 +393,10 @@ internal fun AlbumExportSettingsPage(
                             }
                             session.exportingCsv = false
                             res.onSuccess { f -> toast(ctx, "已导出：${f.name}") }
-                                .onFailure { e -> toast(ctx, "导出失败：${e.message ?: "未知错误"}") }
+                                .onFailure { e ->
+                                    VaultLog.failure("账单导出", e)
+                                    toast(ctx, "导出失败：${e.message ?: "未知错误"}")
+                                }
                         }
                     }
                 } else null,

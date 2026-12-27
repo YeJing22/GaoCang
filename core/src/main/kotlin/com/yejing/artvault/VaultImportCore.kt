@@ -272,6 +272,7 @@ fun commitStoredAsSeparateArts(
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
     val (artistIds, rawArtistPrices, tagIds) = runCatching { resolveFormEntities(form, artists, tags) }
+        .onFailure { VaultLog.failure("导入 · 保存画师和标签", it) }
         .getOrElse { return ImportResult(0, initialFailed + stored.size, it.message ?: "实体保存失败") }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
@@ -322,6 +323,7 @@ fun commitStoredAsSeparateArts(
             createdIds += importer.create(o)
             done++
         }.onFailure {
+            VaultLog.failure("批量导入 · 写入稿件", it)
             failed++
             if (firstErr == null) firstErr = it.message ?: it::class.simpleName
         }
@@ -345,6 +347,7 @@ fun commitStoredAsSingleArtVersions(
     File(root, "meta/artworks").mkdirs()
     val now = Instant.now().toString()
     val (artistIds, artistPrices, tagIds) = runCatching { resolveFormEntities(form, artists, tags) }
+        .onFailure { VaultLog.failure("导入 · 保存画师和标签", it) }
         .getOrElse { return ImportResult(0, initialFailed + stored.size, it.message ?: "实体保存失败") }
 
     val uniq = ArrayList<StoredBlob>(stored.size)
@@ -372,7 +375,10 @@ fun commitStoredAsSingleArtVersions(
             artistPrices = artistPrices,
         )
         ArtworkImporter(root, tax).create(o)
-    }.getOrElse { return ImportResult(0, initialFailed + uniq.size, "写入失败：${it.message}", skipped) }
+    }.getOrElse {
+        VaultLog.failure("导入多版本稿件", it)
+        return ImportResult(0, initialFailed + uniq.size, "写入失败：${it.message}", skipped)
+    }
     return ImportResult(1, initialFailed, initialError, skipped, versions = uniq.size, createdIds = listOf(id))
 }
 
@@ -415,6 +421,7 @@ fun commitStoredAppendedVersions(
         o.put("versions", vs)
         if (!ArtworkCommands.commit(root, artId, o, origText = raw)) error("写盘失败")
     }.onFailure {
+        VaultLog.failure("追加版本", it, f.name)
         return ImportResult(0, done + initialFailed, "写入失败：${it.message}", skipped)
     }
     return ImportResult(done, initialFailed, initialError, skipped,

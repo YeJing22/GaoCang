@@ -64,6 +64,8 @@ data class MergeResult(
     val versions: Int = 0,
     val mergedIn: Int = 0,
     val error: String? = null,
+    val problem: VaultProblem? = null,
+    val trace: String? = null,
 )
 
 data class DeleteResult(
@@ -96,7 +98,7 @@ suspend fun mergeArts(
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ): MergeResult = runCatching {
     mergeArts(root, previewMerge(root, ids, primaryId), MergeChoices(), tax, onProgress)
-}.getOrElse { MergeResult(false, error = it.message ?: "无法核验合并资料") }
+}.getOrElse { MergeResult(false, error = it.message ?: "无法核验合并资料", problem = it.vaultProblem()) }
 
 /** 删除整槽：JSON 进回收站，图片永不动 */
 suspend fun deleteArts(

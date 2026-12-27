@@ -43,6 +43,7 @@ fun <T> commitPerWorkForms(
                     }
                 }
                 .onFailure {
+                    VaultLog.failure("分组导入 · 保存原图", it)
                     failed++
                     if (firstErr == null) firstErr = it.message ?: it::class.simpleName
                 }
@@ -71,6 +72,7 @@ fun <T> commitPerWorkForms(
             created[index] = importer.create(row)
             totalVersions += stored.size
         }.onFailure {
+            VaultLog.failure("分组导入 · 写入稿件", it)
             failed++
             if (firstErr == null) firstErr = it.message ?: "写入失败"
         }

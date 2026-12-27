@@ -67,13 +67,15 @@ suspend fun previewMerge(root: File, ids: List<String>, primaryId: String): Merg
         val names = hashMapOf<String, String>()
         val edgeRows = linkedMapOf<MergeEdge, MutableList<JSONObject>>()
         val files = ArtworkCommands.dir(root).jsonRecords().associateBy { it.nameWithoutExtension }
-        val ordered = order.map { id -> checkNotNull(files[id]) { "所选稿件已不在库里，请刷新" } }
+        val ordered = order.map { id -> files[id] ?: throw VaultFailure(VaultProblem.CHANGED, "所选稿件已不在库里，请刷新") }
         for (f in ordered + files.filterKeys { it !in selected }.values) {
             val id = f.nameWithoutExtension
-            val raw = f.readText()
-            val o = JSONObject(raw)
-            check(o.strOrNull("id") == id.checkedId()) { "稿件 ID 与文件名不符，无法核验关联" }
-            val outgoing = rawLinks(o)
+            val (raw, o, outgoing) = f.verifyArtwork("合并预览 · 核对关联") {
+                val text = f.readBytes().decodeToString(throwOnInvalidSequence = true)
+                val obj = JSONObject(text)
+                verifyPart(VaultProblem.ART_ID) { check(obj.strOrNull("id") == id.checkedId()) }
+                Triple(text, obj, verifyPart(VaultProblem.LINKS) { rawLinks(obj) })
+            }
             if (id !in selected && outgoing.none { it.strOrNull("target_id") in sources }) continue
             originals[id] = raw
             names[id] = o.strOrNull("title") ?: id
@@ -83,10 +85,14 @@ suspend fun previewMerge(root: File, ids: List<String>, primaryId: String): Merg
                 val to = if (previous in sources) primaryId else previous
                 if (from == to) continue
                 edgeRows.getOrPut(MergeEdge(from, to)) { arrayListOf() }.add(link)
-                if (to !in names) names[to] = files[to]?.let { JSONObject(it.readText()).strOrNull("title") } ?: to
+                if (to !in names) names[to] = files[to]?.let { target ->
+                    target.verifyArtwork("合并预览 · 读取关联目标") { JSONObject(target.readBytes().strictText()).strOrNull("title") }
+                } ?: to
             }
         }
-        val arts = order.map { checkedArt(originals.getValue(it), it) }
+        val arts = order.map { id ->
+            files.getValue(id).verifyArtwork("合并预览 · 核对所选稿件") { checkedArt(originals.getValue(id), id) }
+        }
         require(arts.all { it.kind == arts.first().kind }) { "不能把非稿件与稿件合并" }
         require(arts.all { it.selfMade == arts.first().selfMade }) { "自制与约稿的画师规则不同，请先核对作品类型" }
         require(arts.none { (it.priceTotal ?: 0) < 0 }) { "请先核对负数金额" }
@@ -113,7 +119,7 @@ private fun MergePreview.applyPrice(target: JSONObject, choice: MergePrice?) {
             shares[aid] = Math.addExact(shares.getValue(aid), checkNotNull(art.artistShareFor(aid)))
         }
     }
-    require(shares.values.fold(0L) { a, b -> Math.addExact(a, b) } == amount) {
+    checkVault(shares.values.fold(0L) { a, b -> Math.addExact(a, b) } == amount, VaultProblem.PRICE) {
         "画师分账和实付金额不一致，请先核对各件分账"
     }
     putArtistsToJson(target, artistIds, shares)
@@ -166,4 +172,8 @@ suspend fun mergeArts(
         preview.buildChanges(tax, choices)
     }
     MergeResult(true, preview.versionCount, preview.arts.size - 1)
-}.getOrElse { MergeResult(false, error = it.message ?: "合并失败，已停止写入") }
+}.getOrElse {
+    VaultLog.failure("合并提交", it)
+    MergeResult(false, error = it.message ?: "合并失败，已停止写入", problem = it.vaultProblem(),
+        trace = it.diagnosticTrace())
+}

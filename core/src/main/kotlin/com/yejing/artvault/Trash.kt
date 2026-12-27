@@ -382,7 +382,7 @@ class Trash(private val root: File) {
     private fun scanLiveBlobRefs(): Map<String, List<Pair<String, String>>>? = runCatching {
         val refs = hashMapOf<String, MutableList<Pair<String, String>>>()
         for (f in liveDir.jsonRecords()) {
-            val art = checkedArt(f.readText(), f.nameWithoutExtension)
+            val art = checkedArt(f.readBytes().strictText(), f.nameWithoutExtension)
             for (v in art.versions) refs.getOrPut(v.blob) { arrayListOf() }.add(art.id to art.title.ifBlank { "未命名" })
         }
         refs
@@ -390,6 +390,7 @@ class Trash(private val root: File) {
 
     private fun scanRemainingTrashShas(excludePaths: Set<String> = emptySet()): Set<String>? = runCatching {
         val result = hashSetOf<String>()
+        result += rescueProtectedBlobs(root)
         visitTrashRecords(root, excludePaths,
             slot = { art -> art.versions.forEach { result.add(it.blob) } },
             version = { _, sha -> result.add(sha) },

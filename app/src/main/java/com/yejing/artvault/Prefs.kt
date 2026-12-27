@@ -10,6 +10,22 @@ class Prefs(ctx: Context) {
         get() = sp.getString("vault_path", null)
         set(v) = sp.edit().putString("vault_path", v).apply()
 
+    // 每个稿库只保留上次体检的数量和是否阻止修复，文件名与诊断正文不进偏好。
+    fun lastHealth(key: String): Pair<Int, Boolean>? {
+        val count = sp.getInt("checked_count_$key", -1)
+        return if (count < 0) null else count to sp.getBoolean("checked_blocked_$key", false)
+    }
+
+    fun recordHealth(key: String, report: HealthReport) {
+        sp.edit().putInt("checked_count_$key", report.issues.size)
+            .putBoolean("checked_blocked_$key", !report.safeToRepair).apply()
+    }
+
+    fun automaticBackup(key: String) = sp.getBoolean("meta_backup_$key", true)
+    fun setAutomaticBackup(key: String, value: Boolean) {
+        sp.edit().putBoolean("meta_backup_$key", value).apply()
+    }
+
     /** 网格列数：2 = 大图，3 = 密排。默认 3。 */
     var gridColumns: Int
         get() = sp.getInt("grid_columns", 3).coerceIn(2, 3)

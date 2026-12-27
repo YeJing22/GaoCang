@@ -44,13 +44,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.yejing.artvault.browse.RuleSheet
 import com.yejing.artvault.ui.component.GI
 import com.yejing.artvault.ui.component.HairLine
@@ -162,12 +165,46 @@ private val CHECK_ITEMS = listOf(
 
 private val ERROR_KINDS: Set<String> = CHECK_ITEMS.filter { it.isError }.flatMapTo(HashSet()) { it.kinds }
 
+/** 提示随本次检查结果变化，避免建议用户点击因核验失败而隐藏的修复按钮。 */
+internal fun HealthReport.handlingAdvice(kind: String, entries: List<HealthIssue> = issues): String = when (kind) {
+    "资料未能核验" -> if (entries.any { it.artworkFileName != null }) {
+        "有稿件读不出来，合并和自动修复可能受阻。\n" +
+            "1. 如正在同步，等同步完成后重新体检。\n" +
+            "2. 暂停同步并备份整个稿库。点文件名，选择「查找可恢复记录」。\n" +
+            "3. 核对版本和资料，确认无误后恢复，再重新体检。\n" +
+            "找不到合适的记录时请保留原文件，可复制诊断信息联系开发者。"
+    } else {
+        "确认稿库可访问，等待同步结束后重新打开稿仓并体检。仍有问题时请保留原文件和恢复记录，复制诊断日志联系开发者。"
+    }
+    "稿件文件数与解析数不一致" -> if (issues.any { it.artworkFileName != null }) {
+        "这可能和上面无法读取的稿件是同一个问题。先处理「资料未能核验」，再重新体检。不要按数量差删除文件。"
+    } else "请刷新稿库后重新体检。若数量仍不同，请保留所有文件并核对备份。"
+    "版本尺寸不符" -> (if (safeToRepair) "确认原图无误后，点底部「校正尺寸」。"
+        else "先处理同步或资料核验问题，重新体检后再点「校正尺寸」。") +
+        "校正会更新稿件记录里的宽高，不会旋转或改写原图。"
+    "同步冲突" -> "暂停同步，备份正式文件和冲突副本。核对两份内容后再处理冲突，不确定时请保留两份。"
+    "原图缺失", "缩略图缺失", "版本缺少 blob" -> "等同步完成后再检查。若仍缺失，按上方记录核对备份，先不要清理图片或清空回收站。"
+    "没有主图", "多个主图", "版本缺少 id", "版本 id 重复" -> "点上方稿件进入版本管理，核对主图与各版本。请勿自行修改版本编号。"
+    "画师名字重复", "标签名字重复" -> "检查两份档案的名称和别名，确认是否指向同一对象，再决定改名或合并。"
+    "单向关联待补齐" -> if (safeToRepair) "核对关联双方后，点「补齐双向关联」。" else "先处理同步或核验问题，重新体检后再核对关联。"
+    "关联目标在回收站" -> "若仍需这项关联，可到回收站恢复目标稿件。"
+    "价格为负", "日期解析失败", "非稿件带价格", "归档与类型不符" -> "点上方稿件，核对类型、归档和录入信息后再编辑保存。"
+    else -> if (kind.endsWith("引用悬空") && repairPlan != null) {
+        "先确认对应档案是否需要恢复。确定不再需要后，点「清理悬空引用」核对清单再确认。"
+    } else "请先核对相关档案和备份。无法确认时请保留现状，复制报告联系开发者。"
+}
+
 /**
  * 库体检（一致性检查）全屏二级页。
  */
 @Composable
-fun DoctorScreen(
+internal fun DoctorScreen(
     root: File,
+    lib: Library,
+    focusFile: String?,
+    autoOpen: Boolean,
+    onFocusHandled: () -> Unit,
+    fromMerge: Boolean,
     arts: List<Art>,
     artists: ArtistBook,
     tags: TagBook,
@@ -177,16 +214,26 @@ fun DoctorScreen(
     /** 清完悬空引用或校正尺寸后刷新外部库 */
     onChanged: () -> Unit,
     /** 点击明细中的稿件超链接，直接跳转至该稿件详情页 */
-    onOpenArt: (String) -> Unit = {},
+    onOpenArt: (String, String?) -> Unit,
+    incident: DiagnosticEvent? = null,
+    onReport: (HealthReport) -> Unit = {},
+    onLeaveMerge: () -> Unit = onClose,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val clip = LocalClipboardManager.current
+    val byId = remember(arts) { arts.associateBy { it.id } }
+    var locateFile by remember(root) { mutableStateOf<HealthIssue?>(null) }
+    var rescueIssue by remember(root) { mutableStateOf<HealthIssue?>(null) }
+    val backupSession = LocalBackupSession.current ?: remember(root) {
+        BackupSession(ctx.applicationContext, root, sha256OfStream(root.absolutePath.byteInputStream()))
+    }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var report by remember { mutableStateOf<HealthReport?>(null) }
     var running by remember { mutableStateOf(true) }
     var scanError by remember { mutableStateOf<String?>(null) }
+    var scanIncident by remember(root) { mutableStateOf<DiagnosticEvent?>(null) }
     var scanDone by remember { mutableIntStateOf(0) }
     var scanTotal by remember { mutableIntStateOf(0) }
     var scanTrigger by remember { mutableIntStateOf(0) }
@@ -195,11 +242,15 @@ fun DoctorScreen(
     var fixingDims by remember { mutableStateOf(false) }
     var fixingLinks by remember { mutableStateOf(false) }
 
-    BackHandler { if (!purging && !fixingDims && !fixingLinks) onClose() }
+    val active = LocalPageActive.current
+    val canLeave = !purging && !fixingDims && !fixingLinks
+    if (active && rescueIssue == null) BackHandler { if (canLeave) onClose() }
 
-    LaunchedEffect(root, scanTrigger) {
+    LaunchedEffect(root, scanTrigger, active) {
+        if (!active) return@LaunchedEffect
         running = true
         scanError = null
+        scanIncident = null
         scanDone = 0
         scanTotal = 0
         val res = runCatching {
@@ -212,18 +263,32 @@ fun DoctorScreen(
                 }
             }
         }
+        res.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            VaultLog.failure("一致性检查", it)
+            scanIncident = DiagnosticEvent("一致性检查", it.vaultProblem(), "只读检查", it.diagnosticTrace())
+        }
         report = res.getOrNull()
-        scanError = res.exceptionOrNull()?.let { it.message ?: it::class.simpleName }
+        res.getOrNull()?.let(onReport)
+        if (autoOpen && focusFile != null && res.isSuccess) {
+            val issues = res.getOrThrow().issues
+            if (issues.none { it.problem == VaultProblem.RECOVERY }) {
+                locateFile = issues.firstOrNull { it.artworkFileName == focusFile }
+            }
+            onFocusHandled()
+        }
+        scanError = res.exceptionOrNull()?.vaultProblem()?.let { "${it.code} · ${it.title}\n${it.nextStep()}" }
         running = false
     }
 
-    Box(
+    Column(
         Modifier
             .fillMaxSize()
             .background(Ink)
+            .then(if (rescueIssue != null) Modifier.clearAndSetSemantics {} else Modifier)
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f)) {
             // 顶部栏
             Row(
                 Modifier
@@ -237,7 +302,7 @@ fun DoctorScreen(
                 Column(Modifier.weight(1f)) {
                     Text("一致性检查", style = T.titleSm, color = Paper)
                     Text(
-                        "扫主图 / 版本 id / 引用 / 原图与缩略图",
+                        if (fromMerge) "来自合并 · 返回后重新预览" else "检查稿件、引用与图片",
                         style = T.micro,
                         color = Muted,
                         maxLines = 1,
@@ -257,7 +322,7 @@ fun DoctorScreen(
                             .background(CardBg)
                             .border(1.dp, Outline, RoundedCornerShape(999.dp))
                             .clickable {
-                                clip.setText(AnnotatedString(r.text()))
+                                clip.setText(AnnotatedString(r.text(focusFile)))
                                 toast(ctx, "体检报告已复制")
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -271,7 +336,7 @@ fun DoctorScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(top = 14.dp, bottom = 112.dp + navBottom),
+                    .padding(top = 14.dp, bottom = 12.dp),
             ) {
                 val r = report
                 when {
@@ -326,11 +391,13 @@ fun DoctorScreen(
                         ) {
                             Text("检查出错", style = T.titleSm, color = Warn)
                             Text(scanError ?: "未知原因", style = T.bodySm, color = Muted)
+                            TextButton(onClick = { copyFeedback(ctx, scanIncident) }) { Text("复制诊断信息", color = Accent) }
                         }
                     }
 
                     else -> {
-                        val grouped = remember(r) { r.issues.groupBy { it.kind } }
+                        val grouped = remember(r, focusFile) { r.groups(focusFile).entries.toList() }
+                        val needsAttention = grouped.any { it.key.priority != HealthPriority.LATER }
                         val checkResults = remember(r) {
                             CHECK_ITEMS.map { spec ->
                                 val cnt = r.issues.count { it.kind in spec.kinds }
@@ -342,24 +409,141 @@ fun DoctorScreen(
                         // 顶部汇总
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (r.ok) "全部通过" else "${r.issues.size} 个问题 · ${grouped.size} 类",
+                                text = if (r.ok) "全部通过" else "${r.issues.size} 个问题 · ${r.kindCount} 类",
                                 style = T.title,
                                 color = if (r.ok) Mint else Paper,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.weight(1f))
                             DoctorStatusPill(
-                                text = if (r.ok) "健康" else "需处理",
-                                fg = if (r.ok) Mint else Warn,
-                                bg = if (r.ok) MintC else WarnC,
+                                text = when {
+                                    r.ok -> "健康"
+                                    needsAttention -> "需处理"
+                                    else -> "建议核对"
+                                },
+                                fg = if (r.ok) Mint else if (needsAttention) Warn else Amber,
+                                bg = if (r.ok) MintC else if (needsAttention) WarnC else AmberC,
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            "${r.artCount} 件稿件 · ${r.blobCount} 个图像文件",
-                            style = T.micro,
-                            color = Muted,
-                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${r.artCount} 件稿件 · ${r.blobCount} 个图像文件",
+                                style = T.micro, color = Muted, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { copyFeedback(ctx, incident, r) }) {
+                                Text("复制诊断信息", style = T.bodySm, color = Accent)
+                            }
+                        }
+                        if (r.protectedCount > 0) {
+                            Text("救援时保留了 ${r.protectedCount} 条原图线索，相关图片不会自动清理。",
+                                style = T.micro, color = OnMid, modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                        if (fromMerge) {
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(AccentC).padding(12.dp)) {
+                                val selected = incident?.count?.let { "已保留 $it 件稿件的选择顺序和主稿。" }.orEmpty()
+                                Text(selected + "返回后会重新读取并预览，不会自动合并。", style = T.bodySm, color = Paper)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    TextButton(onClick = onLeaveMerge, enabled = canLeave) { Text("退出合并", color = Muted) }
+                                    TextButton(onClick = onClose, enabled = canLeave) { Text("返回合并预览 ›", color = Accent) }
+                                }
+                            }
+                        }
+
+                        if (r.ok) {
+                            Spacer(Modifier.height(14.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MintC)
+                                    .border(1.dp, Mint.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                    .padding(14.dp),
+                            ) {
+                                Text(
+                                    "主图、版本 id、引用、名字、原图与缩略图均无异常。",
+                                    style = T.bodySm,
+                                    color = Mint,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                grouped.forEachIndexed { index, (group, list) ->
+                                    val (priority, kind, problem) = group
+                                    if (grouped.getOrNull(index - 1)?.key?.priority != priority) {
+                                        SectionLabel(priority.label)
+                                    }
+                                    val err = kind in ERROR_KINDS || priority == HealthPriority.FIRST
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(CardBg)
+                                            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                if (kind == "资料未能核验") problem.title else kind,
+                                                style = T.body,
+                                                color = Paper,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            DoctorStatusPill(
+                                                text = "${list.size} 处",
+                                                fg = if (err) Warn else Amber,
+                                                bg = if (err) WarnC else AmberC,
+                                            )
+                                        }
+                                        Row(
+                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable {
+                                                clip.setText(AnnotatedString(problem.code))
+                                                toast(ctx, "已复制 ${problem.code}")
+                                            }.padding(vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text("${problem.code} · ${problem.category.label}", style = T.micro,
+                                                color = Muted, modifier = Modifier.weight(1f))
+                                            Text("复制编号", style = T.micro, color = Accent)
+                                        }
+                                        list.forEach { issue ->
+                                            val fileName = issue.artworkFileName
+                                            val art = issue.artId?.let(byId::get)
+                                            if (art != null) {
+                                                DoctorArtLink(issue, art, lib, onOpenArt)
+                                            } else if (fileName != null) {
+                                                Text(
+                                                    "$fileName\n查找备份 · 查看位置与分享 ›",
+                                                    style = T.bodySm.copy(textDecoration = TextDecoration.Underline),
+                                                    color = Accent,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                                                        .clickable { locateFile = issue }.padding(vertical = 8.dp),
+                                                )
+                                            } else {
+                                                Text(
+                                                    "· ${issue.detail}",
+                                                    style = T.micro,
+                                                    color = Muted,
+                                                    maxLines = if (issue.kind == "同步冲突" || issue.kind == "资料未能核验") Int.MAX_VALUE else 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        HairLine(color = OutlineSoft)
+                                        Text("怎么处理", style = T.bodySm, color = Paper, modifier = Modifier.padding(top = 10.dp))
+                                        val advice = if (problem == VaultProblem.PROTECTION ||
+                                            problem.category == ProblemCategory.RECOVERY || problem.category == ProblemCategory.ENVIRONMENT
+                                        ) problem.nextStep() else r.handlingAdvice(kind, list)
+                                        Text(advice, style = T.bodySm, color = OnMid,
+                                            modifier = Modifier.padding(top = 4.dp))
+                                    }
+                                }
+                            }
+                        }
 
                         // 检查清单
                         SectionLabel("检查项 · ${CHECK_ITEMS.size} 项 · $passedCount 通过")
@@ -393,82 +577,6 @@ fun DoctorScreen(
                                 }
                             }
                         }
-
-                        if (r.ok) {
-                            Spacer(Modifier.height(14.dp))
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MintC)
-                                    .border(1.dp, Mint.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                                    .padding(14.dp),
-                            ) {
-                                Text(
-                                    "主图、版本 id、引用、名字、原图与缩略图均无异常。",
-                                    style = T.bodySm,
-                                    color = Mint,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        } else {
-                            SectionLabel("问题明细 · ${r.issues.size} 条")
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                grouped.forEach { (kind, list) ->
-                                    val err = kind in ERROR_KINDS
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(CardBg)
-                                            .border(1.dp, OutlineSoft, RoundedCornerShape(16.dp))
-                                            .padding(14.dp),
-                                    ) {
-                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                "$kind · ${list.size}",
-                                                style = T.body,
-                                                color = Paper,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            DoctorStatusPill(
-                                                text = "${list.size} 处",
-                                                fg = if (err) Warn else Amber,
-                                                bg = if (err) WarnC else AmberC,
-                                            )
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        list.forEach { issue ->
-                                            val aid = issue.artId
-                                            if (aid != null) {
-                                                Text(
-                                                    "· ${issue.detail}",
-                                                    style = T.micro.copy(textDecoration = TextDecoration.Underline),
-                                                    color = Accent,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { onOpenArt(aid) }
-                                                        .padding(vertical = 4.dp),
-                                                )
-                                            } else {
-                                                Text(
-                                                    "· ${issue.detail}",
-                                                    style = T.micro,
-                                                    color = Muted,
-                                                    maxLines = if (issue.kind == "同步冲突") Int.MAX_VALUE else 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(top = 4.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -479,9 +587,8 @@ fun DoctorScreen(
         if (!running) {
             Row(
                 Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Ink.copy(alpha = 0.94f))
+                    .background(Ink)
                     .padding(horizontal = 16.dp)
                     .padding(top = 10.dp, bottom = 20.dp + navBottom),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -553,6 +660,19 @@ fun DoctorScreen(
         }
     }
 
+    if (active) locateFile?.let { issue ->
+        IssueFileDialog(root, issue, rescue = {
+            locateFile = null
+            rescueIssue = issue
+        }, dismiss = { locateFile = null })
+    }
+    if (active) rescueIssue?.let { issue ->
+        RescuePage(backupSession, issue, lib, tax, artists, tags, folders, onChanged = {
+            onChanged()
+            scanTrigger++
+        }, onClose = { rescueIssue = null })
+    }
+
     AppModalSheetHost(target = confirmPurge, onDismiss = { confirmPurge = null }) { approved ->
         RuleSheet(
             title = "核对 ${approved.count} 项引用清理",
@@ -594,6 +714,110 @@ fun DoctorScreen(
                 Text("仅清除下列找不到目标的引用，稿件、原图、标题、金额和备注均保留。", style = T.bodySm, color = OnMid)
                 approved.details.forEach { Text(it, style = T.bodySm, color = Paper) }
             }
+        }
+    }
+}
+
+@Composable
+private fun IssueFileDialog(root: File, issue: HealthIssue, rescue: () -> Unit, dismiss: () -> Unit) {
+    val name = issue.artworkFileName ?: return
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(issue) { mutableStateOf(false) }
+    var problem by remember(issue) { mutableStateOf<String?>(null) }
+    fun launchAction(share: Boolean) {
+        if (busy) return
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                if (share) {
+                    val copy = withContext(Dispatchers.IO) { prepareIssueCopy(root, issue, ctx.cacheDir) }
+                    shareIssueCopy(ctx, copy)
+                } else {
+                    val intent = withContext(Dispatchers.IO) { issueFolderIntent(ctx, root) }
+                    clip.setText(AnnotatedString(name))
+                    ctx.startActivity(intent)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                VaultLog.failure(if (share) "分享异常记录" else "定位异常记录", e, name)
+                problem = when {
+                    !share -> "无法直接打开文件夹。请复制文件名搜索，或者直接分享副本。"
+                    e is android.content.ActivityNotFoundException -> "没有可用的分享应用，请尝试打开所在文件夹。"
+                    else -> "未能分享，文件可能已变化。请重新体检后再试，原文件已保留。"
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        containerColor = CardBg,
+        title = { Text("异常稿件文件", style = T.titleSm, color = Paper) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${issue.problem.code} · ${issue.problem.title}", style = T.bodySm, color = Warn)
+                Text(name, style = T.bodySm, color = Paper, fontWeight = FontWeight.SemiBold)
+                Text(ArtworkCommands.dir(root).absolutePath, style = T.micro, color = Muted)
+                val record = issue.failedRecord
+                if (record != null) {
+                    PrimaryButton(text = "查找可恢复记录", enabled = !busy, onClick = rescue)
+                    Text("只查找本机记录，先核对内容，确认后才会恢复。", style = T.micro, color = Muted)
+                    HairLine(color = OutlineSoft)
+                    Text("这份 JSON 副本（${record.size} 字节）可能含价格、备注和角色信息。请只发给信任的人。", style = T.bodySm, color = OnMid)
+                    PrimaryButton(text = "分享文件副本", enabled = !busy, onClick = { launchAction(true) },
+                        container = AccentC, content = Accent)
+                    Text("在系统分享面板中选择通讯软件和联系人。不会附带原图、其他稿件或日志。", style = T.micro, color = Muted)
+                } else {
+                    Text("文件暂时无法读取，请先检查存储权限和同步状态，重新体检后再分享。", style = T.bodySm, color = OnMid)
+                }
+                HairLine(color = OutlineSoft)
+                PrimaryButton(text = "打开所在文件夹", enabled = !busy,
+                    container = AccentC, content = Accent, onClick = { launchAction(false) })
+                Text("打开时会复制文件名。如果没有选中文件，可粘贴搜索。请先备份，勿直接删除。", style = T.micro, color = Muted)
+                problem?.let { Text(it, style = T.bodySm, color = Warn) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clip.setText(AnnotatedString(name))
+                toast(ctx, "已复制文件名")
+            }) { Text("复制文件名", color = Accent) }
+            TextButton(onClick = {
+                clip.setText(AnnotatedString(File(ArtworkCommands.dir(root), name).absolutePath))
+                toast(ctx, "已复制本机文件路径")
+            }) { Text("复制路径", color = Accent) }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("关闭", color = Muted) } },
+    )
+}
+
+@Composable
+private fun DoctorArtLink(issue: HealthIssue, art: Art, lib: Library, open: (String, String?) -> Unit) {
+    val version = issue.versionId?.let { id -> art.versions.singleOrNull { it.id == id } }
+    val preview = version ?: art.primary
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .clickable { open(art.id, version?.id) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(60.dp, 76.dp).clip(RoundedCornerShape(10.dp)).background(CHigh)) {
+            if (preview != null) {
+                if (preview.hasAlpha) CheckerBoard(cell = 8.dp)
+                AsyncImage(model = lib.thumb(preview), contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val label = if (version == null) "查看稿件" else "查看版本「${version.label.ifBlank { "未命名" }}」"
+            Text("$label ›", style = T.bodySm.copy(textDecoration = TextDecoration.Underline),
+                fontWeight = FontWeight.SemiBold, color = Accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(issue.detail, style = T.micro, color = OnMid)
         }
     }
 }

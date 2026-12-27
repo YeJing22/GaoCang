@@ -63,6 +63,7 @@ import com.yejing.artvault.ui.component.HairLine
 import com.yejing.artvault.ui.component.RoundIconButton
 import com.yejing.artvault.ui.component.SectionLabel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -99,6 +100,7 @@ fun ProfileScreen(
     quarantineTick: Int = 0,
     onOpenHistory: () -> Unit = {},
     onOpenDoctor: () -> Unit = {},
+    onBackups: () -> Unit = {},
     onOpenSimilar: () -> Unit = {},
     onOpenVisionIndex: () -> Unit = {},
     onOpenFolderScan: (() -> Unit)? = null,
@@ -142,6 +144,9 @@ fun ProfileScreen(
     var showLicenses by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf<ProfileSub?>(null) }
     var crashText by remember { mutableStateOf<String?>(null) }
+    var diagnostics by remember { mutableStateOf<List<String>?>(null) }
+    val diagnosticLog = VaultLog.delegate as? DiagnosticLog
+    val health = LocalVaultHealth.current
     var crashTick by remember { mutableIntStateOf(0) }
     val hasCrash = remember(crashTick) { CrashLog.read(ctx) != null }
     val albumSession = remember(root) { AlbumSession() }
@@ -435,6 +440,15 @@ fun ProfileScreen(
 
             SectionLabel("索引与维护")
             SubGroupCard {
+                if (root != null && !demo) {
+                    SettingRow(
+                        "稿库体检",
+                        sub = health.status,
+                        trailing = { ValuePill("检查 ›", warn = health.notice != null) },
+                        onClick = onOpenDoctor,
+                    )
+                    SubGroupDivider()
+                }
                 SettingRow(
                     "视觉识别与索引",
                     sub = "色卡找图与离线 OCR 图上文字识别",
@@ -453,7 +467,7 @@ fun ProfileScreen(
                 SubGroupDivider()
                 SettingRow(
                     "维护与清理",
-                    sub = "一致性体检、无效图片清理与崩溃日志",
+                    sub = "元数据备份、图片清理、诊断与崩溃日志",
                     trailing = { ValuePill(if (hasCrash) "有崩溃日志 ›" else "工具 ›", warn = hasCrash) },
                     onClick = { subPage = ProfileSub.Maintenance },
                 )
@@ -527,12 +541,20 @@ fun ProfileScreen(
             onOpenQuarantine = onOpenQuarantine,
             quarantineTick = quarantineTick,
             onOpenDoctor = onOpenDoctor,
+            onBackups = onBackups,
             lib = lib,
             arts = arts,
             hasCrash = hasCrash,
             purgeTick = purgeTick,
             showIsolation = { showPurge = true },
             emptyIsolation = { showPurgeDelete = true },
+            viewDiagnostics = {
+                scope.launch {
+                    runCatching { checkNotNull(diagnosticLog).read() }
+                        .onSuccess { if (subPage == ProfileSub.Maintenance) diagnostics = it }
+                        .onFailure { toast(ctx, "无法读取诊断日志") }
+                }
+            },
             viewCrash = { crashText = CrashLog.read(ctx) },
             back = { subPage = null },
         )
@@ -586,12 +608,22 @@ fun ProfileScreen(
         }
     }
 
-    crashText?.let { log ->
+    (diagnostics ?: crashText?.let { listOf(it) })?.let { entries ->
+        val isCrash = diagnostics == null
+        val name = if (isCrash) "崩溃日志" else "诊断日志"
+        fun closeLog() {
+            diagnostics = null
+            crashText = null
+        }
+        fun copyLog(text: String) {
+            clip.setText(androidx.compose.ui.text.AnnotatedString(text))
+            toast(ctx, "${name}已复制")
+        }
         AlertDialog(
-            onDismissRequest = { crashText = null },
+            onDismissRequest = { closeLog() },
             containerColor = CardBg,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("最近一次崩溃日志", style = T.titleSm, color = Paper) },
+            title = { Text(if (isCrash) "最近一次崩溃日志" else "诊断日志 · ${entries.size} 条", style = T.titleSm, color = Paper) },
             text = {
                 Box(
                     Modifier
@@ -602,23 +634,39 @@ fun ProfileScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(10.dp),
                 ) {
-                    Text(log, style = T.micro, color = OnMid)
+                    Text(
+                        if (entries.isEmpty()) "暂时没有错误记录。遇到问题后可在这里查看和复制日志。"
+                        else entries.joinToString("\n\n────────\n\n"),
+                        style = T.micro, color = OnMid,
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    clip.setText(androidx.compose.ui.text.AnnotatedString(log))
-                    toast(ctx, "崩溃日志已复制")
-                }) {
-                    Text("复制", style = T.body, color = Accent)
+                if (entries.isEmpty()) {
+                    TextButton(onClick = { closeLog() }) { Text("关闭", color = Accent) }
+                } else {
+                    if (entries.size > 1) {
+                        TextButton(onClick = { copyLog(entries.joinToString("\n\n")) }) {
+                            Text("复制全部", color = Accent)
+                        }
+                    }
+                    TextButton(onClick = { copyLog(entries.first()) }) {
+                        Text(if (isCrash) "复制" else "复制最新", color = Accent)
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    CrashLog.clear(ctx)
-                    crashText = null
-                    crashTick++
-                    toast(ctx, "已清空崩溃日志")
+                if (entries.isNotEmpty()) TextButton(onClick = {
+                    scope.launch {
+                        val cleared = if (isCrash) CrashLog.clear(ctx) else diagnosticLog?.clear() == true
+                        if (!cleared) {
+                            toast(ctx, "未能清空$name")
+                            return@launch
+                        }
+                        if (isCrash) crashTick++
+                        closeLog()
+                        toast(ctx, "已清空$name")
+                    }
                 }) {
                     Text("清空", style = T.body, color = Warn)
                 }
@@ -636,7 +684,10 @@ fun ProfileScreen(
                 Text(
                     "1. 零联网：本应用未申请 INTERNET 权限，不会上传任何图片、账目或使用记录。\n\n" +
                         "2. 所有文件访问权限（MANAGE_EXTERNAL_STORAGE）：仅用于读写你指定的本地稿仓目录（meta/、blobs/、thumbs/）以及导出相册镜像，方便跨设备使用 Syncthing 等工具同步。\n\n" +
-                        "3. 无障碍服务（可选）：仅在你手动点击「取」悬浮球时读取一次当前屏幕文本以辅助填入约稿信息，不监听键盘输入、不后台采集。",
+                        "3. 无障碍服务（可选）：仅在你手动点击「取」悬浮球时读取一次当前屏幕文本以辅助填入约稿信息，不监听键盘输入、不后台采集。\n\n" +
+                        "4. 本地诊断：遇到错误时记录时间、版本、机型、操作、异常类型、代码位置和相关记录编号。可在「维护与清理」查看、复制或清空，不会自动发送。\n\n" +
+                        "5. 体检中的异常文件：打开文件夹时会复制文件名，并向文件管理器提供目录位置。主动分享时，仅将所选文件的只读副本交给你选择的应用。副本可能含个人信息，请核对接收方。\n\n" +
+                        "6. 元数据备份：自动备份默认开启，可在「维护与清理」关闭。自动及恢复保护备份存于应用私有目录，手动备份写入稿库的「稿仓备份」目录。备份包含私人资料，不含原图。",
                     style = T.bodySm,
                     color = OnMid,
                 )
@@ -918,15 +969,15 @@ internal fun ProfileSubPage(
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    BackHandler { onBack() }
+    if (LocalPageActive.current) BackHandler { onBack() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(
+    Column(
         Modifier
             .fillMaxSize()
             .background(Ink)
             .pointerInput(Unit) { detectTapGestures {} },
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -949,7 +1000,7 @@ internal fun ProfileSubPage(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(top = 14.dp, bottom = (if (bottomBar != null) 144.dp else 118.dp) + navBottom),
+                    .padding(top = 14.dp, bottom = if (bottomBar != null) 12.dp else 118.dp + navBottom),
             ) {
                 content()
             }
@@ -957,9 +1008,8 @@ internal fun ProfileSubPage(
         if (bottomBar != null) {
             Box(
                 Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Ink.copy(alpha = 0.94f))
+                    .background(Ink)
                     .padding(horizontal = 16.dp)
                     .padding(top = 10.dp, bottom = 20.dp + navBottom),
             ) {

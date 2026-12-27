@@ -25,6 +25,9 @@ data class Screen(
     val tags: TagBook,
     val folders: FolderBook,
     val recoveryBlocked: Boolean = false,
+    val partial: Set<String> = emptySet(),
+    /** 仅供应急备份。恢复失败时普通入口的 root 必须保持为空。 */
+    val blockedRoot: File? = null,
     val stamp: VaultStamp? = null,
     val names: VaultNames = VaultNames(artists, tags),
 ) {
@@ -113,7 +116,7 @@ internal class VaultStore(private val ctx: Context, private val prefs: Prefs) {
         val changes = VaultChanges.take(root)
         val result = when {
             root == null -> demo(perm)
-            previous?.root == root && changes.ids.isNotEmpty() && !OperationJournal.isBlocked(root) -> {
+            previous?.root == root && !changes.fullReload && changes.ids.isNotEmpty() && !OperationJournal.isBlocked(root) -> {
                 val additional = batch?.takeIf { it.root == root }?.targets?.map { it.id }.orEmpty()
                 patch(root, previous, changes.ids + additional)
             }
@@ -130,7 +133,7 @@ internal class VaultStore(private val ctx: Context, private val prefs: Prefs) {
         val lib = Library(ArtworkCommands.dir(root), File(root, "thumbs"), File(root, "blobs"), false)
         if (OperationJournal.isBlocked(root)) {
             return Screen(emptyList(), lib, false, true, null, Taxonomy(null),
-                ArtistBook.load(null), TagBook.load(null), FolderBook.load(null), recoveryBlocked = true)
+                ArtistBook.load(null), TagBook.load(null), FolderBook.load(null), recoveryBlocked = true, blockedRoot = root)
         }
         runCatching { cleanStaleStagingParts(root) }
         val folders = FolderBook.load(root).also { runCatching { it.ensureSystem() } }
@@ -150,7 +153,7 @@ internal class VaultStore(private val ctx: Context, private val prefs: Prefs) {
             val loaded = pending.await()
             val dataReady = SystemClock.elapsedRealtime()
             val screen = Screen(loaded.arts, lib, false, true, root, tax, artists, tags, folders,
-                stamp = metadata?.withArtworks(loaded.marks))
+                stamp = metadata?.withArtworks(loaded.marks), partial = loaded.partial)
             val indexed = SystemClock.elapsedRealtime()
             android.util.Log.d("GaoCangPerf", "open ready=${ready - started} books=${books - ready} index=${indexed - dataReady} total=${indexed - started}")
             screen
@@ -162,13 +165,14 @@ internal class VaultStore(private val ctx: Context, private val prefs: Prefs) {
         val old = prev.stamp
         val changed = dirty.toMutableSet()
         stamp?.artworks?.forEach { (id, mark) -> if (old?.artworks?.get(id) != mark) changed += id }
-        val arts = prev.lib.loadChanges(prev.arts, changed)
+        val partial = (prev.partial - changed).toMutableSet()
+        val arts = prev.lib.loadChanges(prev.arts, changed) { partial.add(it) }
         val sameArtists = stamp != null && stamp.artists == old?.artists
         val sameTables = stamp != null && stamp.tables == old?.tables
         val artists = if (sameArtists) prev.artists else ArtistBook.load(root)
         val tags = if (sameTables) prev.tags else TagBook.load(root)
         return prev.copy(
-            arts = arts, stamp = stamp,
+            arts = arts, stamp = stamp, partial = partial,
             tax = if (sameTables) prev.tax else Taxonomy(File(root, "meta/taxonomy.json")).load(),
             artists = artists, tags = tags,
             folders = if (sameTables) prev.folders else FolderBook.load(root),

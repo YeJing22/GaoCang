@@ -102,6 +102,8 @@ object OperationJournal {
                             }
                         }
                     }
+                    if (isBlocked(root)) VaultLog.e("GaoCangRecovery", "操作回滚未完成", failure)
+                    else VaultLog.failure("操作事务回滚", failure)
                     throw failure
                 } finally {
                     writingRoot = null
@@ -239,13 +241,25 @@ object OperationJournal {
     /** 完成记录按逻辑顺序排列。重做总是最后撤销的那一步，不能越过前置操作。 */
     fun history(root: File): List<OpRecord> = records(root, strict = false)
 
+    /** 救援只读本机、已完整发布的历史。不能把进行中的分段当成一份已提交的记录。 */
+    internal fun rescueHistory(root: File): List<OpRecord> {
+        val local = journalRootResolver(root)
+        if (java.nio.file.Files.notExists(local.toPath())) return emptyList()
+        local.safeDirectory()
+        val dir = undoDir(root)
+        if (java.nio.file.Files.notExists(dir.toPath())) return emptyList()
+        dir.safeDirectory()
+        return records(root, strict = true)
+    }
+
     private fun records(root: File, strict: Boolean): List<OpRecord> {
         val dir = undoDir(root)
         val files = if (strict) dir.jsonRecords(optional = true) else
             dir.listFiles { f -> f.isFile && f.extension == "json" }.orEmpty().toList()
         return files.mapNotNull { file ->
             val result = runCatching {
-                parse(file.readText()).also { check(it.id == file.nameWithoutExtension) }
+                val text = if (strict) file.readBytes().strictText() else file.readText()
+                parse(text).also { check(it.id == file.nameWithoutExtension) }
             }
             if (strict) result.getOrThrow() else result.getOrNull()
         }.sortedWith(compareByDescending<OpRecord> { it.at }.thenByDescending { it.id })
@@ -325,6 +339,7 @@ object OperationJournal {
                     transact(root, target.copy(done = redo), initial = false) { _, _ -> }
                     target
                 }.getOrElse {
+                    VaultLog.failure(if (redo) "重做" else "撤销", it)
                     onBlocked(it.message ?: "无法核验历史，已停止操作")
                     null
                 }
@@ -355,7 +370,7 @@ object OperationJournal {
             } catch (rollback: Throwable) {
                 blockedRoots.add(root.absolutePath)
                 failure.addSuppressed(rollback)
-                throw IllegalStateException("未完成恢复，已保留保护记录。请重新打开稿库核验", failure)
+                throw VaultFailure(VaultProblem.RECOVERY, "未完成恢复，已保留保护记录。请重新打开稿库核验", failure)
             }
             throw failure
         }
@@ -374,10 +389,64 @@ object OperationJournal {
 
     private val blockedRoots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun isBlocked(root: File): Boolean = root.absolutePath in blockedRoots
+    private val blockedTraces = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun blockedTrace(root: File): String? = blockedTraces[root.absolutePath]
 
     // mutex 保证同一时刻至多一个本机操作正在录制或回放。它产生的日志无需等下次启动，
     // 其他未核验的日志则须拦下直写入口（例如独立星标、补系统分类）。
     @Volatile private var writingRoot: File? = null
+
+    internal fun isWriting(root: File) = writingRoot == root.absoluteFile
+
+    /** 单件救援与合并、回放共用互斥锁。完整备份在调用前已保存并回读，日志落盘后才允许写入。 */
+    internal suspend fun installRescue(root: File, write: RescueWrite,
+        recheck: () -> Set<String> = { emptySet() }, verify: () -> Unit = {}) =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            mutex.withLock {
+                synchronized(ArtworkCommands.mutationLock) {
+                    checkReady(root)
+                    check(syncConflicts(root).isEmpty()) { "请先核对同步冲突" }
+                    write.validate(root)
+                    val local = journalRootResolver(root)
+                    if (java.nio.file.Files.notExists(local.toPath())) local.mkdirs()
+                    local.safeDirectory().createChildDirectory("journal")
+                    val opId = "rescue-${newId()}"
+                    val known = recheck()
+                    if (!write.rollback) preserveRescueBlobs(root, opId, write, known)
+                    val wal = journalFile(root, opId)
+                    val text = write.marker(opId)
+                    check(!wal.exists() && writeRawAtomic(wal, text, durable = true) && wal.readText() == text) {
+                        "无法保存救援保护记录，未修改稿件"
+                    }
+                    try {
+                        applyPrepared(root) { ArtworkCommands.commit(root, write) }
+                        verify()
+                        check(wal.readText() == text && verifyRescueMarker(root, wal, text) == write.guard.id)
+                        check(rescueTarget(root, write.guard.id).readRescueBytes().contentEquals(write.after))
+                    } catch (e: Throwable) {
+                        try {
+                            val actual = rescueTarget(root, write.guard.id).readRescueBytes()
+                            if (!actual.contentEquals(write.before)) {
+                                check(actual.contentEquals(write.after)) { "其他设备已更新稿件" }
+                                applyPrepared(root) { ArtworkCommands.commit(root, write.reverse()) }
+                            }
+                            check(rescueTarget(root, write.guard.id).readRescueBytes().contentEquals(write.before))
+                            check(wal.readText() == text && wal.delete())
+                        } catch (rollback: Throwable) {
+                            blockedRoots.add(root.absolutePath)
+                            e.addSuppressed(rollback)
+                            throw VaultFailure(VaultProblem.RECOVERY, "无法确认恢复结果，已保留备份和保护记录", e)
+                        }
+                        throw e
+                    }
+                    VaultChanges.afterRescue(root, write.guard.id)
+                    if (!runCatching { wal.readText() == text && wal.delete() }.getOrDefault(false)) {
+                        blockedRoots.add(root.absolutePath)
+                        throw VaultFailure(VaultProblem.RECOVERY, "文件已替换，保护记录仍需核验，请重新打开稿库")
+                    }
+                }
+            }
+        }
 
     /** 完整计划已经落盘。仅在执行这些步骤期间允许提交本次日志保护的稿件。 */
     internal fun applyPrepared(root: File, block: () -> Unit) = synchronized(ArtworkCommands.mutationLock) {
@@ -401,7 +470,7 @@ object OperationJournal {
     }.getOrDefault(true)
 
     private fun checkReady(root: File) {
-        check(!recoveryPending(root)) { "有未完成的写入，请重新打开稿库核验" }
+        if (recoveryPending(root)) throw VaultFailure(VaultProblem.RECOVERY, "有未完成的写入，请重新打开稿库核验")
     }
 
     /** 兼容旧日志。若已写入对应完成状态，说明只差清理日志，不能再回滚一次。 */
@@ -410,7 +479,16 @@ object OperationJournal {
             synchronized(ArtworkCommands.mutationLock) {
                 var restored = 0
                 runCatching {
-                    val files = journalDir(root).jsonRecords(optional = true)
+                    val pendingFiles = journalDir(root).jsonRecords(optional = true)
+                    for (marker in pendingFiles.filter(::isRescueMarker)) {
+                        val original = marker.readBytes()
+                        val id = verifyRescueMarker(root, marker, original.strictText())
+                        check(!java.nio.file.Files.isSymbolicLink(marker.toPath()) &&
+                            original.contentEquals(marker.readBytes()) && marker.delete()) { "未能移除已核验的救援记录" }
+                        VaultChanges.afterRescue(root, id)
+                        restored++
+                    }
+                    val files = pendingFiles.filterNot(::isRescueMarker)
                     val steps = files.filter { '.' in it.nameWithoutExtension }.groupBy { it.name.substringBefore('.') }
                     for ((id, parts) in steps) {
                         id.checkedId()
@@ -451,10 +529,13 @@ object OperationJournal {
                         check(f.delete()) { "无法移除已处理的保护记录" }
                     }
                     blockedRoots.remove(root.absolutePath)
+                    blockedTraces.remove(root.absolutePath)
                     trim(root)
                 }.onFailure {
                     blockedRoots.add(root.absolutePath)
-                    VaultLog.e("GaoCangIO", "上次写入尚未恢复，已保留现场", it)
+                    val failure = it
+                    runCatching { blockedTraces[root.absolutePath] = failure.diagnosticTrace() }
+                    VaultLog.e("GaoCangRecovery", "上次写入尚未恢复，已保留现场", it)
                 }
                 restored
             }

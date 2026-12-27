@@ -109,6 +109,7 @@ private inline fun storeMedia(
     var firstErr: String? = null
     items.forEach { item ->
         runCatching { stored += storeOne(ctx.contentResolver, root, item) }.onFailure {
+            VaultLog.failure("导入 · 保存原图", it)
             failed++
             if (firstErr == null) firstErr = it.message ?: it::class.simpleName
         }
