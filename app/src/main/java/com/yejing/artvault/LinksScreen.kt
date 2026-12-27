@@ -178,9 +178,94 @@ internal fun customLinkLabelPool(arts: List<Art>, exclude: Set<String>): List<St
         .map { it.key }
         .take(12)
 
+/** 关联选择器里的快捷时间窗口（与同角色 / 同画师 / 设定图正交组合，自身两项互斥） */
+internal enum class LinkDateScope(val label: String) {
+    None(""),
+    SameDay("同日"),
+    Within3Days("前后3天"),
+}
+
+/** 关联选择器的「快捷范围」状态 */
+internal data class LinkQuickScope(
+    val sameRoleOnly: Boolean = false,
+    val sameArtistOnly: Boolean = false,
+    val dateScope: LinkDateScope = LinkDateScope.None,
+    val refOnly: Boolean = false,
+) {
+    val activeLabels: List<String>
+        get() = buildList {
+            if (sameRoleOnly) add("同角色")
+            if (sameArtistOnly) add("同画师")
+            if (dateScope != LinkDateScope.None) add(dateScope.label)
+            if (refOnly) add("设定图")
+        }
+
+    val active: Boolean
+        get() = sameRoleOnly || sameArtistOnly || dateScope != LinkDateScope.None || refOnly
+
+    fun selectorTitle(): String {
+        val labels = activeLabels
+        return when (labels.size) {
+            0 -> "快捷范围"
+            1 -> labels.first()
+            2 -> {
+                val joined = labels.joinToString("·")
+                if (joined.length <= 7) joined else "快捷 · 2项"
+            }
+            else -> "快捷 · ${labels.size}项"
+        }
+    }
+}
+
+internal fun artEpochDay(receivedAt: String?): Long? =
+    Dates.parse(receivedAt)?.toLocalDate()?.toEpochDay()
+
+internal data class LinkQuickContext(
+    val sourceRoles: Set<String>,
+    val sourceArtists: Set<String>,
+    val sourceHasSelfMade: Boolean,
+    val sourceDays: Set<Long>,
+    val refSheetIds: Set<String>,
+) {
+    fun isSameRole(art: Art): Boolean =
+        sourceRoles.isNotEmpty() && art.roleIds.any { it in sourceRoles }
+
+    fun isSameArtist(art: Art): Boolean =
+        (sourceArtists.isNotEmpty() && art.allArtistIds.any { it in sourceArtists }) ||
+            (sourceHasSelfMade && art.selfMade)
+
+    fun isSameDay(day: Long?): Boolean =
+        day != null && day in sourceDays
+
+    fun isWithin3Days(day: Long?): Boolean =
+        day != null && sourceDays.any { kotlin.math.abs(it - day) <= 3L }
+
+    fun matches(art: Art, scope: LinkQuickScope, day: Long? = artEpochDay(art.receivedAt)): Boolean {
+        if (scope.sameRoleOnly && !isSameRole(art)) return false
+        if (scope.sameArtistOnly && !isSameArtist(art)) return false
+        when (scope.dateScope) {
+            LinkDateScope.None -> Unit
+            LinkDateScope.SameDay -> if (!isSameDay(day)) return false
+            LinkDateScope.Within3Days -> if (!isWithin3Days(day)) return false
+        }
+        if (scope.refOnly && art.id !in refSheetIds) return false
+        return true
+    }
+
+    companion object {
+        fun from(sourceArts: List<Art>, refSheetIds: Set<String>): LinkQuickContext = LinkQuickContext(
+            sourceRoles = sourceArts.flatMapTo(HashSet()) { it.roleIds },
+            sourceArtists = sourceArts.flatMapTo(HashSet()) { it.allArtistIds },
+            sourceHasSelfMade = sourceArts.any { it.selfMade },
+            sourceDays = sourceArts.mapNotNullTo(HashSet()) { artEpochDay(it.receivedAt) },
+            refSheetIds = refSheetIds,
+        )
+    }
+}
+
 /**
  * 全屏「两步式关联选择器」：
- * - 第一步（纯粹选图）：紧凑搜索框 + 单行轻胶囊（全部 / 稿件 / 非稿件 / 同角色 / 设定图 / 筛选）+ 全屏 3 列多选网格；
+ * - 第一步（纯粹选图）：紧凑搜索框 + 单行下拉筛选栏（类型 / 快捷范围：同角色·同画师·同日·前后3天·设定图 / 筛选）+ 全屏 3 列多选网格；
  * - 第二步（弹窗定身份）：点「下一步 (N)」弹出 [LinkRelationDialog]，并排预览左右缩略图角标并一键套用成对预设，
  *   彻底解决顶栏拥挤与收起后漏填标签的问题，且所有关联统一强制双向写入。
  */
@@ -210,7 +295,6 @@ fun ArtLinkPicker(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val sourceIds = remember(sourceArts) { sourceArts.mapTo(HashSet()) { it.id } }
-    val sourceRoles = remember(sourceArts) { sourceArts.flatMapTo(HashSet()) { it.roleIds } }
 
     // 已与当前源条目建立关联的条目（单条模式时标出薄荷绿「已关联」对勾）
     val existingLinkedIds = remember(sourceArts, allArts) {
@@ -226,8 +310,7 @@ fun ArtLinkPicker(
 
     var pickerFilter by remember { mutableStateOf(Filter(kind = KindFilter.All)) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var sameRoleOnly by remember { mutableStateOf(false) }
-    var refOnly by remember { mutableStateOf(false) }
+    var quickScope by remember { mutableStateOf(LinkQuickScope()) }
     val drag = rememberDragSelectState<Art>(compareSelector = { it.id })
     val pickedArts = drag.selected
     val pickedIds = remember(pickedArts) { pickedArts.mapTo(HashSet()) { it.id } }
@@ -256,24 +339,38 @@ fun ArtLinkPicker(
         }
         set
     }
-    val sameRoleCount = remember(poolWithoutSelf, sourceRoles) {
-        if (sourceRoles.isEmpty()) 0 else poolWithoutSelf.count { a -> a.roleIds.any { it in sourceRoles } }
+    val quickCtx = remember(sourceArts, refSheetIds) { LinkQuickContext.from(sourceArts, refSheetIds) }
+    val dayById = remember(poolWithoutSelf) {
+        poolWithoutSelf.associate { it.id to artEpochDay(it.receivedAt) }
+    }
+    val sameRoleCount = remember(poolWithoutSelf, quickCtx) {
+        if (quickCtx.sourceRoles.isEmpty()) 0 else poolWithoutSelf.count { quickCtx.isSameRole(it) }
+    }
+    val sameArtistCount = remember(poolWithoutSelf, quickCtx) {
+        if (quickCtx.sourceArtists.isEmpty() && !quickCtx.sourceHasSelfMade) 0
+        else poolWithoutSelf.count { quickCtx.isSameArtist(it) }
+    }
+    val sameDayCount = remember(poolWithoutSelf, quickCtx, dayById) {
+        if (quickCtx.sourceDays.isEmpty()) 0
+        else poolWithoutSelf.count { quickCtx.isSameDay(dayById[it.id]) }
+    }
+    val within3DaysCount = remember(poolWithoutSelf, quickCtx, dayById) {
+        if (quickCtx.sourceDays.isEmpty()) 0
+        else poolWithoutSelf.count { quickCtx.isWithin3Days(dayById[it.id]) }
+    }
+    val refSheetCount = remember(poolWithoutSelf, refSheetIds) {
+        if (refSheetIds.isEmpty()) 0 else poolWithoutSelf.count { it.id in refSheetIds }
     }
 
-    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, tags, folders, sameRoleOnly, sourceRoles, refOnly, refSheetIds) {
-        var list = pickerFilter.apply(poolWithoutSelf, names, tax, tagBook = tags, gapScope = pickerFilter.gapKind(folders))
-        if (sameRoleOnly && sourceRoles.isNotEmpty()) {
-            list = list.filter { a -> a.roleIds.any { it in sourceRoles } }
-        }
-        if (refOnly) {
-            list = list.filter { it.id in refSheetIds }
-        }
-        list
+    val candidates = remember(poolWithoutSelf, pickerFilter, names, tax, tags, folders, quickScope, quickCtx, dayById) {
+        val base = pickerFilter.apply(poolWithoutSelf, names, tax, tagBook = tags, gapScope = pickerFilter.gapKind(folders))
+        if (!quickScope.active) base
+        else base.filter { a -> quickCtx.matches(a, quickScope, dayById[a.id]) }
     }
 
     val gridState = drag.gridState
     var initialLocated by remember { mutableStateOf(false) }
-    LaunchedEffect(candidates, pickerFilter, sameRoleOnly, refOnly) {
+    LaunchedEffect(candidates, pickerFilter, quickScope) {
         if (!initialLocated) {
             initialLocated = true
             val anchor = sourceArts.firstOrNull()
@@ -419,29 +516,54 @@ fun ArtLinkPicker(
                     }
                 }
             }
-            if (sameRoleCount > 0 || refSheetIds.isNotEmpty()) {
+            val hasAnyQuickOption = sameRoleCount > 0 || sameArtistCount > 0 ||
+                sameDayCount > 0 || within3DaysCount > 0 || refSheetCount > 0 || quickScope.active
+            if (hasAnyQuickOption) {
                 GraphDivider()
-                val quickTitle = when {
-                    sameRoleOnly && refOnly -> "同角色 · 设定图"
-                    sameRoleOnly -> "同角色"
-                    refOnly -> "设定图"
-                    else -> "快捷范围"
-                }
+                val quickTitle = quickScope.selectorTitle()
+                val quickDesc = if (!quickScope.active) "快捷范围"
+                else "快捷范围，${quickScope.activeLabels.joinToString("、")}"
                 RoleSelector(
                     title = quickTitle,
                     modifier = Modifier.weight(1f),
-                    active = sameRoleOnly || refOnly,
-                    description = "快捷范围，$quickTitle",
+                    active = quickScope.active,
+                    description = quickDesc,
                 ) {
                     buildList {
-                        if (sameRoleCount > 0) {
-                            add(RoleOption("同角色", selected = sameRoleOnly, detail = "$sameRoleCount") {
-                                sameRoleOnly = !sameRoleOnly
+                        if (sameRoleCount > 0 || quickScope.sameRoleOnly) {
+                            add(RoleOption("同角色", selected = quickScope.sameRoleOnly, detail = "$sameRoleCount") {
+                                quickScope = quickScope.copy(sameRoleOnly = !quickScope.sameRoleOnly)
                             })
                         }
-                        if (refSheetIds.isNotEmpty()) {
-                            add(RoleOption("设定图", selected = refOnly) {
-                                refOnly = !refOnly
+                        if (sameArtistCount > 0 || quickScope.sameArtistOnly) {
+                            add(RoleOption("同画师", selected = quickScope.sameArtistOnly, detail = "$sameArtistCount") {
+                                quickScope = quickScope.copy(sameArtistOnly = !quickScope.sameArtistOnly)
+                            })
+                        }
+                        if (sameDayCount > 0 || quickScope.dateScope == LinkDateScope.SameDay) {
+                            add(RoleOption("同日", selected = quickScope.dateScope == LinkDateScope.SameDay, detail = "$sameDayCount") {
+                                quickScope = quickScope.copy(
+                                    dateScope = if (quickScope.dateScope == LinkDateScope.SameDay) LinkDateScope.None
+                                    else LinkDateScope.SameDay,
+                                )
+                            })
+                        }
+                        if (within3DaysCount > 0 || quickScope.dateScope == LinkDateScope.Within3Days) {
+                            add(RoleOption("前后3天", selected = quickScope.dateScope == LinkDateScope.Within3Days, detail = "$within3DaysCount") {
+                                quickScope = quickScope.copy(
+                                    dateScope = if (quickScope.dateScope == LinkDateScope.Within3Days) LinkDateScope.None
+                                    else LinkDateScope.Within3Days,
+                                )
+                            })
+                        }
+                        if (refSheetCount > 0 || quickScope.refOnly) {
+                            add(RoleOption("设定图", selected = quickScope.refOnly, detail = "$refSheetCount") {
+                                quickScope = quickScope.copy(refOnly = !quickScope.refOnly)
+                            })
+                        }
+                        if (quickScope.active) {
+                            add(RoleOption("清空快捷范围") {
+                                quickScope = LinkQuickScope()
                             })
                         }
                     }
@@ -462,8 +584,10 @@ fun ArtLinkPicker(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 EmptyState(
                     title = "没有匹配的条目",
-                    sub = if (sameRoleOnly || refOnly) "试试关闭「同角色 / 设定图」快捷筛选或换个关键词"
+                    sub = if (quickScope.active) "当前已启用「${quickScope.activeLabels.joinToString(" / ")}」，试试放宽快捷范围或换个关键词"
                     else "试试换个关键词或切换「全部 / 稿件 / 非稿件」",
+                    action = if (quickScope.active) "清空快捷范围" else null,
+                    onAction = if (quickScope.active) { { quickScope = LinkQuickScope() } } else null,
                 )
             }
         } else {
@@ -486,11 +610,13 @@ fun ArtLinkPicker(
                     items(candidates, key = { it.id }) { a ->
                         val picked = a.id in pickedIds
                         val already = a.id in existingLinkedIds
-                        val isSameRole = sourceRoles.isNotEmpty() && a.roleIds.any { it in sourceRoles }
+                        val isSameRole = quickCtx.isSameRole(a)
+                        val isSameArtist = quickCtx.isSameArtist(a)
                         val pv = a.primary
                         val badge = when {
                             a.kind == ArtKind.NonArt -> folders.byId(a.folderId)?.name ?: "非稿件"
-                            !sameRoleOnly && isSameRole -> "同角色"
+                            !quickScope.sameRoleOnly && isSameRole -> "同角色"
+                            !quickScope.sameArtistOnly && isSameArtist -> "同画师"
                             else -> null
                         }
                         Column(
@@ -543,7 +669,7 @@ fun ArtLinkPicker(
                                     Text(
                                         badge,
                                         style = T.micro,
-                                        color = if (badge == "同角色") Amber else Paper,
+                                        color = if (badge == "同角色" || badge == "同画师") Amber else Paper,
                                         maxLines = 1,
                                         modifier = Modifier
                                             .align(Alignment.TopStart)

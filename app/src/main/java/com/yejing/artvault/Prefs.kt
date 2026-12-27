@@ -236,6 +236,16 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("shizuku_auto_sense", false)
         set(v) = sp.edit().putBoolean("shizuku_auto_sense", v).apply()
 
+    /** 灵动取字胶囊中心点横向比例（0f..1f；< 0f 表示默认顶部居中） */
+    var senseIslandX: Float
+        get() = sp.getFloat("sense_island_x", -1f)
+        set(v) = sp.edit().putFloat("sense_island_x", v).apply()
+
+    /** 灵动取字胶囊纵向坐标（dp；< 0 表示默认紧贴状态栏下方） */
+    var senseIslandYDp: Int
+        get() = sp.getInt("sense_island_y_dp", -1)
+        set(v) = sp.edit().putInt("sense_island_y_dp", v).apply()
+
     /** 相册导出：按文件夹的三态策略覆盖表（folderKey -> ALL_VERSIONS / PRIMARY_ONLY / EXCLUDE） */
     var mirrorFolderPolicies: Map<String, MirrorFolderPolicy>
         get() {

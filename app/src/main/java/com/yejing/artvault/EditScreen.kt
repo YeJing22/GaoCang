@@ -117,7 +117,7 @@ fun EditScreen(
     var artistList by remember(art.id) {
         val senseArtist = draft?.artist?.trim()?.takeIf { it.isNotEmpty() }
         mutableStateOf(
-            if (isArtwork && senseArtist != null) listOf(senseArtist) else initArtists
+            if (senseArtist != null) listOf(senseArtist) else initArtists
         )
     }
     var shareTexts by remember(art.id) {
@@ -125,7 +125,7 @@ fun EditScreen(
     }
     // 自己画的：与「没填画师」分开存（见 Art.selfMade）。识别到画师就一定不是自制
     var selfMade by remember(art.id) {
-        mutableStateOf(if (isArtwork && draft?.artist != null) false else art.selfMade)
+        mutableStateOf(if (draft?.artist != null) false else art.selfMade)
     }
     var showArtistPicker by remember(art.id) { mutableStateOf(initialGap == Gap.NoArtist) }
     val gapFocus = remember(art.id) { FocusRequester() }
@@ -154,6 +154,71 @@ fun EditScreen(
     var err by remember { mutableStateOf<String?>(null) }
     /** 类型转换弹窗：稿件 ↔ 非稿件 */
     var askConvertKind by remember(art.id) { mutableStateOf(false) }
+
+    // ── 屏幕取字：原地无损回填与一键撤回 ──
+    data class SenseEditUndo(
+        val title: String,
+        val artistList: List<String>,
+        val shareTexts: Map<String, String>,
+        val selfMade: Boolean,
+        val platform: String,
+        val price: String,
+        val date: String,
+        val dateTouched: Boolean,
+        val filled: List<String>,
+    )
+    var senseUndo by remember(art.id) { mutableStateOf<SenseEditUndo?>(null) }
+    val editLabel = title.ifBlank { art.title.ifBlank { "编辑中稿件" } }
+    val senseTarget = remember(art.id, editLabel) { SenseTarget.EditForm(art.id, editLabel) }
+
+    val incomingFill = SenseHandoff.formFillEvent
+    LaunchedEffect(incomingFill?.seq, art.id) {
+        val ev = incomingFill ?: return@LaunchedEffect
+        val matches = when (val t = ev.target) {
+            is SenseTarget.EditForm -> t.artId == art.id
+            else -> false
+        }
+        if (!matches) return@LaunchedEffect
+        SenseHandoff.consumeFormFill(ev.seq)
+        val d = ev.draft
+        val filled = d.filledFieldLabels(isArtwork)
+        if (filled.isEmpty()) {
+            toast(ctx, "识别到的内容没有可填入本页的字段")
+            return@LaunchedEffect
+        }
+        senseUndo = SenseEditUndo(
+            title = title,
+            artistList = artistList,
+            shareTexts = shareTexts,
+            selfMade = selfMade,
+            platform = platform,
+            price = price,
+            date = date,
+            dateTouched = dateTouched,
+            filled = filled,
+        )
+        d.title?.takeIf { it.isNotBlank() }?.let { title = it }
+        d.artist?.trim()?.takeIf { it.isNotEmpty() }?.let { aName ->
+            artistList = listOf(aName)
+            shareTexts = emptyMap()
+            selfMade = false
+        }
+        if (isArtwork) {
+            d.platform?.takeIf { it.isNotBlank() }?.let { platform = it }
+            d.price?.let { price = it.toString() }
+        }
+        d.receivedAt?.takeIf { it.isNotBlank() }?.let {
+            date = it
+            dateTouched = true
+        }
+        err = null
+    }
+
+    androidx.compose.runtime.DisposableEffect(art.id) {
+        onDispose {
+            SenseHandoff.clearTarget { it is SenseTarget.EditForm && it.artId == art.id }
+        }
+    }
 
     // ── 未保存改动 ────────────────────────────────────────────────────
     // 逐字段对比，不用"改过就置 dirty"的标记：那样改回原样也算脏，
@@ -295,6 +360,28 @@ fun EditScreen(
                     Text("编辑", style = T.titleSm, color = Paper)
                     Text("只改信息，图片不动", style = T.micro, color = Muted)
                 }
+                if (root != null) {
+                    SenseFormActionButton(target = senseTarget)
+                }
+            }
+
+            senseUndo?.let { u ->
+                SenseFillUndoBanner(
+                    filledFields = u.filled,
+                    onUndo = {
+                        title = u.title
+                        artistList = u.artistList
+                        shareTexts = u.shareTexts
+                        selfMade = u.selfMade
+                        platform = u.platform
+                        price = u.price
+                        date = u.date
+                        dateTouched = u.dateTouched
+                        senseUndo = null
+                    },
+                    onDismiss = { senseUndo = null },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
             }
 
             Column(
@@ -598,8 +685,18 @@ fun EditScreen(
         activeKey = if (showLinkPicker) "editLinkPicker" else null,
         modifier = Modifier.fillMaxSize(),
     ) {
+        val currentArtistIds = if (selfMade) emptyList()
+        else artistList.mapNotNull { artists.byName(it)?.id }.distinct()
         ArtLinkPicker(
-            sourceArts = listOf(art.copy(roleIds = roleIds)),
+            sourceArts = listOf(
+                art.copy(
+                    roleIds = roleIds,
+                    artistId = currentArtistIds.firstOrNull(),
+                    artistIds = currentArtistIds,
+                    selfMade = selfMade,
+                    receivedAt = date.trim().ifBlank { null },
+                )
+            ),
             allArts = arts,
             lib = lib,
             tax = tax,

@@ -48,12 +48,15 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.yejing.artvault.ui.component.GI
@@ -641,10 +644,45 @@ internal fun InfoTab(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                if (world != null) {
+                    DynamicSplitMetadataRow(
+                        modifier = Modifier.weight(1f),
+                        minGap = 8.dp,
+                        leftBias = 0.65f,
+                        left = {
+                            Text(
+                                "文件夹：$folderName",
+                                style = T.micro,
+                                color = Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        divider = {
+                            Box(
+                                Modifier
+                                    .width(1.dp)
+                                    .height(12.dp)
+                                    .background(OutlineSoft),
+                            )
+                        },
+                        right = {
+                            Text(
+                                "世界观：$world",
+                                style = T.micro,
+                                color = if (worldClickable) OnMid else Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                modifier = if (worldClickable) {
+                                    Modifier.clickable { onFilterWorld(worldId) }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        },
+                    )
+                } else {
                     Text(
                         "文件夹：$folderName",
                         style = T.micro,
@@ -653,29 +691,6 @@ internal fun InfoTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (world != null) {
-                        Box(
-                            Modifier
-                                .padding(horizontal = 10.dp)
-                                .width(1.dp)
-                                .height(12.dp)
-                                .background(OutlineSoft),
-                        )
-                        Text(
-                            "世界观：$world",
-                            style = T.micro,
-                            color = if (worldClickable) OnMid else Muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier
-                                .weight(1f)
-                                .then(
-                                    if (worldClickable) Modifier.clickable { onFilterWorld(worldId) }
-                                    else Modifier,
-                                ),
-                        )
-                    }
                 }
                 val targetFile = exportedFile
                 if (targetFile != null) {
@@ -991,4 +1006,118 @@ private fun MetaChip(
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
     )
+}
+
+/**
+ * 方案 A：动态借位两栏宽度分配。
+ * - 两边自然宽度之和 ≤ budget：各拿自然宽度 + 平分余量（实测仍按 minWidth = 0 紧贴内容），互不截断；
+ * - 仅一侧较短（≤ 其倾向配额）：短侧完整展示，剩余空间全部借给长侧；
+ * - 两侧都超配额：按 [leftBias]（默认 65% / 35%）切分，确保双方都有保底宽度。
+ */
+internal fun computeDynamicSplitWidths(
+    budget: Int,
+    leftNatural: Int,
+    rightNatural: Int,
+    leftBias: Float = 0.65f,
+): Pair<Int, Int> {
+    if (budget <= 0) return 0 to 0
+    val ln = leftNatural.coerceAtLeast(0)
+    val rn = rightNatural.coerceAtLeast(0)
+    if (ln + rn <= budget) {
+        val spare = budget - ln - rn
+        val leftMax = ln + spare / 2
+        return leftMax to (budget - leftMax)
+    }
+    val preferredLeft = (budget * leftBias).toInt().coerceIn(0, budget)
+    val preferredRight = budget - preferredLeft
+    return when {
+        rn <= preferredRight -> (budget - rn) to rn
+        ln <= preferredLeft -> ln to (budget - ln)
+        else -> preferredLeft to preferredRight
+    }
+}
+
+/** 根据实测宽高计算竖线与右侧文字的 X 坐标：右侧贴边对齐，竖线自动居中在两段文字的空隙正中。 */
+internal fun computeDynamicSplitPlacement(
+    totalWidth: Int,
+    leftWidth: Int,
+    dividerWidth: Int,
+    rightWidth: Int,
+): Pair<Int, Int> {
+    val rightX = (totalWidth - rightWidth).coerceAtLeast(0)
+    val gapSpan = rightX - leftWidth
+    val dividerX = if (gapSpan >= dividerWidth) {
+        leftWidth + (gapSpan - dividerWidth) / 2
+    } else {
+        leftWidth.coerceIn(0, (totalWidth - dividerWidth).coerceAtLeast(0))
+    }
+    return dividerX to rightX
+}
+
+/**
+ * 详情票据卡底部的「左侧文件夹 · 动态居中竖线 · 右侧世界观」单行布局。
+ * 替代固定 50/50 权重，短世界观会把空位完整借给长文件夹，仅在双侧均超长时按 [leftBias] 保底分配。
+ */
+@Composable
+private fun DynamicSplitMetadataRow(
+    left: @Composable () -> Unit,
+    divider: @Composable () -> Unit,
+    right: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    minGap: Dp = 8.dp,
+    leftBias: Float = 0.65f,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            left()
+            divider()
+            right()
+        },
+    ) { measurables, constraints ->
+        require(measurables.size == 3)
+        val leftM = measurables[0]
+        val divM = measurables[1]
+        val rightM = measurables[2]
+
+        val minGapPx = minGap.roundToPx()
+        val divP = divM.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val leftNatural = leftM.maxIntrinsicWidth(constraints.maxHeight).coerceAtLeast(0)
+        val rightNatural = rightM.maxIntrinsicWidth(constraints.maxHeight).coerceAtLeast(0)
+
+        val totalW = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            leftNatural + rightNatural + divP.width + minGapPx * 2
+        }
+        val contentBudget = (totalW - divP.width - minGapPx * 2).coerceAtLeast(0)
+        val (leftMaxW, rightMaxW) = computeDynamicSplitWidths(
+            budget = contentBudget,
+            leftNatural = leftNatural,
+            rightNatural = rightNatural,
+            leftBias = leftBias,
+        )
+
+        val leftP = leftM.measure(
+            Constraints(minWidth = 0, maxWidth = leftMaxW, minHeight = 0, maxHeight = constraints.maxHeight),
+        )
+        val rightP = rightM.measure(
+            Constraints(minWidth = 0, maxWidth = rightMaxW, minHeight = 0, maxHeight = constraints.maxHeight),
+        )
+        val height = maxOf(leftP.height, divP.height, rightP.height)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        val (dividerX, rightX) = computeDynamicSplitPlacement(
+            totalWidth = totalW,
+            leftWidth = leftP.width,
+            dividerWidth = divP.width,
+            rightWidth = rightP.width,
+        )
+
+        layout(totalW, height) {
+            leftP.placeRelative(0, (height - leftP.height) / 2)
+            divP.placeRelative(dividerX, (height - divP.height) / 2)
+            rightP.placeRelative(rightX, (height - rightP.height) / 2)
+        }
+    }
 }

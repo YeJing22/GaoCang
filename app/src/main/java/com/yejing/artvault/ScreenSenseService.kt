@@ -7,17 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
@@ -26,22 +23,13 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 /**
- * 屏幕取字（无障碍）—— 卡 14 第一步：**只负责把当前屏的文字抓成 JSON**，还不出结果。
- *
- * 为什么先只做这一步：识别规则必须按真实版式写，而米画师的节点结构没法凭空猜。
- * 先让用户点一下悬浮球、把 `<VaultRoot>/.debug/screen-*.json` 同步回来，
- * 规则才写得准。规则引擎见 `SenseRules.kt`（下一步）。
- *
- * 三条设计约束：
- * 1. **只在点悬浮球时读一次**。不订阅输入、不做后台轮询 —— 无障碍服务能读到的内容太宽，
- *    常驻读取既费电也说不清边界。`onAccessibilityEvent` 现在是空的。
- * 2. **悬浮球用 `TYPE_ACCESSIBILITY_OVERLAY`**，不需要 `SYSTEM_ALERT_WINDOW`（悬浮窗权限）。
- *    这类窗口的授权来自"服务已被启用"本身，少一个权限弹窗。
- * 3. **抓到的文字只落在库里 `.debug/`**（跟着 Syncthing 回 PC，方便写规则），并且只留最近 5 份。
- *    这里放的是"原始文本"，可能含订单/私信内容，所以不写进 `meta/`、不进历史、不上传。
+ * 屏幕取字（无障碍）：
+ * 1. **纯手动触发**，只在用户点击「取字」时读取一次当前屏文本，不监听输入、不后台轮询；
+ * 2. **主题联动灵动岛胶囊**（`TYPE_ACCESSIBILITY_OVERLAY`，无需额外悬浮窗权限）：
+ *    点击药丸展开功能条（取字 / 回稿仓 / 隐藏 / 记此稿 / 瞄准本页），点外部自动缩回；
+ * 3. **原地反馈**：识别结果与提示直接播报在灵动胶囊内，彻底规避国产 ROM 拦截服务 Toast。
  */
 class ScreenSenseService : AccessibilityService() {
 
@@ -58,13 +46,6 @@ class ScreenSenseService : AccessibilityService() {
                 }
         }
 
-        /**
-         * 跳到系统的无障碍设置页。
-         *
-         * 没有「直接落到本服务」的公开入口：`ACTION_ACCESSIBILITY_DETAILS_SETTINGS`
-         * 在 SDK 里不是公开常量（编译期就不认），而 `EXTRA_ACCESSIBILITY_SERVICE_COMPONENT_NAME`
-         * 同样不可用。所以只能落到总列表，靠 label（稿仓 · 屏幕取字）让人自己找到。
-         */
         fun openSettings(ctx: Context) {
             runCatching {
                 ctx.startActivity(
@@ -76,52 +57,84 @@ class ScreenSenseService : AccessibilityService() {
             }
         }
 
-        /** 仅本应用可见：从「我的」页重新显示已收起的悬浮球 */
         const val ACTION_SHOW_BALL = "com.yejing.artvault.action.SHOW_SENSE_BALL"
+        const val ACTION_HIDE_BALL = "com.yejing.artvault.action.HIDE_SENSE_BALL"
+        const val ACTION_SYNC_THEME = "com.yejing.artvault.action.SYNC_SENSE_THEME"
+        private const val EXTRA_TEMPORARY = "temporary"
 
-        fun requestShowBall(ctx: Context) {
-            ctx.sendBroadcast(Intent(ACTION_SHOW_BALL).setPackage(ctx.packageName))
+        fun requestShowBall(ctx: Context, temporary: Boolean = false) {
+            ctx.sendBroadcast(
+                Intent(ACTION_SHOW_BALL)
+                    .setPackage(ctx.packageName)
+                    .putExtra(EXTRA_TEMPORARY, temporary),
+            )
         }
 
-        /** 只留最近 5 份抓取结果：这是调试用的原始文本，留多了既占地方也说不清 */
+        fun requestHideBall(ctx: Context) {
+            ctx.sendBroadcast(Intent(ACTION_HIDE_BALL).setPackage(ctx.packageName))
+        }
+
+        fun syncTheme(ctx: Context) {
+            ctx.sendBroadcast(Intent(ACTION_SYNC_THEME).setPackage(ctx.packageName))
+        }
+
         private const val KEEP = 5
     }
 
-    private var ball: View? = null
+    private var island: SenseIslandView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var centerXPx: Int = 0
+    private var anchorYPx: Int = 0
     private val mainHandler = Handler(Looper.getMainLooper())
-    /** 在当前这次详情页停留里已经点过「记」的稿件 id；点完立刻回「取」，离开详情页后清空 */
-    private var armedOnVisit: String? = null
-    private var flashing: Boolean = false
-    private val resetFlash = Runnable {
-        flashing = false
-        refreshBallLabel()
+    private var inFeedback: Boolean = false
+    private val resetFeedback = Runnable {
+        inFeedback = false
+        renderCollapsed(animate = true)
     }
+
     private var receiverRegistered = false
-    private val showBallReceiver = object : BroadcastReceiver() {
+    private val commandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == ACTION_SHOW_BALL) showBall()
+            when (intent?.action) {
+                ACTION_SHOW_BALL -> {
+                    val temp = intent.getBooleanExtra(EXTRA_TEMPORARY, false)
+                    if (!temp) SenseHandoff.autoHideAfterForm = false
+                    showIsland()
+                    renderCollapsed(animate = true)
+                }
+                ACTION_HIDE_BALL -> {
+                    SenseHandoff.autoHideAfterForm = false
+                    hideIsland()
+                }
+                ACTION_SYNC_THEME -> applyCurrentTheme()
+            }
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        SenseHandoff.onStateChange = { mainHandler.post { syncBallState() } }
+        SenseHandoff.onStateChange = { mainHandler.post { syncIslandState() } }
         if (!receiverRegistered) {
             runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(ACTION_SHOW_BALL)
+                    addAction(ACTION_HIDE_BALL)
+                    addAction(ACTION_SYNC_THEME)
+                }
                 ContextCompat.registerReceiver(
                     this,
-                    showBallReceiver,
-                    IntentFilter(ACTION_SHOW_BALL),
+                    commandReceiver,
+                    filter,
                     ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
                 receiverRegistered = true
             }
         }
-        showBall()
+        showIsland()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 刻意空着：现在的设计是「点一下读一次」，不做常驻监听（见类注释）
+        // 刻意空着：严格按需手动点「取字」才读取当前屏，不做后台常驻监听
     }
 
     override fun onInterrupt() = Unit
@@ -138,183 +151,346 @@ class ScreenSenseService : AccessibilityService() {
 
     private fun teardown() {
         SenseHandoff.onStateChange = null
-        mainHandler.removeCallbacks(resetFlash)
-        flashing = false
-        armedOnVisit = null
+        mainHandler.removeCallbacks(resetFeedback)
+        inFeedback = false
         if (receiverRegistered) {
-            runCatching { unregisterReceiver(showBallReceiver) }
+            runCatching { unregisterReceiver(commandReceiver) }
             receiverRegistered = false
         }
-        hideBall()
+        hideIsland()
     }
 
-    private fun syncBallState() {
-        if (SenseHandoff.uiArtId != armedOnVisit) armedOnVisit = null
-        refreshBallLabel()
+    private fun currentIslandColors(): IslandColors {
+        val id = Prefs(this).themePreset
+        val preset = ThemePreset.entries.firstOrNull { it.id == id } ?: ThemePreset.WarmPaper
+        return preset.toIslandColors()
     }
 
-    /** 球面基态文字：在详情页且尚未为当前停留记住目标 →「记」，其余情况 →「取」 */
-    private fun baseLabel(): String {
-        val uiId = SenseHandoff.uiArtId
-        return if (SenseHandoff.appVisible && uiId != null && uiId != armedOnVisit) "记" else "取"
+    private fun applyCurrentTheme() {
+        val v = island ?: return
+        v.applyTheme(currentIslandColors())
+        if (!inFeedback) {
+            if (v.mode == SenseIslandView.Mode.Expanded) renderExpanded(animate = false)
+            else renderCollapsed(animate = false)
+        }
     }
 
-    private fun refreshBallLabel() {
-        if (!flashing) (ball as? TextView)?.text = baseLabel()
+    private fun syncIslandState() {
+        val v = island ?: return
+        v.applyTheme(currentIslandColors())
+        if (inFeedback) return
+        if (v.mode == SenseIslandView.Mode.Expanded) {
+            renderExpanded(animate = false)
+        } else {
+            renderCollapsed(animate = false)
+        }
     }
 
-    // ── 悬浮球 ────────────────────────────────────────────────────────
+    // ── 灵动胶囊窗口管理 ──────────────────────────────────────────────
 
-    private fun showBall() {
-        if (ball != null) return
+    private fun statusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val px = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
+        return if (px > 0) px else (28 * resources.displayMetrics.density).toInt()
+    }
+
+    private fun initAnchorFromPrefs() {
+        val dm = resources.displayMetrics
+        val prefs = Prefs(this)
+        val savedX = prefs.senseIslandX
+        val savedYDp = prefs.senseIslandYDp
+        centerXPx = if (savedX in 0f..1f) (dm.widthPixels * savedX).toInt() else dm.widthPixels / 2
+        anchorYPx = if (savedYDp >= 0) (savedYDp * dm.density).toInt() else statusBarHeightPx() + (8 * dm.density).toInt()
+    }
+
+    private fun persistAnchor() {
+        val dm = resources.displayMetrics
+        if (dm.widthPixels <= 0) return
+        val prefs = Prefs(this)
+        prefs.senseIslandX = (centerXPx.toFloat() / dm.widthPixels).coerceIn(0.05f, 0.95f)
+        prefs.senseIslandYDp = (anchorYPx / dm.density).toInt().coerceAtLeast(0)
+    }
+
+    private fun showIsland() {
+        if (island != null) {
+            applyCurrentTheme()
+            return
+        }
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val d = resources.displayMetrics.density
-        val side = (44 * d).toInt()
+        initAnchorFromPrefs()
 
-        val tv = TextView(this).apply {
-            text = baseLabel()
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(0xFF1A1206.toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFFF2B45E.toInt())
-                alpha = 0xE6
-            }
+        val view = SenseIslandView(
+            context = this,
+            onTapCollapsed = {
+                mainHandler.removeCallbacks(resetFeedback)
+                inFeedback = false
+                renderExpanded(animate = true)
+            },
+            onLongPressCollapsed = {
+                if (!SenseHandoff.appVisible) {
+                    captureScreen()
+                } else {
+                    renderExpanded(animate = true)
+                }
+            },
+            onOutsideTap = { renderCollapsed(animate = true) },
+            onDragMove = { dx, dy -> handleDrag(dx, dy) },
+            onDragEnd = { persistAnchor() },
+        ).apply {
+            applyTheme(currentIslandColors())
         }
 
-        val p = WindowManager.LayoutParams(
-            side,
-            side,
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            collapsedFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = (10 * d).toInt()
-            y = (280 * d).toInt()
+            gravity = Gravity.TOP or Gravity.START
+            x = centerXPx
+            y = anchorYPx
         }
 
-        var downX = 0f
-        var downY = 0f
-        var startX = 0
-        var startY = 0
-        var moved = false
-        val slop = 8 * d
+        island = view
+        layoutParams = lp
+        renderCollapsed(animate = false, updateWindow = false)
+        repositionParams(view, lp)
 
-        tv.setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX
-                    downY = e.rawY
-                    startX = p.x
-                    startY = p.y
-                    moved = false
-                    true
+        runCatching { wm.addView(view, lp) }
+            .onSuccess {
+                SenseHandoff.islandVisible = true
+            }
+            .onFailure {
+                island = null
+                layoutParams = null
+                SenseHandoff.islandVisible = false
+            }
+    }
+
+    private fun hideIsland() {
+        val v = island ?: return
+        v.cancelAnimations()
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        runCatching { wm?.removeView(v) }
+        island = null
+        layoutParams = null
+        SenseHandoff.islandVisible = false
+    }
+
+    private fun collapsedFlags(): Int =
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    private fun expandedFlags(): Int =
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    private fun handleDrag(dx: Int, dy: Int) {
+        val v = island ?: return
+        val lp = layoutParams ?: return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val dm = resources.displayMetrics
+        val margin = (4 * dm.density).toInt()
+        val w = v.width.takeIf { it > 0 } ?: v.measuredWidth
+        val h = v.height.takeIf { it > 0 } ?: v.measuredHeight
+        val maxX = (dm.widthPixels - margin - w).coerceAtLeast(margin)
+        val maxY = (dm.heightPixels - margin - h).coerceAtLeast(margin)
+        lp.x = (lp.x + dx).coerceIn(margin, maxX)
+        lp.y = (lp.y + dy).coerceIn(margin, maxY)
+        centerXPx = lp.x + w / 2
+        anchorYPx = lp.y
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
+    private fun repositionParams(v: View, lp: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val maxW = (dm.widthPixels - (16 * dm.density).toInt()).coerceAtLeast(100)
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST),
+        )
+        val w = v.measuredWidth
+        val h = v.measuredHeight
+        val margin = (4 * dm.density).toInt()
+        val maxX = (dm.widthPixels - margin - w).coerceAtLeast(margin)
+        val maxY = (dm.heightPixels - margin - h).coerceAtLeast(margin)
+        lp.x = (centerXPx - w / 2).coerceIn(margin, maxX)
+        lp.y = anchorYPx.coerceIn(margin, maxY)
+    }
+
+    private fun commitWindowLayout() {
+        val v = island ?: return
+        val lp = layoutParams ?: return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        repositionParams(v, lp)
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
+    // ── 三态渲染 ──────────────────────────────────────────────────────
+
+    private fun collapsedLabel(armed: SenseTarget?): String = when {
+        !SenseHandoff.appVisible && armed != null -> "取字 · 待填"
+        !SenseHandoff.appVisible -> "取字"
+        armed != null -> "已瞄准"
+        SenseHandoff.uiContext is SenseUiContext.Detail -> "记此稿"
+        SenseHandoff.uiContext is SenseUiContext.Edit || SenseHandoff.uiContext is SenseUiContext.Capture -> "瞄准本页"
+        else -> "屏幕取字"
+    }
+
+    private fun renderCollapsed(animate: Boolean, updateWindow: Boolean = true) {
+        val v = island ?: return
+        val lp = layoutParams ?: return
+        val armed = SenseHandoff.activeTarget()
+        lp.flags = collapsedFlags()
+        v.showCollapsed(collapsedLabel(armed), isArmed = armed != null, animate = animate)
+        if (updateWindow) commitWindowLayout()
+    }
+
+    private fun renderExpanded(animate: Boolean) {
+        val v = island ?: return
+        val lp = layoutParams ?: return
+        val armed = SenseHandoff.activeTarget()
+        val inApp = SenseHandoff.appVisible
+        val uiCtx = SenseHandoff.uiContext
+
+        val headerText: String?
+        val onClearHeader: (() -> Unit)?
+        val actions: List<IslandActionItem>
+
+        if (!inApp) {
+            headerText = armed?.let { "将填入：${it.label}" }
+            onClearHeader = armed?.let {
+                {
+                    SenseHandoff.clearTarget()
+                    renderExpanded(animate = false)
                 }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = e.rawX - downX
-                    val dy = e.rawY - downY
-                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
-                    if (moved) {
-                        // gravity 是 TOP|END，x 是从右边缘算的，往右拖要让 x 变小
-                        p.x = startX - dx.toInt()
-                        p.y = startY + dy.toInt()
-                        runCatching { wm.updateViewLayout(v, p) }
+            }
+            actions = listOf(
+                IslandActionItem("取字", primary = true) { captureScreen() },
+                IslandActionItem("回稿仓") {
+                    renderCollapsed(animate = false)
+                    openApp(showReturnHint = false)
+                },
+                IslandActionItem("隐藏", muted = true) {
+                    SenseHandoff.autoHideAfterForm = false
+                    hideIsland()
+                },
+            )
+        } else {
+            val contextTarget = when (uiCtx) {
+                is SenseUiContext.Detail -> SenseTarget.DetailArt(uiCtx.artId, uiCtx.label)
+                is SenseUiContext.Edit -> SenseTarget.EditForm(uiCtx.artId, uiCtx.label)
+                is SenseUiContext.Capture -> SenseTarget.CaptureDraft(uiCtx.workKey, uiCtx.label)
+                SenseUiContext.None -> null
+            }
+            val alreadySame = armed != null && armed == contextTarget
+            headerText = when {
+                armed != null -> "已瞄准：${armed.label} · 切去米画师点取字"
+                contextTarget == null -> "打开详情 / 建档 / 编辑页，或切去米画师取字"
+                else -> null
+            }
+            onClearHeader = armed?.let {
+                {
+                    SenseHandoff.clearTarget()
+                    renderExpanded(animate = false)
+                }
+            }
+            actions = buildList {
+                if (contextTarget != null && !alreadySame) {
+                    val primaryText = when (contextTarget) {
+                        is SenseTarget.DetailArt -> "记此稿"
+                        is SenseTarget.EditForm, is SenseTarget.CaptureDraft -> "瞄准本页"
                     }
-                    true
+                    add(
+                        IslandActionItem(primaryText, primary = true) {
+                            SenseHandoff.arm(contextTarget)
+                            showFeedback("✓ 已瞄准 · 去米画师点取字", IslandFeedbackTone.Success)
+                        },
+                    )
                 }
-
-                MotionEvent.ACTION_UP -> {
-                    val held = e.eventTime - e.downTime
-                    when {
-                        // 长按 = 收起悬浮球（不是拖动、也不是点）。可在「我的 → 屏幕取字」重新显示
-                        !moved && held > 600 -> {
-                            hideBall()
-                            toast("悬浮球已收起")
-                        }
-                        !moved -> capture()
-                    }
-                    true
+                if (armed != null) {
+                    add(
+                        IslandActionItem("取消瞄准") {
+                            SenseHandoff.clearTarget()
+                            renderCollapsed(animate = true)
+                        },
+                    )
                 }
-
-                MotionEvent.ACTION_CANCEL -> true
-                else -> false
+                add(
+                    IslandActionItem("隐藏", muted = true) {
+                        SenseHandoff.autoHideAfterForm = false
+                        hideIsland()
+                    },
+                )
             }
         }
 
-        runCatching { wm.addView(tv, p) }
-            .onSuccess { ball = tv }
+        lp.flags = expandedFlags()
+        v.showExpanded(
+            headerText = headerText,
+            onClearHeader = onClearHeader,
+            actions = actions,
+            isArmed = armed != null,
+            animate = animate,
+        )
+        commitWindowLayout()
     }
 
-    private fun hideBall() {
-        val v = ball ?: return
-        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        runCatching { wm?.removeView(v) }
-        ball = null
+    private fun showFeedback(message: String, tone: IslandFeedbackTone, durationMs: Long = 1500L) {
+        val v = island ?: return
+        val lp = layoutParams ?: return
+        inFeedback = true
+        mainHandler.removeCallbacks(resetFeedback)
+        lp.flags = collapsedFlags()
+        v.showFeedback(message, tone)
+        commitWindowLayout()
+        mainHandler.postDelayed(resetFeedback, durationMs)
     }
 
-    // ── 抓取 ──────────────────────────────────────────────────────────
+    // ── 抓取与识别 ────────────────────────────────────────────────────
 
-    private fun capture() {
-        // 在稿仓里（前台 + 详情页开着）点球 = **记住这一张**，不抓屏。
-        // 抓自己的界面没有任何意义，而"先指目标再去米画师"正好省掉模式选择框。
-        val armed = SenseHandoff.uiArtId
-        if (SenseHandoff.appVisible && armed != null) {
-            SenseHandoff.arm(armed)
-            onArmedInDetail(armed)
-            toast("进入录入模式，在米画师页面再次点击悬浮球，信息录入本稿件")
-            return
-        }
+    private fun captureScreen() {
         if (SenseHandoff.appVisible) {
-            // 稿库里（没有详情页）点球：抓到的只会是我们自己的界面
-            flash("?")
-            toast("先打开要套用的稿件详情，再点悬浮球")
+            showFeedback("请切到米画师稿件页再取字", IslandFeedbackTone.Normal)
             return
         }
-
         val root = runCatching { rootInActiveWindow }.getOrNull()
         if (root == null) {
-            flash("✕")
-            toast("读不到当前界面（可能是系统页面或安全窗口）")
+            showFeedback("✕ 读不到当前界面", IslandFeedbackTone.Warn)
             return
         }
         val nodes = JSONArray()
         walk(root, nodes, parentText = null, depth = 0)
         if (nodes.length() == 0) {
-            flash("0")
+            showFeedback("未读取到页面文字", IslandFeedbackTone.Normal)
             return
         }
         val text = body(root, nodes).toString(2)
 
-        // 先识别。认出来就直接把用户带回稿仓选图（表单会预填），认不出才留档，别让 JSON 堆在库里
         val draft = runCatching { SenseRules.best(SenseRules.parse(text)) }.getOrNull()
         if (draft != null) {
             SenseHandoff.postDraft(draft)
-            // 悬浮球自己变字：鸿蒙会吞掉服务进程的 Toast，"点了没反应"就是这么来的
-            flash("✓")
-            openApp()
+            showFeedback("✓ 已识别 ${draft.hitCount} 项 · 返回填入", IslandFeedbackTone.Success, durationMs = 1400L)
+            openApp(showReturnHint = true)
             return
         }
 
         val enableDump = Prefs(this).senseDebugDump
         val out = if (enableDump) runCatching { save(text) }.getOrNull() else null
-        flash("?")
-        toast(
+        showFeedback(
             when {
-                !enableDump -> "未能识别（目前仅支持米画师稿件详情页）"
-                out != null -> "未能识别，调试快照已保存至库目录下的 .debug"
-                else -> "未能识别，且写入 .debug 失败"
+                !enableDump -> "? 未识别（仅支持米画师详情）"
+                out != null -> "? 未识别 · 快照已存 .debug"
+                else -> "? 未识别 · 写入 .debug 失败"
             },
+            IslandFeedbackTone.Normal,
+            durationMs = 2000L,
         )
     }
 
-    /**
-     * 深度优先收集文字。**保留包围盒**：规则不能只靠"文本长什么样"，
-     * 米画师的「价格」和「上传时间」可能都是纯数字，只有位置能区分。
-     */
     private fun walk(
         node: AccessibilityNodeInfo,
         out: JSONArray,
@@ -324,7 +500,6 @@ class ScreenSenseService : AccessibilityService() {
         if (depth > 40) return
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        // 子节点和父节点文字完全一样太常见（一层层包裹），只留最外层那条
         val dup = text.isNotEmpty() && text == parentText
         if ((text.isNotEmpty() || desc.isNotEmpty()) && !dup) {
             val r = android.graphics.Rect()
@@ -359,7 +534,6 @@ class ScreenSenseService : AccessibilityService() {
             .put("nodes", nodes)
     }
 
-    /** 调试留档：只在"没认出"时才写，认出来的正常流程不再往库里丢文件 */
     private fun save(text: String): File? {
         val vault = Prefs(this).vaultPath?.let { File(it) }?.takeIf { it.isDirectory }
         val dir = if (vault != null) File(vault, ".debug") else getExternalFilesDir("sense")
@@ -370,7 +544,6 @@ class ScreenSenseService : AccessibilityService() {
         val f = File(dir, "screen-$stamp.json")
         f.writeText(text)
 
-        // 只留最近 KEEP 份
         dir.listFiles { x -> x.isFile && x.name.startsWith("screen-") }
             ?.sortedByDescending { it.name }
             ?.drop(KEEP)
@@ -378,8 +551,7 @@ class ScreenSenseService : AccessibilityService() {
         return f
     }
 
-    /** 把用户带回稿仓：Root 读到 [SenseHandoff.draft] 就打开选图 → 建档 */
-    private fun openApp() {
+    private fun openApp(showReturnHint: Boolean) {
         val launched = runCatching {
             startActivity(
                 Intent(this, MainActivity::class.java).addFlags(
@@ -388,40 +560,15 @@ class ScreenSenseService : AccessibilityService() {
             )
             true
         }.getOrDefault(false)
-        mainHandler.postDelayed({
-            if (!SenseHandoff.appVisible && SenseHandoff.draft != null) {
-                flash("待")
-                toast("已识别，若未自动跳回请手动切回稿仓（小米/OV 可开启「后台弹出界面」）")
-            }
-        }, 550)
-        if (!launched) {
-            toast("已识别，请切回稿仓完成录入")
+        if (showReturnHint) {
+            mainHandler.postDelayed({
+                if (!SenseHandoff.appVisible && SenseHandoff.draft != null) {
+                    showFeedback("已识别 · 请切回稿仓完成填入", IslandFeedbackTone.Success, durationMs = 2600L)
+                }
+            }, 600)
         }
-    }
-
-    /**
-     * 用悬浮球本身做反馈。
-     *
-     * 为什么不用 Toast：鸿蒙/EMUI 会拦掉服务进程的 Toast，用户点了几下什么都没看见
-     * （2026-11-21 实际踩到，以为是没抓成功）。球是我们自己的窗口，一定看得见。
-     */
-    private fun flash(symbol: String) {
-        val tv = ball as? TextView ?: return
-        flashing = true
-        mainHandler.removeCallbacks(resetFlash)
-        tv.text = symbol
-        mainHandler.postDelayed(resetFlash, 1200)
-    }
-
-    /** 在详情页点球记住目标后：球面立刻切回「取」（提示下一步去米画师点它抓屏） */
-    private fun onArmedInDetail(artId: String) {
-        armedOnVisit = artId
-        flashing = false
-        mainHandler.removeCallbacks(resetFlash)
-        refreshBallLabel()
-    }
-
-    private fun toast(msg: String) {
-        runCatching { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        if (!launched && showReturnHint) {
+            showFeedback("已识别 · 请手动切回稿仓", IslandFeedbackTone.Success, durationMs = 2400L)
+        }
     }
 }

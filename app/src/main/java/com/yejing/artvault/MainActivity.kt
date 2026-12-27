@@ -78,6 +78,7 @@ import com.yejing.artvault.browse.AssignScreen
 import com.yejing.artvault.browse.BrowseScreen
 import com.yejing.artvault.browse.SearchScreen
 import com.yejing.artvault.browse.FilterSheet
+import com.yejing.artvault.browse.RuleSheet
 import com.yejing.artvault.browse.hasIncompleteRule
 import com.yejing.artvault.browse.MergeSheet
 import com.yejing.artvault.ui.component.DeleteConfirmCard
@@ -85,6 +86,7 @@ import com.yejing.artvault.ui.component.ExportChoiceCard
 import com.yejing.artvault.ui.component.ExportConfirmCard
 import com.yejing.artvault.ui.component.MirrorCancelCard
 import com.yejing.artvault.ui.component.GaoBottomBar
+import com.yejing.artvault.ui.component.PrimaryButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -616,11 +618,20 @@ private fun Root(
         }
     }
 
-    // 详情页开着哪张稿：在稿仓里点悬浮球 = 记住这一张（先指目标，再去米画师取）
-    // 打开编辑页时清空 uiArtId，避免抓完回编辑页时悬浮球错回「记」
-    LaunchedEffect(editId, linkedArtId, roleOpenId, artistOpenId, folderOpenId, detailId) {
-        SenseHandoff.uiArtId = if (editId != null) null
-        else (linkedArtId ?: roleOpenId ?: artistOpenId ?: folderOpenId ?: detailId)
+    // 当前前台页面上下文：供灵动胶囊决定显示「记此稿 / 瞄准本页 / 取字」
+    // CaptureScreen 在第 2 步表单自行上报精确的 workKey；其他页面由此处同步
+    LaunchedEffect(editId, linkedArtId, roleOpenId, artistOpenId, folderOpenId, detailId, picked, screen?.arts) {
+        val allArts = screen?.arts.orEmpty()
+        fun titleOf(id: String): String =
+            allArts.firstOrNull { it.id == id }?.title?.ifBlank { "未命名" } ?: "当前稿件"
+        SenseHandoff.uiContext = when {
+            editId != null -> SenseUiContext.Edit(editId!!, titleOf(editId!!))
+            picked != null -> SenseHandoff.uiContext as? SenseUiContext.Capture ?: SenseUiContext.None
+            else -> {
+                val det = linkedArtId ?: roleOpenId ?: artistOpenId ?: folderOpenId ?: detailId
+                if (det != null) SenseUiContext.Detail(det, titleOf(det)) else SenseUiContext.None
+            }
+        }
     }
 
     // 操作完成后 4 秒底部撤销条：统一挂在 OperationJournal.onDone，不漏调用点，无实际变更不触发
@@ -1177,25 +1188,46 @@ private fun Root(
 
         // 屏幕取字：无障碍服务识别成功后把 App 拉到前台，结果放在 SenseHandoff。
         //
-        // 两条路：
-        // 1. **先指过目标**（在详情页点过球）→ 直接进那张稿的「编辑信息」，预填识别结果。
-        //    这是主路径：图多半早就导入过了，不用再选一次。
-        // 2. 没指过目标 → 弹框问「新建一稿 / 套用到已有」（忘了先点「取」时的兜底）。
+        // 三条路：
+        // 1. **建档/编辑页内一键取字** → 原地无损回填当前开着的草稿，不退出表单、不丢已选世界观/角色/标签；
+        // 2. **详情页先记再取** → 直接进该稿的「编辑信息」并预填识别结果；
+        // 3. **未瞄准目标** → 弹统一风格底部抽屉，支持「填入当前表单 / 套用到已有 / 新建一稿」。
         val senseDraft = SenseHandoff.draft
         val senseSeq = SenseHandoff.draftSeq
         LaunchedEffect(senseDraft, senseSeq, s != null) {
             if (s != null && senseDraft != null) {
-                // 收到即消费，避免未录入退出后旧 draft 滞留导致下次同内容取字不触发重组
                 SenseHandoff.draft = null
-                val target = SenseHandoff.takeTarget()
-                if (target != null) {
-                    senseAsk = null
-                    senseCaptureDraft = null
-                    senseApply = senseDraft
-                    tab = 0
-                    editId = target
-                } else {
-                    senseAsk = senseDraft
+                when (val target = SenseHandoff.takeTarget()) {
+                    is SenseTarget.CaptureDraft -> {
+                        if (picked != null) {
+                            senseAsk = null
+                            SenseHandoff.deliverToForm(target, senseDraft)
+                        } else {
+                            senseAsk = senseDraft
+                        }
+                    }
+                    is SenseTarget.EditForm -> {
+                        if (editId == target.artId) {
+                            senseAsk = null
+                            SenseHandoff.deliverToForm(target, senseDraft)
+                        } else {
+                            senseAsk = null
+                            senseCaptureDraft = null
+                            senseApply = senseDraft
+                            tab = 0
+                            editId = target.artId
+                        }
+                    }
+                    is SenseTarget.DetailArt -> {
+                        senseAsk = null
+                        senseCaptureDraft = null
+                        senseApply = senseDraft
+                        tab = 0
+                        editId = target.artId
+                    }
+                    null -> {
+                        senseAsk = senseDraft
+                    }
                 }
             }
         }
@@ -1486,6 +1518,7 @@ private fun Root(
                                     onThemePreset = {
                                         ThemeState.select(it)
                                         prefs.themePreset = it.id
+                                        ScreenSenseService.syncTheme(ctx)
                                     },
                                     autoPlayGif = autoPlayGif,
                                     onAutoPlayGif = onAutoPlayGif,
@@ -1873,10 +1906,12 @@ private fun Root(
                         onBack = {
                             editId = null
                             senseApply = null
+                            if (SenseHandoff.autoHideAfterForm) ScreenSenseService.requestHideBall(ctx)
                         },
                         onSaved = {
                             editId = null
                             senseApply = null
+                            if (SenseHandoff.autoHideAfterForm) ScreenSenseService.requestHideBall(ctx)
                             tick++
                         },
                         onLinksChanged = { tick++ },
@@ -1940,6 +1975,7 @@ private fun Root(
                         // 用掉了就清掉：否则下次「＋」建档会莫名其妙带上一次的价格/画师
                         senseCaptureDraft = null
                         SenseHandoff.draft = null
+                        if (SenseHandoff.autoHideAfterForm) ScreenSenseService.requestHideBall(ctx)
                         tick++
                     },
                 )
@@ -2761,59 +2797,102 @@ private fun Root(
             )
         }
 
-        // 屏幕取字：识别完先问一句。很多图早就导入过了，默认走"新建"会让人卡在选图那一步
-        // （已在库的图会被判成"跳过"），所以「套用到已有」是并列的一等选项。
-        val ask = senseAsk
-        if (ask != null) {
-            AlertDialog(
-                onDismissRequest = {
+        // 屏幕取字：未提前瞄准目标时，以统一底部抽屉询问去向。
+        // 若此刻正好开着建档或编辑页，优先提供「填入当前表单」一键原地回填。
+        AppModalSheetHost(
+            target = senseAsk,
+            onDismiss = {
+                senseAsk = null
+                SenseHandoff.draft = null
+            },
+        ) { ask ->
+            val openCapture = SenseHandoff.uiContext as? SenseUiContext.Capture
+            val openEdit = editId
+            val hasOpenForm = (picked != null && openCapture != null) || openEdit != null
+            RuleSheet(
+                title = "识别到米画师稿件信息",
+                close = {
                     senseAsk = null
                     SenseHandoff.draft = null
                 },
-                containerColor = CardBg,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("识别到米画师稿件信息", style = T.titleSm, color = Paper) },
-                text = {
-                    Text(
-                        buildString {
-                            append("标题  ${ask.title ?: "—"}\n")
-                            append("画师  ${ask.artist ?: "—"}\n")
-                            append("价格  ${ask.price?.let { "¥$it" } ?: "—"}\n")
-                            append("时间  ${ask.receivedAt ?: "—"}")
-                        },
-                        style = T.bodySm,
-                        color = Paper70,
-                    )
+                footer = {
+                    Column(
+                        Modifier.padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (picked != null && openCapture != null) {
+                            PrimaryButton(
+                                text = "填入当前建档表单（${openCapture.label}）",
+                                onClick = {
+                                    senseAsk = null
+                                    SenseHandoff.draft = null
+                                    SenseHandoff.deliverToForm(
+                                        SenseTarget.CaptureDraft(openCapture.workKey, openCapture.label),
+                                        ask,
+                                    )
+                                },
+                            )
+                        } else if (openEdit != null) {
+                            PrimaryButton(
+                                text = "填入当前编辑表单",
+                                onClick = {
+                                    senseAsk = null
+                                    SenseHandoff.draft = null
+                                    SenseHandoff.deliverToForm(
+                                        SenseTarget.EditForm(openEdit, "编辑中稿件"),
+                                        ask,
+                                    )
+                                },
+                            )
+                        }
+                        PrimaryButton(
+                            text = "套用到已有稿件",
+                            container = if (hasOpenForm) CHigh else Accent,
+                            content = if (hasOpenForm) Paper else OnAccent,
+                            onClick = {
+                                senseAsk = null
+                                SenseHandoff.draft = null
+                                editId = null
+                                detailId = null
+                                folderView = null
+                                folderOpenId = null
+                                mediaMode = null
+                                picked = null
+                                showMedia = false
+                                tab = 0
+                                senseApply = ask
+                                pickArt = PickArt(PickArt.Mode.Apply)
+                            },
+                        )
+                        TextButton(
+                            onClick = {
+                                senseAsk = null
+                                editId = null
+                                senseCaptureDraft = ask
+                                mediaMode = MediaMode.NewArtwork
+                                showMedia = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("新建一稿并选图", style = T.body, color = Accent)
+                        }
+                    }
                 },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            senseAsk = null
-                            SenseHandoff.draft = null
-                            // 套用模式：把别的覆盖层都关掉，回稿库点一张稿
-                            detailId = null
-                            folderView = null
-                            folderOpenId = null
-                            mediaMode = null
-                            picked = null
-                            showMedia = false
-                            tab = 0
-                            senseApply = ask
-                            pickArt = PickArt(PickArt.Mode.Apply)
-                        },
-                    ) { Text("套用到已有稿件", style = T.body, color = Accent) }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            senseAsk = null
-                            senseCaptureDraft = ask
-                            mediaMode = MediaMode.NewArtwork
-                            showMedia = true
-                        },
-                    ) { Text("新建一稿", style = T.body, color = Accent) }
-                },
-            )
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Ink)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("标题  ${ask.title ?: "—"}", style = T.bodySm, color = Paper, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("画师  ${ask.artist ?: "—"}", style = T.bodySm, color = Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("价格  ${ask.price?.let { "¥$it" } ?: "—"}", style = T.bodySm, color = Paper)
+                    Text("时间  ${ask.receivedAt ?: "—"}", style = T.bodySm, color = Paper)
+                }
+            }
         }
 
         addVersionDup?.let { (targetId, items, hits) ->

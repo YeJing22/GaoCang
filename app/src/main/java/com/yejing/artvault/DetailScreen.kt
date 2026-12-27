@@ -605,10 +605,41 @@ internal fun DetailScreen(
                                 }
                             }
                             val target = cur
+                            val detailSense = rememberSenseTrigger(
+                                if (root != null && target != null) {
+                                    SenseTarget.DetailArt(target.id, target.title.ifBlank { "未命名" })
+                                } else null,
+                            )
                             var more by remember { mutableStateOf(false) }
                             Box(Modifier.weight(1f)) {
                                 DetailBarBtn(text = "更多", enabled = target != null, modifier = Modifier.fillMaxWidth()) { more = true }
                                 AppDropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                    if (root != null && target != null) {
+                                        AppDropdownMenuItem(
+                                            leadingIcon = {
+                                                Box(
+                                                    Modifier
+                                                        .size(7.dp)
+                                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                                        .background(if (detailSense.armed) Mint else Accent),
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    when {
+                                                        detailSense.busy -> "屏幕取字（开启中…）"
+                                                        detailSense.armed -> "等待取字（点击取消）"
+                                                        else -> "屏幕取字（记此稿）"
+                                                    },
+                                                    style = T.bodySm,
+                                                    color = if (detailSense.armed) Accent else Paper,
+                                                    fontWeight = if (detailSense.armed) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                                                )
+                                            },
+                                            enabled = !detailSense.busy,
+                                            onClick = { more = false; detailSense.trigger() },
+                                        )
+                                    }
                                     AppDropdownMenuItem(
                                         text = { Text("追加版本", style = T.bodySm, color = Paper) },
                                         onClick = { more = false; target?.let { onAddVersion(it.id) } },

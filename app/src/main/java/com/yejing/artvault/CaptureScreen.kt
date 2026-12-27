@@ -155,7 +155,7 @@ internal fun CaptureScreen(
             else folders.defaultNonArtFolder(SYS_NON_ART_DERIVED)?.id ?: nonArtFolders.firstOrNull()?.id,
             roleIds = sourceArt?.roleIds ?: emptyList(),
             title = sense?.title.orEmpty(),
-            artistList = if (kind == ArtKind.Artwork && senseArtist != null) listOf(senseArtist) else emptyList(),
+            artistList = if (senseArtist != null) listOf(senseArtist) else emptyList(),
             shareTexts = emptyMap(),
             selfMade = false,
             platform = if (kind == ArtKind.Artwork) sense?.platform.orEmpty() else "",
@@ -567,6 +567,64 @@ internal fun CaptureScreen(
         val curKey = curGroup.first().uri.toString()
         val cur = draftsByKey[curKey] ?: newWorkDraft(curGroup, safeIdx)
         val isArtwork = cur.kind == ArtKind.Artwork
+
+        data class SenseCaptureUndo(val workKey: String, val previous: WorkDraft, val filled: List<String>)
+        var senseUndo by remember(items) { mutableStateOf<SenseCaptureUndo?>(null) }
+
+        val workLabel = if (workGroups.size == 1) {
+            cur.title.ifBlank { "收图建档" }
+        } else {
+            cur.title.ifBlank { "建档第 ${safeIdx + 1} 件" }
+        }
+        val senseTarget = remember(curKey, workLabel) { SenseTarget.CaptureDraft(curKey, workLabel) }
+
+        LaunchedEffect(step, curKey, workLabel) {
+            if (step == 1) {
+                SenseHandoff.uiContext = SenseUiContext.Capture(curKey, workLabel)
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose {
+                if (SenseHandoff.uiContext is SenseUiContext.Capture) {
+                    SenseHandoff.uiContext = SenseUiContext.None
+                }
+                SenseHandoff.clearTarget { it is SenseTarget.CaptureDraft }
+            }
+        }
+
+        val incomingFill = SenseHandoff.formFillEvent
+        LaunchedEffect(incomingFill?.seq, workGroups) {
+            val ev = incomingFill ?: return@LaunchedEffect
+            val target = ev.target as? SenseTarget.CaptureDraft ?: return@LaunchedEffect
+            SenseHandoff.consumeFormFill(ev.seq)
+            val targetIdx = workGroups.indexOfFirst { it.first().uri.toString() == target.workKey }
+                .takeIf { it >= 0 } ?: safeIdx
+            val tGroup = workGroups[targetIdx]
+            val tKey = tGroup.first().uri.toString()
+            val prev = draftsByKey[tKey] ?: newWorkDraft(tGroup, targetIdx)
+            val tIsArtwork = prev.kind == ArtKind.Artwork
+            val d = ev.draft
+            val filled = d.filledFieldLabels(tIsArtwork)
+            if (filled.isEmpty()) {
+                toast(ctx, "识别到的内容没有可填入本件的字段")
+                return@LaunchedEffect
+            }
+            senseUndo = SenseCaptureUndo(tKey, prev, filled)
+            val senseArtist = d.artist?.trim()?.takeIf { it.isNotEmpty() }
+            val merged = prev.copy(
+                title = d.title?.takeIf { it.isNotBlank() } ?: prev.title,
+                artistList = if (senseArtist != null) listOf(senseArtist) else prev.artistList,
+                shareTexts = if (senseArtist != null) emptyMap() else prev.shareTexts,
+                selfMade = if (senseArtist != null) false else prev.selfMade,
+                platform = if (tIsArtwork) (d.platform?.takeIf { it.isNotBlank() } ?: prev.platform) else prev.platform,
+                price = if (tIsArtwork) (d.price?.toString() ?: prev.price) else prev.price,
+                date = d.receivedAt?.takeIf { it.isNotBlank() } ?: prev.date,
+                dateTouched = if (!d.receivedAt.isNullOrBlank()) true else prev.dateTouched,
+            )
+            draftsByKey = draftsByKey + (tKey to merged)
+            activeWorkIdx = targetIdx
+            err = null
+        }
         val formScroll = rememberScrollState(0)
 
         LaunchedEffect(safeIdx) { formScroll.scrollTo(0) }
@@ -630,9 +688,28 @@ internal fun CaptureScreen(
                             color = Muted,
                         )
                     }
-                    if (safeIdx > 0) {
-                        StudioChoice("沿用上件资料", false) { copyCommonFromPrevious() }
+                    if (root != null) {
+                        SenseFormActionButton(
+                            target = senseTarget,
+                            compact = safeIdx > 0,
+                        )
                     }
+                    if (safeIdx > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        StudioChoice("沿用上件", false) { copyCommonFromPrevious() }
+                    }
+                }
+
+                senseUndo?.takeIf { it.workKey == curKey }?.let { u ->
+                    SenseFillUndoBanner(
+                        filledFields = u.filled,
+                        onUndo = {
+                            draftsByKey = draftsByKey + (u.workKey to u.previous)
+                            senseUndo = null
+                        },
+                        onDismiss = { senseUndo = null },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
                 }
 
                 // ── 多件切换条：单行翻件 + 下拉直达，避免十余件时出现超长横滑胶囊条 ──
@@ -1027,11 +1104,16 @@ internal fun CaptureScreen(
             }
 
             if (showLinkPicker) {
+                val draftArtistIds = if (cur.selfMade) emptyList()
+                else cur.artistList.mapNotNull { artists.byName(it)?.id }.distinct()
                 val draftArt = Art(
                     id = "__capture_draft__",
                     title = cur.title.ifBlank { "新建条目" },
                     kind = cur.kind,
                     roleIds = cur.roleIds,
+                    artistId = draftArtistIds.firstOrNull(),
+                    artistIds = draftArtistIds,
+                    selfMade = cur.selfMade,
                     receivedAt = cur.date.trim().ifBlank { Dates.now() },
                     priceTotal = null,
                     platform = "",

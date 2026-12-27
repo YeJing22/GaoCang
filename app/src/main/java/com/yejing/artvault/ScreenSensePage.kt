@@ -109,13 +109,13 @@ internal fun ScreenSenseSettingsPage(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "通过无障碍服务自动填入稿件信息：仅在你手动点击悬浮球时读取一次当前屏幕文本，不会监听输入或联网。",
+                "仅在你手动点击「取字」时读取一次当前屏文本，不监听输入、不联网；现已支持在建档页与编辑页顶栏一键呼出并原地填入，不影响已选世界观、角色与标签。",
                 style = T.bodySm,
                 color = OnMid,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "目前仅适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息；长按悬浮球可暂时收起。",
+                "目前适配米画师「我的稿件 → 点进某张稿件 → 更多」弹出的详细信息。",
                 style = T.micro,
                 color = Muted,
             )
@@ -228,7 +228,7 @@ internal fun ScreenSenseSettingsPage(
         }
 
         Spacer(Modifier.height(10.dp))
-        // 悬浮球说明卡
+        // 灵动取字胶囊预览与快捷控制卡（随当前主题实时变色）
         Column(
             Modifier
                 .fillMaxWidth()
@@ -236,38 +236,110 @@ internal fun ScreenSenseSettingsPage(
                 .background(CardBg)
                 .border(1.dp, OutlineSoft, RoundedCornerShape(18.dp))
                 .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("取", color = OnAccent, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("悬浮球", style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
+                    Text("灵动取字胶囊", style = T.body, color = Paper, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(2.dp))
-                    Text("点一下读屏 · 长按收起 · 可拖动 · 详情页里球上变「记」", style = T.micro, color = Muted)
-                }
-                if (senseOn) {
-                    ChipPill("重新显示", selected = true) {
-                        ScreenSenseService.requestShowBall(ctx)
-                        toast(ctx, "已重新显示悬浮球")
-                    }
+                    Text("随当前主题自动换色 · 单击展开功能条 · 拖动记住位置", style = T.micro, color = Muted)
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // 实时主题色灵动岛双态迷你预览（收起药丸 + 展开功能条）
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Ink)
+                    .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ProfileMiniBadge("✓ 读到了", Mint, MintC)
-                ProfileMiniBadge("? 没认出", OnMid, CHigh)
-                ProfileMiniBadge("✕ 读不到界面", Warn, WarnC)
-                ProfileMiniBadge("0 空界面", OnMid, CHigh)
+                // 收起态预览
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(CardBg)
+                        .border(1.dp, Outline, RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Accent))
+                    Text("取字", style = T.micro, color = Paper, fontWeight = FontWeight.SemiBold)
+                    Text("▾", style = T.micro, color = Muted)
+                }
+                // 展开态预览
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardBg)
+                        .border(1.dp, AccentC2, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "取字",
+                        style = T.micro,
+                        color = OnAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Accent)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        "回稿仓",
+                        style = T.micro,
+                        color = Paper,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        "隐藏",
+                        style = T.micro,
+                        color = OnMid,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CHigh)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            if (senseOn) {
+                val visibleNow = SenseHandoff.islandVisible
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!visibleNow) {
+                        ChipPill("显示灵动胶囊", selected = true) {
+                            ScreenSenseService.requestShowBall(ctx, temporary = false)
+                            toast(ctx, "已显示灵动取字胶囊")
+                        }
+                    } else {
+                        ChipPill("隐藏胶囊") {
+                            ScreenSenseService.requestHideBall(ctx)
+                            toast(ctx, "已隐藏灵动胶囊")
+                        }
+                    }
+                    ChipPill("重置停靠位置") {
+                        Prefs(ctx).senseIslandX = -1f
+                        Prefs(ctx).senseIslandYDp = -1
+                        if (visibleNow) {
+                            ScreenSenseService.requestHideBall(ctx)
+                            scope.launch {
+                                kotlinx.coroutines.delay(80)
+                                ScreenSenseService.requestShowBall(ctx, temporary = false)
+                            }
+                        }
+                        toast(ctx, "已恢复顶部居中位置")
+                    }
+                }
             }
         }
 
