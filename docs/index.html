@@ -751,7 +751,7 @@
 
       <div class="hero-util">
         <button id="openMirrorBtn" class="util-btn" type="button">
-          当前线路：<span id="curMirrorLabel">国内加速 1</span> · 切换 ▾
+          正式版线路：<span id="curMirrorLabel">国内加速 1</span> · 切换 ▾
         </button>
         <span class="util-sep">|</span>
         <button id="openHelpBtn" class="util-btn" type="button">下载或安装遇到问题？</button>
@@ -765,8 +765,9 @@
         <p>合并失败时可直接定位异常文件，查找备份并预览恢复内容。<br />升级前请暂停同步，另存完整稿库。元数据备份不含原图。</p>
         <div class="beta-actions">
           <a id="betaApkBtn" class="dl-btn primary" href="https://github.com/YeJing22/GaoCang/releases/download/v0.4.0beta/GaoCang-v0.4.0beta.apk" rel="noopener">
-            下载测试版 APK <span class="dl-btn-meta">19.2 MB</span>
+            测试版 APK 直连 <span class="dl-btn-meta">19.2 MB</span>
           </a>
+          <a id="betaMirrorBtn" class="section-head-link" href="https://gh-proxy.com/https://github.com/YeJing22/GaoCang/releases/download/v0.4.0beta/GaoCang-v0.4.0beta.apk" rel="noopener noreferrer">加速下载</a>
           <a href="https://github.com/YeJing22/GaoCang/releases/tag/v0.4.0beta" class="section-head-link" target="_blank" rel="noopener">更新说明 ↗</a>
           <a href="https://github.com/YeJing22/GaoCang/blob/v0.4.0beta/docs/android-vault-rescue.md" class="section-head-link" target="_blank" rel="noopener">救援指南 ↗</a>
         </div>
@@ -971,8 +972,6 @@
       var isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
       var ctaRow = document.getElementById("ctaRow");
       var apkBtn = document.getElementById("apkBtn");
-      var betaApkBtn = document.getElementById("betaApkBtn");
-      var betaApkUrl = betaApkBtn.href;
       var winBtn = document.getElementById("winBtn");
 
       if (isMobile) {
@@ -1263,7 +1262,6 @@
       function updateView() {
         var r = state.release;
         document.getElementById("androidBeta").hidden = r.tag_name !== "v0.4.0";
-        betaApkBtn.href = buildMirroredUrl(betaApkUrl, state.mirrorIdx);
         var curM = MIRRORS[state.mirrorIdx] || MIRRORS[0];
         document.getElementById("curMirrorLabel").textContent = curM.label;
         document.getElementById("verText").textContent = r.tag_name || "最新版";
