@@ -1,20 +1,20 @@
 {
   "repo": "YeJing22/GaoCang",
-  "tag_name": "v0.3.0",
-  "name": "稿仓 GaoCang v0.3.0",
-  "published_at": "2026-12-09T09:00:00Z",
+  "tag_name": "v0.4.0",
+  "name": "稿仓 GaoCang v0.4.0",
+  "published_at": "2026-12-27T00:30:00Z",
   "html_url": "https://github.com/YeJing22/GaoCang/releases/latest",
   "apk": {
-    "name": "GaoCang-v0.3.0.apk",
-    "size": 19229750,
-    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.3.0/GaoCang-v0.3.0.apk",
-    "sha256": ""
+    "name": "GaoCang-v0.4.0.apk",
+    "size": 19939718,
+    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.4.0/GaoCang-v0.4.0.apk",
+    "sha256": "c493e6b83d0584de75c2b95225de1d4d18672fb76622041b220cd1187faa5840"
   },
   "windows_zip": {
-    "name": "GaoCang-0.3.0-windows-portable.zip",
-    "size": 115405533,
-    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.3.0/GaoCang-0.3.0-windows-portable.zip",
-    "sha256": ""
+    "name": "GaoCang-0.4.0-windows-portable.zip",
+    "size": 116384552,
+    "url": "https://github.com/YeJing22/GaoCang/releases/download/v0.4.0/GaoCang-0.4.0-windows-portable.zip",
+    "sha256": "d114a19702f0dec0ab7ecb35e6132dff4c32d022dc0f7416e6448355dd61f690"
   },
-  "body": "### 核心亮点\n- **多版本胶片条（双端同步）**：底部悬停/常驻显示多版本缩略图条，点击原地展开大图浮层；电脑端在 ≤ 6 列网格自动展示并与信息条互斥\n- **晒稿海报生成器**：内置 `独立杂志` / `拍立得` / `美术馆` 三套模板，支持多角色头像堆叠、双人互换与超长图自动均分（最多 4 张 / 240 件）\n- **相册三态导出与变更预览（手机端）**：按文件夹独立设置 `全部版本 / 仅主图 / 不导出`，同步前全屏 Dry-Run 预览与可选自动清理多余文件\n\n### 体验与维护\n- **画师主名与别名管理**：新增可视化弹窗直接添加/删除别名或一键设为主名\n- **桌面端跨世界观选角色与多选保护锁**：角色选择器按世界观折叠，灯箱与版本管理不再误退多选\n- **6 项结构化库体检 & Shizuku 保活**：直观展示健康状态与一键修复，支持 Shizuku 启动自动恢复屏幕取字"
+  "body": "### 双端核心升级\n- **四视角图库 & 分类重构**：双端统一「展厅 / 参考 / 副库 / 全部」四视角与稿库/副库双段封面墙，新增独立「常用参考」标记、副库画师/自制记录与普通稿件↔副库双向批量转换\n- **两步式分组收图**：多图导入支持先分组与拖拽调序、再逐件填写全量表单，退回选图不丢选中态\n- **筛选与「回顾」重构**：统一普通/高级筛选规则与头像网格选角色，原账本与回顾整合为一级「回顾」统计并支持点击反查明细\n- **数据安全与瘦身**：接入完整事务日志与 5 步整步撤销、永久删除前核验并回收零引用原图；移除旧版 AI 自动打标（保留离线 OCR 与色卡搜图）\n\n### 手机端 & 桌面端亮点\n- **手机端**：重构 4 栏底栏与灵动岛屏幕取字（支持收图/编辑/详情快捷呼出与一键撤回）、晒稿海报 2.0 瀑布流补空与模板化画师鸣谢、角色头像多候选轮换、角色关系网重构、关联快捷范围新增同画师/同日/前后3天，以及详情页底栏动态借位竖线\n- **Windows 桌面端**：全面对齐 v2 四视角与回顾统计、液态玻璃浮层检查器（不挤动网格列数）、跨视角多选保护、多件多版分组入库与原图副本保护\n\n> ⚠️ **多端同步提示**：请将手机端与 Windows 桌面端一并升级至 v0.4.0 后再互写同一稿库，避免旧版（v0.3.0 及更早）在标星或保存时误清副库画师。"
 }

@@ -123,7 +123,7 @@ if (Test-Path $bridgeSrc) {
     Copy-Item $bridgeSrc $bridgeDst -Recurse -Force
 }
 
-$zipPath = Join-Path $root "dist\GaoCang-0.3.0-windows-portable.zip"
+$zipPath = Join-Path $root "dist\GaoCang-0.4.0-windows-portable.zip"
 if ($SkipZip) {
     Write-Host "[5/5] 已跳过便携 ZIP 打包（-SkipZip）"
     Write-Host ""
